@@ -272,3 +272,28 @@ did) must produce identical verdicts.
 
 _All other `CORE-TODO.md` sections are `DONE`/`DROPPED` — no legacy remainder to carry forward._
 _Tracks E6–E8, F, and G derive from the repo-root `Roadmap Development Plan.md`._
+
+## Track K — docs repo and worktrees (follow-ups to ADR-0044)
+
+Deferred by [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]; promote to the roadmap
+when scheduled.
+
+### K3-a — PR / hybrid landing mode *(feature; D2)*
+The shipped model is a local merge. A mode that merges through the hosting PR (or a hybrid: docs
+locally, code via PR) needs its own lock-free ordering story for the gitlink bump.
+
+### K3-b — Configurable Android vault path *(small; D15)*
+The Android vault path stays hard-coded (`.obsidian-vault`). Make it a config key so
+`docs_repo.path` can point anywhere.
+
+### K3-c — Repair `/sdlc:batch` *(correctness; D29)*
+`/sdlc:batch` references a `batch-pipeline` skill that does not exist. Out of scope for ADR-0044;
+propose the repair after PR-2 of the series.
+
+### K3-d — Doctor sweeps stale lock leftovers *(small; D8)*
+`/sdlc:doctor` sweeps `<lock>.<pid>.stale` leftovers that a failed lock put-back parks next to
+`sdlc-merge.lock`.
+
+### K3-e — Fence the merge lock before each push *(correctness; D8, D9)*
+`land` re-reads the merge lock (pid + `started_at`) before each push step (fencing), bounding the
+residual two-holder window described in [[architecture/docs-repo-worktrees]].

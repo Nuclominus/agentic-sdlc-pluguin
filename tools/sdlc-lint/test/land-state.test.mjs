@@ -1,0 +1,289 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  STAGES,
+  LOCAL_LANDING,
+  TRANSITIONS,
+  stateKey,
+  readState,
+  writeState,
+  listStates,
+  transition,
+  canStartRun,
+} from "../../../plugins/sdlc/tools/land/state.mjs";
+
+const tmp = () => mkdtempSync(join(tmpdir(), "land-state-"));
+const mk = (stage, extra = {}) => ({
+  branch: "feat/x",
+  stage,
+  worktree: "/w",
+  docs_path: "docs",
+  runs: [],
+  pr: null,
+  docs_branch_pushed: false,
+  history: [],
+  created_at: "2026-01-01T00:00:00.000Z",
+  updated_at: "2026-01-01T00:00:00.000Z",
+  ...extra,
+});
+const walk = (s, ...stages) => stages.reduce((acc, to) => transition(acc, to), s);
+
+test("STAGES matches D18", () => {
+  assert.deepEqual(STAGES, [
+    "setup", "in-progress", "docs-committed", "pr-open", "awaiting-decision",
+    "landing:docs-merged-local", "landing:code-merged-local", "landing:gitlink-bumped",
+    "docs-pushed", "code-pushed", "landed", "cleaned", "abandoned", "failed",
+  ]);
+  assert.deepEqual(LOCAL_LANDING, [
+    "landing:docs-merged-local", "landing:code-merged-local", "landing:gitlink-bumped",
+  ]);
+});
+
+test("every transition target is a known stage", () => {
+  for (const [from, tos] of Object.entries(TRANSITIONS)) {
+    assert.ok(STAGES.includes(from), from);
+    for (const to of tos) assert.ok(STAGES.includes(to), `${from} -> ${to}`);
+  }
+});
+
+test("branch with slash round-trips", () => {
+  const dir = tmp();
+  const s = writeState(dir, "feat/login", mk("setup", { branch: "feat/login" }));
+  assert.equal(stateKey("feat/login"), "feat%2Flogin");
+  assert.deepEqual(readdirSync(join(dir, "sdlc", "land")), ["feat%2Flogin.json"]);
+  assert.deepEqual(readState(dir, "feat/login"), s);
+  assert.notEqual(s.updated_at, "2026-01-01T00:00:00.000Z");
+});
+
+test("readState: missing is null, corrupt throws naming the file", () => {
+  const dir = tmp();
+  assert.equal(readState(dir, "nope"), null);
+  mkdirSync(join(dir, "sdlc", "land"), { recursive: true });
+  const f = join(dir, "sdlc", "land", "bad.json");
+  writeFileSync(f, "{not json");
+  assert.throws(() => readState(dir, "bad"), (e) => e.message.includes(f));
+});
+
+test("writeState leaves no temp files", () => {
+  const dir = tmp();
+  writeState(dir, "a", mk("setup", { branch: "a" }));
+  writeState(dir, "a", mk("in-progress", { branch: "a" }));
+  assert.deepEqual(readdirSync(join(dir, "sdlc", "land")), ["a.json"]);
+});
+
+test("listStates ignores non-json files", () => {
+  const dir = tmp();
+  assert.deepEqual(listStates(dir), []);
+  writeState(dir, "a", mk("setup", { branch: "a" }));
+  writeState(dir, "b/c", mk("setup", { branch: "b/c" }));
+  writeFileSync(join(dir, "sdlc", "land", "a.md"), "handoff");
+  assert.deepEqual(listStates(dir).map((s) => s.branch).sort(), ["a", "b/c"]);
+});
+
+test("legal path setup -> cleaned walks every forward edge", () => {
+  const full = [
+    "in-progress", "docs-committed", "pr-open", "awaiting-decision",
+    "landing:docs-merged-local", "landing:code-merged-local", "landing:gitlink-bumped",
+    "docs-pushed", "code-pushed", "landed", "cleaned",
+  ];
+  const end = walk(mk("setup"), ...full);
+  assert.equal(end.stage, "cleaned");
+  assert.equal(end.history.length, full.length);
+  assert.deepEqual(end.history[0].from, "setup");
+  assert.ok(end.history[0].at);
+});
+
+test("skip paths: no-docs and docs-only", () => {
+  const a = walk(mk("awaiting-decision"), "landing:code-merged-local", "code-pushed", "landed");
+  assert.equal(a.stage, "landed");
+  const b = walk(
+    mk("awaiting-decision"),
+    "landing:docs-merged-local", "landing:gitlink-bumped", "docs-pushed", "code-pushed", "landed",
+  );
+  assert.equal(b.stage, "landed");
+});
+
+test("re-entry and loops", () => {
+  for (const l of LOCAL_LANDING) {
+    assert.equal(transition(mk(l), "landing:docs-merged-local").stage, "landing:docs-merged-local");
+    assert.equal(transition(mk(l), "landing:code-merged-local").stage, "landing:code-merged-local");
+  }
+  assert.equal(transition(mk("awaiting-decision"), "in-progress").stage, "in-progress");
+  assert.equal(transition(mk("docs-committed"), "awaiting-decision").stage, "awaiting-decision");
+  assert.equal(transition(mk("landing:docs-merged-local"), "landing:gitlink-bumped").stage, "landing:gitlink-bumped");
+  assert.equal(transition(mk("landing:code-merged-local"), "code-pushed").stage, "code-pushed");
+  assert.equal(transition(mk("landed"), "cleaned").stage, "cleaned");
+});
+
+test("illegal jump throws", () => {
+  assert.throws(() => transition(mk("awaiting-decision"), "landed"), /illegal transition awaiting-decision -> landed/);
+  assert.throws(() => transition(mk("cleaned"), "setup"), /illegal transition/);
+  assert.throws(() => transition(mk("abandoned"), "in-progress"), /illegal transition/);
+});
+
+test("transition is pure", () => {
+  const s = mk("setup");
+  const frozen = JSON.stringify(s);
+  const n = transition(s, "in-progress", { run: "a" });
+  assert.equal(JSON.stringify(s), frozen);
+  assert.notEqual(n, s);
+});
+
+test("failed returns to awaiting-decision only from local landing", () => {
+  const ok = mk("failed", { failed_at: "landing:code-merged-local", reason: "r", next_action: "n" });
+  const back = transition(ok, "awaiting-decision");
+  assert.equal(back.stage, "awaiting-decision");
+  assert.equal(back.failed_at, undefined);
+  assert.equal(back.reason, undefined);
+  assert.equal(back.next_action, undefined);
+  const bad = mk("failed", { failed_at: "docs-pushed" });
+  assert.throws(() => transition(bad, "awaiting-decision"), /illegal transition/);
+});
+
+test("failed records failed_at, defaults to the stage left; resume clears it", () => {
+  const f = transition(mk("docs-pushed"), "failed", { reason: "push rejected", next_action: "rerun land" });
+  assert.equal(f.stage, "failed");
+  assert.equal(f.failed_at, "docs-pushed");
+  assert.equal(f.reason, "push rejected");
+  assert.equal(f.next_action, "rerun land");
+  const g = transition(mk("landing:gitlink-bumped"), "failed", { failed_at: "landing:gitlink-bumped", reason: "r", next_action: "n" });
+  assert.equal(g.failed_at, "landing:gitlink-bumped");
+  const r = transition(f, "code-pushed");
+  assert.equal(r.stage, "code-pushed");
+  assert.equal(r.failed_at, undefined);
+  assert.equal(transition(mk("awaiting-decision"), "abandoned").stage, "abandoned");
+  for (const s of ["landing:docs-merged-local", "landing:code-merged-local", "landing:gitlink-bumped", "docs-pushed", "code-pushed"]) {
+    assert.equal(transition(mk(s), "failed").stage, "failed");
+  }
+});
+
+test("canStartRun encodes D21", () => {
+  for (const s of ["setup", "in-progress", "docs-committed", "pr-open", "awaiting-decision"]) {
+    assert.equal(canStartRun(mk(s)).ok, true, s);
+  }
+  assert.equal(canStartRun(mk("failed", { failed_at: "landing:gitlink-bumped" })).ok, true);
+  for (const s of ["docs-pushed", "code-pushed", "landed", "abandoned", "cleaned"]) {
+    const r = canStartRun(mk(s));
+    assert.equal(r.ok, false, s);
+    assert.ok(r.reason, s);
+  }
+  assert.equal(canStartRun(mk("failed", { failed_at: "docs-pushed" })).ok, false);
+});
+
+test("runs dedupe", () => {
+  const s = transition(mk("awaiting-decision"), "in-progress", { run: "a" });
+  const t = transition(s, "in-progress", { run: "a" });
+  assert.deepEqual(t.runs, ["a"]);
+  assert.deepEqual(transition(t, "in-progress", { run: "b" }).runs, ["a", "b"]);
+});
+
+test("extra fields merge into state", () => {
+  const s = transition(mk("setup"), "in-progress", { pr: { url: "u", number: 3 } });
+  assert.deepEqual(s.pr, { url: "u", number: 3 });
+});
+
+test("resume from failed is constrained to the failed stage onward", () => {
+  const f = (failed_at) => mk("failed", { failed_at });
+  assert.throws(() => transition(f("docs-pushed"), "landing:docs-merged-local"), /illegal transition/);
+  assert.throws(() => transition(f("code-pushed"), "docs-pushed"), /illegal transition/);
+  assert.equal(transition(f("docs-pushed"), "code-pushed").stage, "code-pushed");
+  assert.equal(transition(f("landing:gitlink-bumped"), "landing:docs-merged-local").stage, "landing:docs-merged-local");
+});
+
+test("failure fields in extra are ignored unless going to failed", () => {
+  const s = transition(mk("setup"), "in-progress", { failed_at: "x", reason: "r", next_action: "n" });
+  assert.equal("failed_at" in s, false);
+  assert.equal("reason" in s, false);
+});
+
+test("resume from failed cannot skip stages (D9 docs-first)", () => {
+  const f = (failed_at) => mk("failed", { failed_at });
+  assert.throws(() => transition(f("landing:docs-merged-local"), "code-pushed"), /illegal transition/);
+  assert.throws(() => transition(f("landing:docs-merged-local"), "docs-pushed"), /illegal transition/);
+  assert.equal(transition(f("landing:docs-merged-local"), "landing:code-merged-local").stage, "landing:code-merged-local");
+  assert.equal(transition(f("landing:code-merged-local"), "code-pushed").stage, "code-pushed");
+  assert.equal(transition(f("landing:code-merged-local"), "landing:docs-merged-local").stage, "landing:docs-merged-local");
+  assert.equal(transition(f("docs-pushed"), "docs-pushed").stage, "docs-pushed");
+});
+
+test("failed with missing or unknown failed_at resumes nowhere", () => {
+  for (const bad of [undefined, "bogus"]) {
+    const s = mk("failed", bad === undefined ? {} : { failed_at: bad });
+    for (const to of ["landing:docs-merged-local", "code-pushed", "docs-pushed", "awaiting-decision", "abandoned"]) {
+      assert.throws(() => transition(s, to), /illegal transition/, `${bad} -> ${to}`);
+    }
+  }
+});
+
+test("transition to failed rejects an unknown failed_at", () => {
+  assert.throws(() => transition(mk("docs-pushed"), "failed", { failed_at: "x-explicit" }), /invalid failed_at/);
+});
+
+test("failed -> abandoned only from a local failed_at (D21)", () => {
+  for (const l of LOCAL_LANDING) assert.equal(transition(mk("failed", { failed_at: l }), "abandoned").stage, "abandoned");
+  for (const p of ["docs-pushed", "code-pushed"]) {
+    assert.throws(() => transition(mk("failed", { failed_at: p }), "abandoned"), /illegal transition/);
+  }
+});
+
+test("abandon is legal from every pre-landing stage; in-progress shortcuts", () => {
+  for (const s of ["setup", "in-progress", "docs-committed", "pr-open", "awaiting-decision"]) {
+    assert.equal(transition(mk(s), "abandoned").stage, "abandoned", s);
+  }
+  for (const s of ["docs-pushed", "code-pushed", "landed", "cleaned"]) {
+    assert.throws(() => transition(mk(s), "abandoned"), /illegal transition/, s);
+  }
+  assert.equal(transition(mk("in-progress"), "awaiting-decision").stage, "awaiting-decision");
+  assert.equal(transition(mk("in-progress"), "pr-open").stage, "pr-open");
+});
+
+test("listStates reports a corrupt file instead of throwing", () => {
+  const dir = tmp();
+  writeState(dir, "a", mk("setup", { branch: "a" }));
+  const bad = join(dir, "sdlc", "land", "bad.json");
+  writeFileSync(bad, "{nope");
+  const all = listStates(dir);
+  assert.equal(all.length, 2);
+  const c = all.find((e) => e.corrupt);
+  assert.equal(c.file, bad);
+  assert.ok(c.error.includes(bad));
+  assert.equal(all.find((e) => !e.corrupt).branch, "a");
+});
+
+test("failed_at must equal the stage being left", () => {
+  const bad = ["failed", "docs-pushed", "setup", "landing:code-merged-local"];
+  for (const at of bad) {
+    assert.throws(
+      () => transition(mk("landing:docs-merged-local"), "failed", { failed_at: at }),
+      /invalid failed_at/,
+      at,
+    );
+  }
+  assert.equal(transition(mk("landing:docs-merged-local"), "failed", { failed_at: "landing:docs-merged-local" }).failed_at, "landing:docs-merged-local");
+});
+
+test("failed@failed can never resume to code-pushed", () => {
+  assert.throws(() => transition(mk("landing:docs-merged-local"), "failed", { failed_at: "failed" }), /invalid failed_at/);
+  assert.throws(() => transition(mk("failed", { failed_at: "failed" }), "code-pushed"), /illegal transition/);
+});
+
+test("abandon is legal from every local landing stage (nothing pushed yet)", () => {
+  for (const l of LOCAL_LANDING) assert.equal(transition(mk(l), "abandoned").stage, "abandoned", l);
+});
+
+test("canStartRun explains local landing stages and the point of no return separately", () => {
+  for (const l of LOCAL_LANDING) {
+    const r = canStartRun(mk(l));
+    assert.equal(r.ok, false, l);
+    assert.match(r.reason, /nothing is pushed/, l);
+    assert.match(r.reason, /land/, l);
+    assert.match(r.reason, /abandon/, l);
+    assert.doesNotMatch(r.reason, /point of no return/, l);
+  }
+  for (const s of ["docs-pushed", "code-pushed"]) {
+    assert.match(canStartRun(mk(s)).reason, /past the point of no return; only land may continue/, s);
+  }
+});
