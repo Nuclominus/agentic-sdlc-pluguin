@@ -289,3 +289,11 @@ The Android vault path stays hard-coded (`.obsidian-vault`). Make it a config ke
 ### K3-c — Repair `/sdlc:batch` *(correctness; D29)*
 `/sdlc:batch` references a `batch-pipeline` skill that does not exist. Out of scope for ADR-0044;
 propose the repair after PR-2 of the series.
+
+### K3-d — Doctor sweeps stale lock leftovers *(small; D8)*
+`/sdlc:doctor` sweeps `<lock>.<pid>.stale` leftovers that a failed lock put-back parks next to
+`sdlc-merge.lock`.
+
+### K3-e — Fence the merge lock before each push *(correctness; D8, D9)*
+`land` re-reads the merge lock (pid + `started_at`) before each push step (fencing), bounding the
+residual two-holder window described in [[architecture/docs-repo-worktrees]].

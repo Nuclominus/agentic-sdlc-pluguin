@@ -116,9 +116,14 @@ deleted but left as `<lock>.<pid>.stale`, and the attempt is busy. `/sdlc:doctor
 `.stale` leftovers (a later task).
 
 Remaining windows, all needing a holder stalled for more than 10 s plus a precisely timed racer:
-a stall between the mutex re-verification and the rename-claim of the lock; and the same gap
-between the stat and the rename when an abandoned mutex is cleared. Both are narrowed to
-microseconds, and neither can delete a live file silently: the worst case is a `.stale` copy.
+the gap between the stat and the rename when an abandoned mutex is cleared, and the gap between the
+mutex re-check and the rename-claim of the lock. The first can at worst leave a `.stale` copy. The
+second is not harmless: a holder stalled more than 10 s there, combined with a racer that creates a
+lock in the microsecond put-back gap, can leave two processes that both believe they hold the lock.
+The parked holder's file is kept as `<lock>.<pid>.stale`, never deleted, and its `release` will not
+remove the other holder's lock (it checks pid and `started_at`). The land verbs are meant to bound
+this by re-reading the lock (pid + `started_at`) before each push step; that fencing check is
+planned for the `land` task and is not implemented yet (backlog K3-e).
 
 ## State and handoff (D16, D17, D20)
 
