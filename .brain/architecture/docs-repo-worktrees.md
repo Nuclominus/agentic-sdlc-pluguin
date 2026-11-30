@@ -1,0 +1,124 @@
+---
+source: ADR-0044
+---
+
+# Docs repo in parallel worktrees
+
+> Mechanics of the capability decided in
+> [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]] (decision numbers D1-D36 refer to
+> it). The run itself is described in [[architecture/pipeline-orchestrator]]. Opt-in: nothing here
+> applies unless `docs_repo` is set in `.sdlc/sdlc.local.yaml`.
+
+## Layout
+
+```
+<project>/                      main checkout, never touched by land (D3)
+  .worktrees/                   worktrees_dir, git-ignored (D6)
+    <branch-dir>/               task worktree, one per branch; feat/login -> feat-login
+      <docs path>/              real submodule checkout, own docs branch
+      docs/plans/<slug>/        plain git-ignored run directory (D31)
+    _integration/               detached at <remote>/<base_branch>, used only by land (D3)
+  <git-common-dir>/
+    sdlc-merge.lock             global lock (D8)
+    sdlc/land/<branch>.json     machine state, SSOT (D17)
+    sdlc/land/<branch>.md       handoff render (D16)
+```
+
+The tool is `plugins/sdlc/tools/land/cli.mjs` with verbs `setup | mark | land | status | abandon |
+cleanup | archive | migrate-runs`. `/sdlc:land` fronts the user-facing ones (D25).
+
+## Stage machine (D18, D21)
+
+```
+setup -> in-progress -> docs-committed -> pr-open -> awaiting-decision
+   awaiting-decision -> landing:docs-merged-local
+                        -> landing:code-merged-local
+                        -> landing:gitlink-bumped
+                        -> docs-pushed -> code-pushed -> landed -> cleaned
+
+skip edges:
+  landing:docs-merged-local  ->  landing:gitlink-bumped   (docs-only: no code to merge)
+  landing:code-merged-local  ->  code-pushed              (no docs changes: no bump, no docs push)
+
+side states:
+  failed      (failed_at, reason, next_action)   local failed -> awaiting-decision
+  abandoned
+```
+
+New runs are allowed while the stage is in `setup .. awaiting-decision`, or `failed` with a local
+`failed_at`. From `docs-pushed` on only `land` continues; after `landed` the branch is closed.
+
+## Landing sequence (D3, D7, D9, D4)
+
+1. **Preconditions.** No unsealed run in the worktree (D23). Take the lock (D8).
+2. **Docs merge, local.** In `_integration`, fetch the docs branch from `<wt>/<docs path>` (D7) and
+   merge it into the docs `main_branch` of the integration worktree's submodule. Stage
+   `landing:docs-merged-local`. Zero commits ahead means skip this and the bump.
+3. **Code merge, local.** Merge the code branch into the detached integration HEAD. Before the
+   merge, **neutralise the gitlink** (D4): any gitlink change the branch carries is discarded, so
+   the branch can never move the pointer. Stage `landing:code-merged-local`.
+4. **Gitlink bump.** The integration worktree records the new docs commit as the gitlink. Stage
+   `landing:gitlink-bumped`.
+5. **Push, only when 2-4 are clean.** Docs `main` first (`docs-pushed`), then code with
+   `HEAD:<branch>` (`code-pushed`). A rejected code push gets one retry: fetch, re-merge, re-bump,
+   push. If that also fails the state is `failed` with `failed_at: docs-pushed`; a rerun of `land`
+   resumes there without re-merging docs.
+6. **Finish.** `landed`; update the archived `run.md` status (D33); clean up the worktree and
+   branches unless `--keep` (D14), reaching `cleaned`. Release the lock.
+
+`land` is idempotent and resumes from the last completed stage. There are no revert commits.
+
+A PR `MERGED` outside `land` while the stage is below `landed` derives `pr-merged-externally`; the
+next action is `land --docs-only` (D19).
+
+## Lock (D8)
+
+`<git-common-dir>/sdlc-merge.lock`, created atomically, holding `{pid, host, branch, started_at}`.
+`acquireLock` returns the release function; an exported `releaseLock(commonDir)` does forced or stale
+removal. Busy means fail fast with the holder named and exit `3`; `--wait <sec>` retries. A dead
+pid on the same host is auto-released; any other stale case is left to a human.
+
+## State and handoff (D16, D17, D20)
+
+The JSON state file is the only source of truth: stage, `runs: [slug...]`, `failed_at`, `reason`,
+`next_action`, PR facts. The `status` table and the per-branch handoff markdown are renders of it.
+Both live in the git common dir, so they survive worktree removal and `status --all` doubles as
+history. The handoff is shown at the end of a run (before the land question), after every `land` and
+`abandon`, and on demand. PR state comes from `gh pr view`; no `gh` or no network yields `UNKNOWN`.
+
+## Run records and the archive (D30-D35)
+
+Living docs ride the docs branch and land with the code. Run records do not: on seal,
+`land archive <slug>` copies the run directory to `<docs_repo.path>/<runs_archive>/<date>-<slug>/`,
+commits straight onto the docs main branch in the integration worktree and pushes, under the lock
+with one retry. `run.md` carries the flat Dataview frontmatter and the session-recorder note. No
+shared append-only files remain; `_journal.md` and `_index.md` become Dataview queries.
+`/sdlc:report` and `/sdlc:aar` read the archive after a `fetch`, deduplicated by slug.
+
+## Config (D12)
+
+```yaml
+docs_repo:
+  path: docs-vault          # submodule path; never equal to, above or below docs/plans
+  main_branch: main
+  remote: origin
+worktrees_dir: .worktrees   # must be git-ignored
+base_branch: develop        # default: origin/HEAD
+runs_archive: sdlc/runs
+```
+
+The feature is active only when `docs_repo` is present. In a managed worktree the old worktree
+guard is off and the orchestrator prints the docs-repo rules (D13).
+
+## Exit codes
+
+Every verb supports `--json` (one JSON object on stdout). Exit `0` ok, `1` refused or failed with a
+reason, `2` usage error, `3` lock busy.
+
+## Failure notes
+
+- git >= 2.38.1 blocks `file://` submodule transport by default; test fixtures pass `-c
+  protocol.file.allow=always`, and production `setup` surfaces the git error verbatim with the
+  doctor hint. The minimum git version is to be pinned by the probe tests (D26).
+- The legacy layout (a `docs/plans` symlink into the docs repo) is blocked by the resolver and
+  migrated by `land migrate-runs` after approval via `/sdlc:doctor` (D36).
