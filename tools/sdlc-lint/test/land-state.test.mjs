@@ -185,3 +185,17 @@ test("extra fields merge into state", () => {
   const s = transition(mk("setup"), "in-progress", { pr: { url: "u", number: 3 } });
   assert.deepEqual(s.pr, { url: "u", number: 3 });
 });
+
+test("resume from failed is constrained to the failed stage onward", () => {
+  const f = (failed_at) => mk("failed", { failed_at });
+  assert.throws(() => transition(f("docs-pushed"), "landing:docs-merged-local"), /illegal transition/);
+  assert.throws(() => transition(f("code-pushed"), "docs-pushed"), /illegal transition/);
+  assert.equal(transition(f("docs-pushed"), "code-pushed").stage, "code-pushed");
+  assert.equal(transition(f("landing:gitlink-bumped"), "landing:docs-merged-local").stage, "landing:docs-merged-local");
+});
+
+test("failure fields in extra are ignored unless going to failed", () => {
+  const s = transition(mk("setup"), "in-progress", { failed_at: "x", reason: "r", next_action: "n" });
+  assert.equal("failed_at" in s, false);
+  assert.equal("reason" in s, false);
+});

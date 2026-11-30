@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const STAGES = Object.freeze([
@@ -64,7 +64,12 @@ export function writeState(commonDir, branch, state) {
   const file = stateFile(commonDir, branch);
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
-  renameSync(tmp, file);
+  try {
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
   return next;
 }
 
@@ -77,13 +82,22 @@ export function listStates(commonDir) {
     .map((f) => parse(join(dir, f)));
 }
 
+function canLeaveFailed(state, to) {
+  const local = LOCAL_LANDING.includes(state.failed_at);
+  if (to === "awaiting-decision") return local;
+  if (!RESUMABLE.includes(to)) return true;
+  if (local && (to === "landing:docs-merged-local" || to === "landing:code-merged-local")) return true;
+  return STAGES.indexOf(to) >= STAGES.indexOf(state.failed_at);
+}
+
 export function transition(state, to, extra = {}) {
   const from = state.stage;
   const legal = TRANSITIONS[from] ?? [];
-  if (!legal.includes(to) || (from === "failed" && to === "awaiting-decision" && !LOCAL_LANDING.includes(state.failed_at))) {
+  if (!legal.includes(to) || (from === "failed" && !canLeaveFailed(state, to))) {
     throw new Error(`illegal transition ${from} -> ${to}`);
   }
-  const { run, ...rest } = extra;
+  const { run, failed_at, reason, next_action, ...rest } = extra;
+  if (to === "failed") Object.assign(rest, { failed_at, reason, next_action });
   const next = { ...state, ...rest, stage: to };
   if (from === "failed") {
     delete next.failed_at;
