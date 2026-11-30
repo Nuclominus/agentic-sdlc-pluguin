@@ -1,0 +1,69 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join, posix, isAbsolute } from "node:path";
+import { parseYaml } from "../resolve/yaml.mjs";
+import { runGit } from "./git.mjs";
+
+const norm = (p) => posix.normalize(String(p).trim().replaceAll("\\", "/")).replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+
+function overlapsPlans(p) {
+  const n = norm(p);
+  return n === "" || n === "." || n === "docs" || n === "docs/plans" || n.startsWith("docs/plans/");
+}
+
+function submoduleNameFor(repoRoot, path) {
+  const r = runGit(["config", "-f", ".gitmodules", "--get-regexp", "^submodule\\..*\\.path$"], { cwd: repoRoot });
+  if (r.code !== 0) return null;
+  for (const line of r.stdout.split("\n")) {
+    const m = /^submodule\.(.+)\.path\s+(.*)$/.exec(line.trim());
+    if (m && norm(m[2]) === path) return m[1];
+  }
+  return null;
+}
+
+export function loadDocsRepoConfig(repoRoot) {
+  const warnings = [];
+  const off = () => ({ enabled: false, warnings });
+  const file = join(repoRoot, ".sdlc", "sdlc.local.yaml");
+  if (!existsSync(file)) return off();
+  let doc;
+  try {
+    doc = parseYaml(readFileSync(file, "utf8"));
+  } catch (e) {
+    warnings.push(`.sdlc/sdlc.local.yaml could not be parsed (${e.message}) — docs_repo disabled`);
+    return off();
+  }
+  if (!doc || typeof doc !== "object" || !("docs_repo" in doc) || doc.docs_repo == null) return off();
+  const d = doc.docs_repo;
+  if (typeof d !== "object" || Array.isArray(d)) {
+    warnings.push("docs_repo in .sdlc/sdlc.local.yaml must be a mapping — docs_repo disabled");
+    return off();
+  }
+  if (typeof d.path !== "string" || !d.path.trim()) {
+    warnings.push("docs_repo.path is missing — docs_repo disabled");
+    return off();
+  }
+  const path = norm(d.path);
+  if (overlapsPlans(path)) {
+    warnings.push(`docs_repo.path '${d.path}' overlaps docs/plans, which is a git-ignored directory in the task worktree and must not sit inside the submodule — docs_repo disabled`);
+    return off();
+  }
+  const worktreesDir = norm(doc.worktrees_dir ?? ".worktrees");
+  if (typeof (doc.worktrees_dir ?? ".worktrees") !== "string" || isAbsolute(worktreesDir) || worktreesDir === "" ||
+      worktreesDir === "." || worktreesDir === ".." || worktreesDir.startsWith("../")) {
+    warnings.push(`worktrees_dir '${doc.worktrees_dir}' must be a relative path inside the repository — docs_repo disabled`);
+    return off();
+  }
+  const submoduleName = submoduleNameFor(repoRoot, path);
+  if (!submoduleName) {
+    warnings.push(`docs_repo.path '${path}' is not a submodule path in .gitmodules — docs_repo disabled`);
+    return off();
+  }
+  const mainBranch = d.main_branch ?? "main";
+  const remote = d.remote ?? "origin";
+  let baseBranch = doc.base_branch;
+  if (!baseBranch) {
+    const r = runGit(["symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`], { cwd: repoRoot });
+    baseBranch = r.code === 0 && r.stdout.startsWith(`${remote}/`) ? r.stdout.slice(remote.length + 1) : "main";
+  }
+  return { enabled: true, path, mainBranch, remote, worktreesDir, baseBranch, submoduleName, warnings };
+}

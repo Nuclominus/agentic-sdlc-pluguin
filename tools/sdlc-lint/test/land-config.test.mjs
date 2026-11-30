@@ -1,0 +1,97 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { makeFixture } from "./helpers/git-fixture.mjs";
+import { loadDocsRepoConfig } from "../../../plugins/sdlc/tools/land/config.mjs";
+
+function withConfig(yaml, docsPath = "docs-site") {
+  const fx = makeFixture({ docsPath });
+  if (yaml != null) {
+    mkdirSync(join(fx.clone, ".sdlc"), { recursive: true });
+    writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), yaml);
+  }
+  return fx;
+}
+const load = (yaml, docsPath) => {
+  const fx = withConfig(yaml, docsPath);
+  try { return loadDocsRepoConfig(fx.clone); } finally { fx.cleanup(); }
+};
+
+test("no config file -> disabled, no warnings", () => {
+  assert.deepEqual(load(null), { enabled: false, warnings: [] });
+});
+
+test("absent docs_repo key -> disabled, no warnings", () => {
+  assert.deepEqual(load("skip_phases:\n  - security\n"), { enabled: false, warnings: [] });
+});
+
+test("defaults applied", () => {
+  const c = load("docs_repo:\n  path: docs-site\n");
+  assert.equal(c.enabled, true);
+  assert.equal(c.path, "docs-site");
+  assert.equal(c.mainBranch, "main");
+  assert.equal(c.remote, "origin");
+  assert.equal(c.worktreesDir, ".worktrees");
+  assert.equal(c.baseBranch, "main");
+  assert.equal(c.submoduleName, "docs-site");
+});
+
+test("explicit values win over defaults and symbolic-ref", () => {
+  const c = load("docs_repo:\n  path: ./docs-site/\n  main_branch: trunk\n  remote: upstream\nworktrees_dir: wt\nbase_branch: dev\n");
+  assert.equal(c.enabled, true);
+  assert.equal(c.path, "docs-site");
+  assert.equal(c.mainBranch, "trunk");
+  assert.equal(c.remote, "upstream");
+  assert.equal(c.worktreesDir, "wt");
+  assert.equal(c.baseBranch, "dev");
+});
+
+test("base_branch defaults from origin/HEAD", () => {
+  const fx = makeFixture({ docsPath: "docs-site", base: "develop" });
+  try {
+    mkdirSync(join(fx.clone, ".sdlc"));
+    writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), "docs_repo:\n  path: docs-site\n");
+    assert.equal(loadDocsRepoConfig(fx.clone).baseBranch, "develop");
+  } finally { fx.cleanup(); }
+});
+
+for (const p of ["docs", ".", "docs/plans/x", "docs/plans", "./docs/"]) {
+  test(`docs/plans overlap rejected: ${p}`, () => {
+    const c = load(`docs_repo:\n  path: ${p}\n`, "docs");
+    assert.equal(c.enabled, false);
+    assert.match(c.warnings.join("\n"), /docs\/plans/);
+  });
+}
+
+test("path missing rejected", () => {
+  const c = load("docs_repo:\n  main_branch: main\n");
+  assert.equal(c.enabled, false);
+  assert.equal(c.warnings.length, 1);
+});
+
+test("path not in .gitmodules rejected", () => {
+  const c = load("docs_repo:\n  path: other\n");
+  assert.equal(c.enabled, false);
+  assert.match(c.warnings.join("\n"), /\.gitmodules/);
+});
+
+for (const w of ["../wt", "/abs/wt", ".."]) {
+  test(`worktrees_dir rejected: ${w}`, () => {
+    const c = load(`docs_repo:\n  path: docs-site\nworktrees_dir: ${w}\n`);
+    assert.equal(c.enabled, false);
+    assert.match(c.warnings.join("\n"), /worktrees_dir/);
+  });
+}
+
+test("docs_repo not a mapping -> disabled with warning", () => {
+  const c = load("docs_repo: nope\n");
+  assert.equal(c.enabled, false);
+  assert.equal(c.warnings.length, 1);
+});
+
+test("unparseable YAML -> disabled with warning naming the file", () => {
+  const c = load("docs_repo: [unclosed\n  - : :\n\t bad");
+  assert.equal(c.enabled, false);
+  assert.match(c.warnings.join("\n"), /sdlc\.local\.yaml/);
+});

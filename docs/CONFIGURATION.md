@@ -139,6 +139,29 @@ post_pipeline_checks:               # keep the flavor-aware compile gate, drop l
 
 [#238]: https://github.com/Nuclominus/agentic-sdlc-pluguin/issues/238
 
+### Docs repository and worktrees
+
+```yaml
+docs_repo:
+  path: docs-site          # required: the docs submodule path listed in .gitmodules
+  main_branch: main        # default: main
+  remote: origin           # default: origin
+worktrees_dir: .worktrees  # default: .worktrees
+base_branch: develop       # default: the branch origin/HEAD points to, else main
+```
+
+The feature is active only when `docs_repo` is present and valid. Otherwise it is disabled and
+`tools/land` prints the reason as a warning; an absent key is silent.
+
+- `docs_repo.path` must be a submodule path in `.gitmodules`.
+- `docs_repo.path` must not overlap `docs/plans`: not `docs/plans`, not inside it, and not an
+  ancestor of it (`docs`, `.`). During a run `docs/plans/<slug>` is a plain git-ignored
+  directory in the task worktree and must never sit inside the submodule.
+- `worktrees_dir` must be a relative path inside the repository, and must be git-ignored
+  (add `.worktrees/` to `.gitignore`); `setup` refuses otherwise.
+- An explicit `base_branch`, `main_branch` or `remote` always wins over the derived default.
+- Unparseable YAML or a `docs_repo` that is not a mapping disables the feature with a warning.
+
 ### Unknown keys are reported
 
 Every top-level key in `sdlc.local.yaml` that nothing reads produces one line per run:
@@ -149,8 +172,9 @@ WARN: .sdlc/sdlc.local.yaml: unknown key 'skip_phase' — ignored. Supported: ac
 
 A typo used to be ignored in complete silence, which is how a dead `frameworks:` block read as
 honoured for seven releases. The supported set is exactly: `active_workflow`,
-`convention_skills_extra`, `cost_caps`, `default_variant`, `extensions`, `extra_phase_prompts`,
-`frameworks`, `heal_checks`, `phase_command_overrides`, `post_pipeline_checks`, `skip_phases`.
+`base_branch`, `convention_skills_extra`, `cost_caps`, `default_variant`, `docs_repo`,
+`extensions`, `extra_phase_prompts`, `frameworks`, `heal_checks`, `phase_command_overrides`,
+`post_pipeline_checks`, `skip_phases`, `worktrees_dir`.
 
 [#197]: https://github.com/Nuclominus/agentic-sdlc-pluguin/issues/197
 
