@@ -1,0 +1,87 @@
+---
+pr: 272
+date: 2026-11-30
+author: Nuclominus
+type: feat
+plugins: [sdlc]
+roadmap: null
+files_changed: 39
+---
+
+# PR #272 — foundation for docs repo submodule with parallel worktrees
+
+> `feat` · merged 2026-11-30 · by @Nuclominus
+
+## Summary
+
+First of six PRs for an opt-in mode in which an end-user project keeps its documentation in a
+separate git repository attached as a submodule. Several SDLC runs work in parallel, each in its
+own project-local worktree with its own submodule checkout and a same-named docs branch. A `land`
+step, under one global lock and in a detached integration worktree, merges docs first, then code,
+then bumps the gitlink, so live docs only ever describe merged code. This PR ships the decision
+record and the shared building blocks only. Every user-facing verb is still a stub, and nothing
+changes for a project without a `docs_repo` key.
+
+## What changed
+
+- **Decision and mechanics.** [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]
+  condenses the 36 design decisions. [[architecture/docs-repo-worktrees]] describes the stage
+  machine, landing order, lock, state files and config. Roadmap item K3 is added, plus backlog
+  follow-ups K3-a…K3-e: PR/hybrid landing mode, configurable Android vault path, `/sdlc:batch`
+  repair, doctor sweep of `.stale` lock leftovers, and fencing before each push in `land`.
+- **`plugins/sdlc/tools/land/`**, a new tool that uses only Node built-ins:
+  - `git.mjs`: `runGit` never throws. `projectContext` climbs out of submodules and stops at the
+    first toplevel holding `.sdlc/`, so state and lock resolve to the project even from inside the
+    docs submodule and never escape into an outer repo. `isDirIgnored` checks a directory that does
+    not exist yet.
+  - `state.mjs`: per-branch JSON under `<git-common-dir>/sdlc/land/<encoded-branch>.json` and the
+    stage machine. `failed_at` always equals the stage that failed, and resume goes only to that
+    stage or its successors. Abandon is allowed until anything is pushed.
+  - `lock.mjs`: the global merge lock `sdlc-merge.lock`. A stale holder is reclaimed only under a
+    reclaim mutex aged by file mtime, through rename-claim plus a content check, and a failed
+    put-back never deletes a lock file.
+  - `config.mjs` reads `docs_repo`, `worktrees_dir` and `base_branch`. Values that reach git argv
+    are validated as ref-safe. A submodule path overlapping `docs/plans` is rejected.
+  - `cli.mjs` dispatches the verbs (`setup`, `mark`, `land`, `status`, `abandon`, `cleanup`,
+    `doctor`) under one `--json` and exit-code contract: 0 ok, 1 refused, 2 usage, 3 lock busy.
+- `KNOWN_LOCAL_KEYS` and `docs/CONFIGURATION.md` gain the three keys, and `dist/antigravity` was
+  regenerated.
+- **Tests.** Real-git probes against bare remotes pin what the design relies on:
+  worktree-scoped `submodule.<name>.ignore=all`, `add -A` skipping an ignored submodule,
+  per-worktree submodule object stores, local fetch from a worktree's submodule, a detached
+  integration worktree pushing while the base branch is checked out elsewhere, and project context
+  resolved from inside a nested submodule. They pass on git 2.33 and 2.54. The fixture forces
+  `protocol.file.allow=always`, because git ≥ 2.38.1 blocks file-transport submodules. 1123 tests
+  green.
+- **Review history.** Each task had its own review, followed by a whole-branch review and a fix
+  wave. Two read-only review sessions on the PR then found 5 Important and 8 Minor issues, which
+  were fixed in five follow-up commits. The worst was in the lock: the first reclaim-mutex fix aged
+  the mutex from acquire start, which a reviewer reproduced as two holders during a long `--wait`.
+
+**Known residual.** One window remains in the lock. A holder stalled more than 10 s between the
+mutex re-check and the rename-claim, combined with a racer that creates a lock in the put-back
+gap, can leave two processes that both believe they hold it. A file-only lock cannot close this
+without fencing, so `land` will re-read the lock before each push step (backlog K3-e).
+
+## Changed areas
+
+- [[components/sdlc]]
+- [[architecture/docs-repo-worktrees]]
+
+## Decisions & rationale
+
+- [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]: the decision this implements.
+  The main choices are the local merge model instead of PR orchestration (D2), an integration
+  worktree instead of the main checkout (D3), and landing order docs, then code, then gitlink with
+  nothing pushed until all three merge cleanly (D9).
+- [[decisions/ADR-0030-the-project-sdlc-directory-is-ours]]: why the keys live in `.sdlc/sdlc.local.yaml`
+  and the lock and merge live in a CLI rather than a hook.
+
+## Planning
+
+- [[planning/roadmap]]: advances K3 (docs repo as a submodule, parallel worktrees, lock-guarded
+  local landing). PR-1 of 6. Next: setup + init/doctor, then land/abandon/cleanup and
+  status/handoff, then pipeline integration, run archive and a full documentation review.
+
+---
+_Auto-generated by `tools/brain-sync`. Frontmatter and the index are machine-owned; every prose section, Summary included, is meant to be enriched — but `sync --pr` rewrites the whole file, so enrich after running it._

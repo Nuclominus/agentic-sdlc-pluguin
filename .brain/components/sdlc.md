@@ -112,6 +112,9 @@ control neither, a constraint stated in Step 0a-1 and enforced doc-wide by sdlc-
   `plugins/sdlc/skills/brief/SKILL.md` (the intake interview)
 - `plugins/sdlc/skills/ask/SKILL.md` + `plugins/sdlc/agents/project-researcher.md` (project Q&A) and
   `plugins/sdlc/hooks/researcher-readonly-guard.sh` (its read-only guard)
+- `plugins/sdlc/tools/land/` (docs-repo mode: per-branch state machine, global merge lock,
+  `docs_repo` config, verb dispatcher; verbs are stubs until the K3 series lands, see
+  [[architecture/docs-repo-worktrees]])
 - `tools/sdlc-lint/lib/read-discipline.mjs`
 - `tools/sdlc-lint/lib/plugin-paths.mjs`
 
@@ -145,6 +148,7 @@ knowing before reading any report:
 - [[decisions/ADR-0012-unpriced-runs-must-not-render-a-cap-verdict]]
 - [[decisions/ADR-0042-brief-intake-is-a-standalone-skill-not-an-agent]]
 - [[decisions/ADR-0043-project-qa-is-a-skill-fronting-a-read-only-researcher-agent]]
+- [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]
 
 ## Change history
 _Backlinks from `changes/` accumulate here._
