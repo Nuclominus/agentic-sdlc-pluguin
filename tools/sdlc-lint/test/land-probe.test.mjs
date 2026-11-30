@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { makeFixture } from "./helpers/git-fixture.mjs";
-import { runGit, gitCommonDir, mainWorktreeRoot, isIgnored, gitVersion } from "../../../plugins/sdlc/tools/land/git.mjs";
+import { runGit, gitCommonDir, mainWorktreeRoot, projectContext, isIgnored, isDirIgnored, gitVersion } from "../../../plugins/sdlc/tools/land/git.mjs";
 
 let fx;
 before(() => { fx = makeFixture(); });
@@ -79,8 +79,32 @@ test("mainWorktreeRoot resolves the main checkout from a linked worktree", () =>
   const wt = join(fx.clone, ".worktrees", "t1");
   assert.equal(mainWorktreeRoot(fx.clone), fx.clone);
   assert.equal(mainWorktreeRoot(wt), fx.clone);
-  assert.equal(mainWorktreeRoot(join(wt, "docs", "..")), fx.clone);
   assert.equal(gitCommonDir(wt), join(fx.clone, ".git"));
+});
+
+test("project context resolves through the docs submodule of a linked worktree", () => {
+  const wt = join(fx.clone, ".worktrees", "t1");
+  const inside = join(wt, "docs");
+  assert.notEqual(fx.git(inside, "rev-parse", "--git-common-dir"), join(fx.clone, ".git"));
+  assert.equal(gitCommonDir(inside), join(fx.clone, ".git"));
+  assert.equal(mainWorktreeRoot(inside), fx.clone);
+  assert.deepEqual(projectContext(inside), { worktreeRoot: wt, mainRoot: fx.clone, commonDir: join(fx.clone, ".git") });
+  assert.equal(projectContext(join(fx.clone, "docs")).worktreeRoot, fx.clone);
+  assert.equal(projectContext(join(fx.root, "does-not-exist")).commonDir, "");
+});
+
+test("isDirIgnored sees a directory pattern before the directory exists", () => {
+  assert.equal(isIgnored(fx.clone, ".worktrees-missing"), false);
+  assert.equal(isIgnored(fx.clone, ".worktrees/t1"), true);
+  assert.equal(isDirIgnored(fx.clone, ".worktrees"), true);
+  assert.equal(isDirIgnored(fx.clone, ".worktrees/"), true);
+  assert.equal(isDirIgnored(fx.clone, "not-ignored-dir"), false);
+  const fresh = makeFixture();
+  try {
+    assert.ok(!existsSync(join(fresh.clone, ".worktrees")));
+    assert.equal(isIgnored(fresh.clone, ".worktrees"), false);
+    assert.equal(isDirIgnored(fresh.clone, ".worktrees"), true);
+  } finally { fresh.cleanup(); }
 });
 
 test("isIgnored and runGit", () => {
