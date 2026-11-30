@@ -92,10 +92,11 @@ file uses only the neutral override fields.
    The block stays commented: init never switches the feature on. Like the rest of the file it is
    written only when the file is created.
 
-3b. **(`.gitmodules` exists) Offer the `.gitignore` entry.** Worktrees live in `.worktrees/` and
-    `tools/land setup` refuses unless that directory is git-ignored. If
-    `git check-ignore -q .worktrees/` already succeeds, say so and skip. Otherwise ask the user;
-    only on an explicit yes in an interactive session append the line `/.worktrees/` to
+3b. **(`.gitmodules` exists) Offer the `.gitignore` entry.** Worktrees live in the configured `worktrees_dir`
+    (the value in `.sdlc/sdlc.local.yaml` when it already sets one, else `.worktrees/`; call it
+    `<dir>`) and `tools/land setup` refuses unless that directory is git-ignored. If
+    `git check-ignore -q <dir>/` already succeeds, say so and skip. Otherwise ask the user;
+    only on an explicit yes in an interactive session append the line `/<dir>/` to
     `.gitignore` (create the file if absent, never duplicate the line, never touch other lines).
     On no, or in a non-interactive session, skip the write and print the line for the user to add.
 

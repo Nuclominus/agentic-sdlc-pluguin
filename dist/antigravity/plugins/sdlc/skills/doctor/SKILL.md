@@ -176,7 +176,7 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
    fix}`, and exits 0 even when a finding is an error. Render the findings under a "Docs repository"
    section; with only the `git-version` finding, say that nothing else applies (no `.gitmodules`, no
    `docs_repo`). The ids are `git-version`, `worktrees-ignored`, `gitmodules-without-config`,
-   `docs-plans-overlap`, `config-warnings`, `stale-lock`, `stale-leftovers`, `failed-branches` and
+   `docs-plans-overlap`, `config-warnings`, `lock-held`, `lock-unreadable`, `stale-lock`, `stale-leftovers`, `failed-branches` and
    `corrupt-state`; print each `fix` verbatim.
 
    Two findings have a write-capable fix. In an interactive session, and only after an explicit
@@ -185,7 +185,8 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
    - `stale-lock` with a release fix:
      `node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs doctor --release-lock`
      (it refuses unless the holder is a dead process on this host; a live, foreign or unreadable
-     holder is reported, never released).
+     holder is reported, never released; `lock-held` is informational and `lock-unreadable` has a
+     manual-removal fix that this skill never runs).
    - `stale-leftovers`:
      `node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs doctor --sweep-stale`.
 

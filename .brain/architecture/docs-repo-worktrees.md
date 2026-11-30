@@ -27,6 +27,22 @@ source: ADR-0044
 The tool is `plugins/sdlc/tools/land/cli.mjs` with verbs `setup | mark | land | status | abandon |
 cleanup | doctor | archive | migrate-runs`. `/sdlc:land` fronts the user-facing ones (D25).
 
+## Setup and adopt
+
+- `setup` sets `extensions.worktreeConfig=true` in the repository config (persistent, shared by all
+  worktrees) so each worktree keeps its own `submodule.<name>.ignore`. Config is read from the main
+  checkout only.
+- Refused, on create and on `--adopt`: a branch equal to the docs main branch, to `base_branch`, or
+  named `_integration` (the integration worktree directory). `--from` must not start with `-`.
+- New branches are created with `--no-track`: a bare `git push` must never target the base branch.
+- Re-setup of a branch is allowed only once its state is `cleaned` or `abandoned` (R11).
+- The state records `pr: null` and `docs_branch_pushed: false` up front. `docs_path` is stored
+  relative to `worktree`; the CLI prints it absolute.
+- `mark <branch> in-progress` from a local `failed` goes `failed -> awaiting-decision ->
+  in-progress` (two history entries); re-marking the current stage is a no-op success.
+- Doctor lock findings: `lock-held` (ok, live holder), `stale-lock` (dead pid on this host, with a
+  release fix), `lock-unreadable` (warn, manual removal).
+
 ## Stage machine (D18, D21)
 
 ```
@@ -97,8 +113,9 @@ next action is `land --docs-only` (D19).
 ## Lock (D8)
 
 `<git-common-dir>/sdlc-merge.lock`, created atomically, holding `{pid, host, branch, started_at}`.
-`acquireLock` returns the release function; an exported `releaseLock(commonDir)` does forced or stale
-removal. Busy means fail fast with the holder named and exit `3`; `--wait <sec>` retries. A dead
+`acquireLock` returns the release function, which removes the lock only while it is still the
+caller's; `releaseStaleLock(commonDir)` is the only other removal path and refuses a live holder.
+Busy means fail fast with the holder named and exit `3`; `--wait <sec>` retries. A dead
 pid on the same host is auto-released; any other stale case is left to a human. Non-finite or
 negative `waitSec` / `pollMs` fall back to 0 / the default, so a wait never runs forever.
 
