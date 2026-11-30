@@ -10,6 +10,7 @@ import {
   releaseStaleLock,
   isStale,
   defaultPidAlive,
+  stillHeld,
 } from "../../../plugins/sdlc/tools/land/lock.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "land-lock-"));
@@ -347,4 +348,16 @@ test("releaseStaleLock does not delete a fresh lock created after the judgment",
   const r = releaseStaleLock(d, { host: "h", pidAlive: (pid) => pid !== 1, onStep });
   assert.equal(r.released, false);
   assert.equal(readFileSync(path, "utf8"), fresh);
+});
+
+test("stillHeld is true only while the lock file holds exactly the string written", () => {
+  const d = tmp();
+  const a = acquireLock(d, { branch: "a" });
+  assert.equal(a.raw, readFileSync(join(d, LOCK_NAME), "utf8"));
+  assert.equal(stillHeld(d, a.raw), true);
+  writeFileSync(join(d, LOCK_NAME), JSON.stringify({ pid: 1, host: "x", branch: "b", started_at: "y" }));
+  assert.equal(stillHeld(d, a.raw), false);
+  rmSync(join(d, LOCK_NAME));
+  assert.equal(stillHeld(d, a.raw), false);
+  assert.equal(stillHeld(d, ""), false);
 });

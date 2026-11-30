@@ -135,9 +135,11 @@ export function acquireLock(
   const poll = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : 500;
   const deadline = Date.now() + wait * 1000;
   for (;;) {
-    if (tryCreate(path, mine) !== null) {
+    const written = tryCreate(path, mine);
+    if (written !== null) {
       return {
         ok: true,
+        raw: written,
         release() {
           const h = readHolder(path);
           if (h && h.pid === mine.pid && h.started_at === mine.started_at) rmSync(path, { force: true });
@@ -154,6 +156,10 @@ export function acquireLock(
     if (Date.now() >= deadline) return { ok: false, holder: readHolder(path) ?? holder, stale: false };
     sleep(poll);
   }
+}
+
+export function stillHeld(commonDir, raw) {
+  return typeof raw === "string" && raw !== "" && readRaw(join(commonDir, LOCK_NAME)) === raw;
 }
 
 export function releaseStaleLock(commonDir, { host = hostname(), pidAlive = defaultPidAlive, onStep = () => {} } = {}) {
