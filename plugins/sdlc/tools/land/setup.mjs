@@ -66,7 +66,7 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
   let adopted = false;
   let created = false;
   if (adopt) {
-    const target = real(adopt);
+    const target = real(resolve(cwd, adopt));
     const all = listWorktrees(ctx.mainRoot);
     const hit = all.find((w) => real(w.path) === target);
     if (!hit) throw refuse(`${target} is not a worktree of this repository`);
@@ -96,20 +96,20 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
   }
 
   let docs;
+  let state;
   try {
     docs = wireDocs(wt, cfg, branch, ctx.mainRoot);
+    state = writeState(ctx.commonDir, branch, {
+      branch, stage: "setup", worktree: wt, docs_path: cfg.path, adopted, runs: [], history: [], created_at: new Date().toISOString(),
+    });
   } catch (e) {
-    if (created) {
-      runGit(["worktree", "remove", "--force", wt], { cwd: ctx.mainRoot });
-      runGit(["branch", "-D", branch], { cwd: ctx.mainRoot });
-    }
-    throw e;
+    if (!created) throw e;
+    const notes = [];
+    if (runGit(["worktree", "remove", "--force", wt], { cwd: ctx.mainRoot }).code !== 0) notes.push(`manual cleanup needed: ${wt}`);
+    if (runGit(["branch", "-D", branch], { cwd: ctx.mainRoot }).code !== 0) notes.push(`manual cleanup needed: branch ${branch}`);
+    if (e instanceof Refusal) throw refuse([e.message.replace(`\n${HINT}`, ""), ...notes, HINT].join("\n"));
+    throw refuse([e.message, ...notes, HINT].join("\n"));
   }
-
-  const now = new Date().toISOString();
-  const state = writeState(ctx.commonDir, branch, {
-    branch, stage: "setup", worktree: wt, docs_path: cfg.path, adopted, runs: [], history: [], created_at: now,
-  });
   return { worktree: wt, docsPath: docs, state, warnings: cfg.warnings };
 }
 

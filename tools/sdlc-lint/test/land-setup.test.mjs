@@ -226,3 +226,33 @@ test("mark in-progress refused after docs-pushed", async () => {
   assert.match(r.result.error, /point of no return/);
   assert.equal(readState(common(), "a").stage, "docs-pushed");
 });
+
+test("state write failure removes the created worktree and branch", async () => {
+  mkdirSync(join(common(), "sdlc"), { recursive: true });
+  writeFileSync(join(common(), "sdlc", "land"), "not a directory");
+  const r = await setup(["sw"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /hint: run \/sdlc:doctor$/);
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "sw")), false);
+  assert.equal(fx.git(fx.clone, "branch", "--list", "sw"), "");
+  assert.equal(readState(common(), "sw"), null);
+});
+
+test("relative --adopt resolves against the cwd of the call", async () => {
+  const outside = join(fx.root, "rel-wt");
+  fx.git(fx.clone, "worktree", "add", outside, "-b", "rel", "origin/main");
+  const r = await setupRun(["--adopt", "../rel-wt"], { cwd: fx.clone, json: false, verb: "setup" });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.branch, "rel");
+});
+
+test("adopt failure leaves the user's worktree in place", async () => {
+  const outside = join(fx.root, "keep-wt");
+  fx.git(fx.clone, "worktree", "add", outside, "-b", "keep", "origin/main");
+  fx.git(fx.clone, "config", `submodule.${DOCS}.url`, join(fx.root, "does-not-exist.git"));
+  const r = await setup(["--adopt", outside]);
+  assert.equal(r.code, 1);
+  assert.equal(existsSync(outside), true);
+  assert.equal(fx.git(fx.clone, "branch", "--list", "keep").includes("keep"), true);
+  assert.equal(readState(common(), "keep"), null);
+});
