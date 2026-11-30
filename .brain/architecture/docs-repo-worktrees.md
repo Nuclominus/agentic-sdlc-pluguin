@@ -114,7 +114,9 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
 - An adopted worktree is never removed by either verb (R36): a warning names it, and `cleanup`
   keeps the code branch while it is still checked out there.
 - `cleanup` needs `landed`, fetches, and refuses unless the branch is an ancestor of
-  `<remote>/<base>` (nothing removed). It then removes the worktree and branch, deletes
+  `<remote>/<base>` (nothing removed). It also refuses (R39, no override flag, state stays
+  `landed`) while a non-adopted worktree has uncommitted code changes or docs work outside the docs
+  branch (`docsLosses`): the user commits or discards by hand and reruns `cleanup`. It then removes the worktree and branch, deletes
   `refs/sdlc/land/<key>` in the integration docs repo if present, and deletes the remote docs
   branch only when `docs_branch_pushed` (failure is a warning), ending in `cleaned`.
 - **Run records survive worktree removal (R38, D30).** Until `land archive` ships, both verbs copy
@@ -160,7 +162,9 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
    new base, redo the code merge and bump with the already-pushed `docs_commit`, push. A second
    rejection is `failed` at the stage being left (`docs-pushed` when docs were pushed).
 8. **Finish.** `landed` (clears `last_error`), then `cleanupBranch` under the same lock unless
-   `--keep`, reaching `cleaned`. A failed cleanup is a warning; the branch stays `landed`.
+   `--keep`, reaching `cleaned`. A refused cleanup (for example uncommitted work found on a
+   `code-pushed` resume, R39) is exit 0 with the warning `cleanup refused: <reason>; run cleanup
+   after resolving`, and the branch stays `landed`.
 
 Stage paths: docs and code `awaiting-decision -> docs-merged-local -> code-merged-local ->
 gitlink-bumped -> docs-pushed -> code-pushed -> landed -> cleaned`; no docs changes

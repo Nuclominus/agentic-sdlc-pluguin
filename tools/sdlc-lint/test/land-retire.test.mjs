@@ -416,3 +416,22 @@ test("a run record that cannot be copied refuses before removal", async () => {
   assert.equal(existsSync(wtOf("rf")), true);
   assert.equal(readState(common(), "rf").stage, "setup");
 });
+
+test("cleanup refuses uncommitted code or docs work and stays landed", async () => {
+  await landedBranch("cw");
+  writeFileSync(join(wtOf("cw"), "app.txt"), "edited\n");
+  const r = await cleanup(["cw"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /app\.txt/);
+  assert.doesNotMatch(r.result.error, /--discard-docs/);
+  assert.equal(existsSync(wtOf("cw")), true);
+  assert.equal(readState(common(), "cw").stage, "landed");
+
+  await landedBranch("cx");
+  writeFileSync(join(wtOf("cx"), DOCS, "loose.md"), "docs work\n");
+  const r2 = await cleanup(["cx"]);
+  assert.equal(r2.code, 1);
+  assert.match(r2.result.error, /loose\.md/);
+  assert.equal(existsSync(join(wtOf("cx"), DOCS, "loose.md")), true);
+  assert.equal(readState(common(), "cx").stage, "landed");
+});

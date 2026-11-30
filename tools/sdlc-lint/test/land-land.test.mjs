@@ -393,6 +393,21 @@ test("resume from code-pushed only finishes", async () => {
   assert.equal(codeR("rev-parse", "main"), codeBefore);
 });
 
+test("a code-pushed resume with uncommitted work ends at landed and keeps the worktree", async () => {
+  for (const [b, dirty] of [["dk", (p) => join(p.wt, "app.txt")], ["dl", (p) => join(p.docs, "loose.md")]]) {
+    const p = await prepared(b, { docs: false });
+    fx.git(fx.clone, "push", "origin", `${b}:main`);
+    writeState(common(), b, { ...readState(common(), b), stage: "code-pushed" });
+    writeFileSync(dirty(p), "uncommitted\n");
+    const r = await land([b]);
+    assert.equal(r.code, 0, r.text);
+    assert.equal(r.result.stage, "landed");
+    assert.ok(r.result.warnings.some((w) => /^cleanup refused: [\s\S]*; run cleanup after resolving$/.test(w)), r.result.warnings.join("\n"));
+    assert.equal(readFileSync(dirty(p), "utf8"), "uncommitted\n");
+    assert.equal(readState(common(), b).stage, "landed");
+  }
+});
+
 test("a crash after the docs push whose stage was never persisted does not re-merge docs", async () => {
   const p = await prepared("cr");
   await assert.rejects(

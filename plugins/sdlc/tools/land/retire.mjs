@@ -183,6 +183,15 @@ export async function cleanupBranch({ cwd, branch }, { locked = false, report: o
       if (anc.code === 1) throw refuse(`${branch} is not merged into ${base}; nothing was removed`);
       if (anc.code !== 0) throw gitFail(anc);
     }
+    if (!state.adopted && existsSync(state.worktree)) {
+      const losses = docsLosses(cfg, state, branch);
+      const code = runGit(["status", "--porcelain"], { cwd: state.worktree });
+      if (code.code !== 0) throw gitFail(code);
+      if (code.stdout) losses.push({ what: `uncommitted changes in the code worktree ${state.worktree}`, detail: list(code.stdout) });
+      if (losses.length) {
+        throw refuse(`${losses.map((l) => `${l.what}:\n${l.detail}`).join("\n")}\nnothing was removed; commit or discard this work by hand, then run cleanup ${branch} again`);
+      }
+    }
     const worktreeRemoved = removeWorktree(ctx, state, warnings);
     let branchDeleted = false;
     if (hasBranch) {

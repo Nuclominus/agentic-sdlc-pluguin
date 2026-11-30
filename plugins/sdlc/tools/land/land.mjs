@@ -199,7 +199,7 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
       step("cleaned up the worktree and branches");
     } catch (e) {
       if (!(e instanceof Refusal)) throw e;
-      report.warnings.push(`cleanup failed, run cleanup ${branch}: ${e.message}`);
+      report.warnings.push(`cleanup refused: ${e.message}; run cleanup after resolving`);
     }
   }
   return report;
