@@ -7,7 +7,6 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   LOCK_NAME,
   acquireLock,
-  releaseLock,
   releaseStaleLock,
   isStale,
   defaultPidAlive,
@@ -43,18 +42,11 @@ test("release frees the lock", () => {
 test("release does not delete a lock re-acquired by someone else", () => {
   const d = tmp();
   const a = acquireLock(d, { branch: "a", now: () => 1000 });
-  releaseLock(d);
+  rmSync(join(d, LOCK_NAME));
   const b = acquireLock(d, { branch: "b", now: () => 2000 });
   a.release();
   assert.equal(existsSync(join(d, LOCK_NAME)), true);
   assert.equal(b.ok, true);
-});
-
-test("releaseLock reports whether a lock existed", () => {
-  const d = tmp();
-  assert.equal(releaseLock(d), false);
-  acquireLock(d, { branch: "a" });
-  assert.equal(releaseLock(d), true);
 });
 
 test("dead pid on same host is reclaimed", () => {

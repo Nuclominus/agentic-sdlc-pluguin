@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, writeFileSync, mkdirSync, rmSync, utimesSync } from "node:fs";
-import { join } from "node:path";
+import { join, isAbsolute } from "node:path";
 import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { makeFixture } from "./helpers/git-fixture.mjs";
@@ -114,16 +114,6 @@ test("stale-lock: dead pid on this host is a warn with the release command", () 
   const [f] = find(doctorChecks(fx.clone), "stale-lock");
   assert.equal(f.level, "warn");
   assert.match(f.fix, /cli\.mjs" doctor --release-lock/);
-});
-
-test("stale-lock: live, foreign-host and corrupt holders never offer a release", () => {
-  for (const body of [holder(process.pid), holder(deadPid(), "other-host"), "not json"]) {
-    writeFileSync(lockPath(), body);
-    const [f] = find(doctorChecks(fx.clone), "stale-lock");
-    assert.equal(f.level, "warn");
-    assert.match(f.message, /lock held by/);
-    assert.equal(f.fix, null);
-  }
 });
 
 test("stale-leftovers: parked .stale file and an old .reclaim are warned, a fresh .reclaim is not", () => {
@@ -260,4 +250,62 @@ test("--release-lock: a fresh lock created after the staleness judgment survives
   });
   assert.equal(r.released, false);
   assert.equal((await import("node:fs")).readFileSync(lockPath(), "utf8"), fresh);
+});
+
+test("lock-held: a live holder is ok under its own id, never stale-lock", () => {
+  writeFileSync(lockPath(), holder(process.pid));
+  const fs = doctorChecks(fx.clone);
+  assert.equal(find(fs, "stale-lock").length, 0);
+  const [f] = find(fs, "lock-held");
+  assert.equal(f.level, "ok");
+  assert.match(f.message, new RegExp(`pid ${process.pid}`));
+  assert.match(f.message, /feat-x/);
+  assert.match(f.message, /2026-01-01/);
+  assert.equal(f.fix, null);
+});
+
+test("lock-unreadable: a corrupt lock warns with a manual removal fix naming the path", () => {
+  writeFileSync(lockPath(), "not json");
+  const fs = doctorChecks(fx.clone);
+  assert.equal(find(fs, "stale-lock").length, 0);
+  const [f] = find(fs, "lock-unreadable");
+  assert.equal(f.level, "warn");
+  assert.ok(f.fix.includes(lockPath()));
+  assert.match(f.fix, /no land is running/);
+});
+
+test("stale-lock: foreign-host dead holder is not stale and not offered a release", () => {
+  writeFileSync(lockPath(), holder(deadPid(), "other-host"));
+  const fs = doctorChecks(fx.clone);
+  assert.equal(find(fs, "stale-lock").length, 0);
+  assert.equal(find(fs, "lock-held")[0].fix, null);
+});
+
+test("fixes use the absolute path of an existing cli.mjs", () => {
+  writeFileSync(lockPath(), holder(deadPid()));
+  const [f] = find(doctorChecks(fx.clone), "stale-lock");
+  const m = /node "([^"]+)"/.exec(f.fix);
+  assert.ok(m, f.fix);
+  assert.ok(isAbsolute(m[1]));
+  assert.ok(existsSync(m[1]));
+  assert.ok(!f.fix.includes("CLAUDE_PLUGIN_ROOT"));
+});
+
+test("leftovers: an old .reclaim.<pid>.stale with a dead pid is reported and swept", async () => {
+  const p = parked(`sdlc-merge.lock.reclaim.${deadPid()}.stale`, 60000);
+  assert.equal(find(doctorChecks(fx.clone), "stale-leftovers").length, 1);
+  const live = parked(`sdlc-merge.lock.reclaim.${process.pid}.stale`, 60000);
+  const r = await doctorRun(["--sweep-stale"], { cwd: fx.clone, json: false, verb: "doctor" });
+  assert.equal(existsSync(p), false);
+  assert.ok(existsSync(live));
+  assert.equal(r.result.actions.length, 1);
+});
+
+test("doctor from inside the docs submodule reports the same findings", async () => {
+  writeConfig();
+  writeFileSync(lockPath(), holder(deadPid()));
+  const root = doctorChecks(fx.clone).map((f) => f.id).sort();
+  const sub = doctorChecks(join(fx.clone, DOCS)).map((f) => f.id).sort();
+  assert.deepEqual(sub, root);
+  assert.ok(root.includes("stale-lock"));
 });

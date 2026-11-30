@@ -156,13 +156,6 @@ export function acquireLock(
   }
 }
 
-export function releaseLock(commonDir) {
-  const path = join(commonDir, LOCK_NAME);
-  const existed = readHolder(path) !== null;
-  rmSync(path, { force: true });
-  return existed;
-}
-
 export function releaseStaleLock(commonDir, { host = hostname(), pidAlive = defaultPidAlive, onStep = () => {} } = {}) {
   const path = join(commonDir, LOCK_NAME);
   const holder = readHolder(path);

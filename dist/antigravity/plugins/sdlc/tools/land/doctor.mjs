@@ -1,5 +1,6 @@
 import { existsSync, linkSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runGit, projectContext, isDirIgnored, gitVersion as realGitVersion } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
@@ -10,7 +11,7 @@ export const MIN_GIT = [2, 33, 0];
 
 const RECLAIM_MAX_AGE_MS = 10000;
 const OVERLAP = "overlaps docs/plans";
-const CLI = 'node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" doctor';
+const CLI = `node "${fileURLToPath(new URL("./cli.mjs", import.meta.url))}" doctor`;
 
 const finding = (id, level, message, fix = null) => ({ id, level, message, fix });
 const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
@@ -38,7 +39,7 @@ function leftovers(commonDir) {
   const out = { stale: [], reclaim: null };
   if (!existsSync(commonDir)) return out;
   for (const f of readdirSync(commonDir)) {
-    const m = new RegExp(`^${LOCK_NAME.replaceAll(".", "\\.")}\\.(\\d+)\\.stale$`).exec(f);
+    const m = new RegExp(`^${LOCK_NAME.replaceAll(".", "\\.")}\\.(?:reclaim\\.)?(\\d+)\\.stale$`).exec(f);
     if (!m || defaultPidAlive(Number(m[1]))) continue;
     const p = join(commonDir, f);
     if ((ageOf(p) ?? 0) > RECLAIM_MAX_AGE_MS) out.stale.push(p);
@@ -110,11 +111,14 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
   if (ctx.commonDir) {
     const h = readHolder(ctx.commonDir);
     if (h) {
-      findings.push(
-        isStale(h)
-          ? finding("stale-lock", "warn", `lock held by ${describe(h)}, which is no longer running`, `${CLI} --release-lock`)
-          : finding("stale-lock", "warn", `lock held by ${describe(h)}`),
-      );
+      if (h.corrupt) {
+        const lp = join(ctx.commonDir, LOCK_NAME);
+        findings.push(finding("lock-unreadable", "warn", `lock file ${lp} is unreadable`, `remove ${lp} manually, after making sure no land is running`));
+      } else if (isStale(h)) {
+        findings.push(finding("stale-lock", "warn", `lock held by ${describe(h)}, which is no longer running`, `${CLI} --release-lock`));
+      } else {
+        findings.push(finding("lock-held", "ok", `lock held by ${describe(h)}, started ${h.started_at}`));
+      }
     }
     const left = leftovers(ctx.commonDir);
     if (left.stale.length || left.reclaim) {
