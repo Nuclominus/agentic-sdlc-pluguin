@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, existsSync, readFileSync, readdirSync, utimesSync } from "node:fs";
+import { mkdtempSync, writeFileSync, existsSync, readFileSync, readdirSync, utimesSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -239,4 +239,85 @@ test("an empty or unparseable reclaim mutex older than 10 s is cleared", () => {
     assert.equal(b.ok, true, JSON.stringify(content));
     assert.deepEqual(readdirSync(d), [LOCK_NAME]);
   }
+});
+
+const staleFiles = (d) => readdirSync(d).filter((f) => f.endsWith(".stale"));
+
+test("a stalled reclaimer whose mutex was cleared aborts without touching the new lock", () => {
+  const d = tmp();
+  const p = join(d, LOCK_NAME);
+  const r = join(d, `${LOCK_NAME}.reclaim`);
+  writeFileSync(p, JSON.stringify(DEAD));
+  const opts = { host: "h", pidAlive: aliveSelf };
+  const res = {};
+  const onStep = (step) => {
+    if (step !== "judged") return;
+    const old = new Date(Date.now() - 20000);
+    utimesSync(r, old, old);
+    res.C = acquireLock(d, { ...opts, branch: "C", waitSec: 1, pollMs: 10 });
+  };
+  res.B = acquireLock(d, { ...opts, branch: "B", onStep });
+  assert.equal(res.C.ok, true);
+  assert.equal(res.B.ok, false);
+  assert.equal(JSON.parse(readFileSync(p, "utf8")).branch, "C");
+  assert.deepEqual(readdirSync(d), [LOCK_NAME]);
+});
+
+test("a failed put-back never deletes the claimed lock", () => {
+  const d = tmp();
+  const p = join(d, LOCK_NAME);
+  writeFileSync(p, JSON.stringify(DEAD));
+  const fresh = { pid: process.pid, host: "h", branch: "fresh", started_at: "new" };
+  const third = { pid: process.pid, host: "h", branch: "third", started_at: "newer" };
+  const onStep = (step) => {
+    if (step === "judged") writeFileSync(p, JSON.stringify(fresh));
+    if (step === "claimed") writeFileSync(p, JSON.stringify(third));
+  };
+  const b = acquireLock(d, { host: "h", pidAlive: aliveSelf, branch: "B", onStep });
+  assert.equal(b.ok, false);
+  assert.deepEqual(JSON.parse(readFileSync(p, "utf8")), third);
+  const stale = staleFiles(d);
+  assert.equal(stale.length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(join(d, stale[0]), "utf8")), fresh);
+});
+
+test("clearing an abandoned mutex never deletes a replaced mutex when put-back fails", () => {
+  const d = tmp();
+  const r = join(d, `${LOCK_NAME}.reclaim`);
+  writeFileSync(join(d, LOCK_NAME), JSON.stringify(DEAD));
+  writeFileSync(r, JSON.stringify({ pid: 5, host: "h", started_at: "a" }));
+  const old = new Date(Date.now() - 20000);
+  utimesSync(r, old, old);
+  const live = JSON.stringify({ pid: 6, host: "h", started_at: "live" });
+  const yours = JSON.stringify({ pid: 7, host: "h", started_at: "yours" });
+  const onStep = (step) => {
+    if (step === "mutex-judged") writeFileSync(r, live);
+    if (step === "mutex-claimed") writeFileSync(r, yours);
+  };
+  const b = acquireLock(d, { host: "h", pidAlive: aliveSelf, branch: "B", onStep });
+  assert.equal(b.ok, false);
+  assert.equal(readFileSync(r, "utf8"), yours);
+  const stale = staleFiles(d);
+  assert.equal(stale.length, 1);
+  assert.equal(readFileSync(join(d, stale[0]), "utf8"), live);
+});
+
+test("a mutex rewritten with identical content but a fresh mtime is put back", () => {
+  const d = tmp();
+  const r = join(d, `${LOCK_NAME}.reclaim`);
+  writeFileSync(join(d, LOCK_NAME), JSON.stringify(DEAD));
+  const text = JSON.stringify({ pid: 5, host: "h", started_at: "a" });
+  writeFileSync(r, text);
+  const old = new Date(Date.now() - 20000);
+  utimesSync(r, old, old);
+  const onStep = (step) => {
+    if (step === "mutex-judged") {
+      rmSync(r);
+      writeFileSync(r, text);
+    }
+  };
+  const b = acquireLock(d, { host: "h", pidAlive: aliveSelf, branch: "B", onStep });
+  assert.equal(b.ok, false);
+  assert.equal(readFileSync(r, "utf8"), text);
+  assert.deepEqual(staleFiles(d), []);
 });

@@ -273,3 +273,17 @@ test("failed@failed can never resume to code-pushed", () => {
 test("abandon is legal from every local landing stage (nothing pushed yet)", () => {
   for (const l of LOCAL_LANDING) assert.equal(transition(mk(l), "abandoned").stage, "abandoned", l);
 });
+
+test("canStartRun explains local landing stages and the point of no return separately", () => {
+  for (const l of LOCAL_LANDING) {
+    const r = canStartRun(mk(l));
+    assert.equal(r.ok, false, l);
+    assert.match(r.reason, /nothing is pushed/, l);
+    assert.match(r.reason, /land/, l);
+    assert.match(r.reason, /abandon/, l);
+    assert.doesNotMatch(r.reason, /point of no return/, l);
+  }
+  for (const s of ["docs-pushed", "code-pushed"]) {
+    assert.match(canStartRun(mk(s)).reason, /past the point of no return; only land may continue/, s);
+  }
+});

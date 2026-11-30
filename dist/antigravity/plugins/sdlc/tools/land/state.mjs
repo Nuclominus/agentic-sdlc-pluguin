@@ -128,5 +128,8 @@ export function canStartRun(state) {
   if (stage === "failed") return { ok: false, reason: `landing failed at ${state.failed_at}; only land may continue` };
   if (stage === "landed" || stage === "cleaned") return { ok: false, reason: "branch is landed and closed" };
   if (stage === "abandoned") return { ok: false, reason: "branch is abandoned" };
+  if (LOCAL_LANDING.includes(stage)) {
+    return { ok: false, reason: `a land is in progress or crashed at ${stage}; nothing is pushed, continue with land or abandon` };
+  }
   return { ok: false, reason: `stage ${stage} is past the point of no return; only land may continue` };
 }

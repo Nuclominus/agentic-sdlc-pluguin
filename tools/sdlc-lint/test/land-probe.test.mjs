@@ -135,6 +135,8 @@ test("project nested as a submodule of an outer repo resolves to the project, no
   fx.git(outer, "submodule", "add", fx.codeRemote, "proj");
   const proj = join(outer, "proj");
   mkdirSync(join(proj, ".sdlc"));
+  fx.git(proj, "submodule", "update", "--init");
+  assert.equal(fx.git(join(proj, "docs"), "rev-parse", "--show-toplevel"), join(proj, "docs"));
   assert.equal(projectContext(proj).worktreeRoot, proj);
   assert.equal(projectContext(join(proj, "docs")).worktreeRoot, proj);
   assert.equal(gitCommonDir(proj), fx.git(proj, "rev-parse", "--absolute-git-dir"));

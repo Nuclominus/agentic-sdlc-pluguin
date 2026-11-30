@@ -107,8 +107,18 @@ holding `{pid, host, started_at}`. Only its holder may judge a lock stale, renam
 it; a process that finds the mutex taken treats the lock as busy for that attempt and retries within
 `waitSec`. The mutex is always removed in `finally`, and `release` still checks ownership. A reclaim
 takes milliseconds, so a mutex whose file mtime (real clock, not the JSON `started_at`) is older than
-10 s is abandoned, whatever its content, and is cleared by rename-claim plus a content check. The one remaining theoretical window is that clearing: several processes racing over
-the same abandoned reclaim file can still interleave.
+10 s is abandoned, whatever its content, and is cleared by rename-claim, then a content and mtime
+re-check of the claimed file (rename keeps mtime). Immediately before it rename-claims a stale lock
+the holder re-verifies that the mutex still holds exactly the string it wrote, and aborts as busy if
+not (a stalled holder whose mutex was cleared). A claimed file that fails the re-check is linked
+back; if the link hits `EEXIST` (someone created a new file in the gap) the claimed file is never
+deleted but left as `<lock>.<pid>.stale`, and the attempt is busy. `/sdlc:doctor` will sweep such
+`.stale` leftovers (a later task).
+
+Remaining windows, all needing a holder stalled for more than 10 s plus a precisely timed racer:
+a stall between the mutex re-verification and the rename-claim of the lock; and the same gap
+between the stat and the rename when an abandoned mutex is cleared. Both are narrowed to
+microseconds, and neither can delete a live file silently: the worst case is a `.stale` copy.
 
 ## State and handoff (D16, D17, D20)
 
