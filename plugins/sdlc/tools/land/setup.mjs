@@ -72,6 +72,8 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
   let wt;
   let adopted = false;
   let created = false;
+  let createdBranch = false;
+  let reuse = false;
   if (adopt) {
     const target = real(resolve(cwd, adopt));
     const all = listWorktrees(ctx.mainRoot);
@@ -96,11 +98,19 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
     }
     wt = join(ctx.mainRoot, cfg.worktreesDir, branch.replaceAll("/", "-"));
     if (existsSync(wt)) throw refuse(`${wt} already exists; remove it or pick another branch name`);
+    reuse = prior !== null && runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: ctx.mainRoot }).code === 0;
+    if (reuse && from !== null) throw refuse(`${branch} already exists and is being reused; --from cannot apply to it`);
   }
 
   if (!adopted) {
-    if (from === null || from.startsWith(`${cfg.remote}/`)) step(["fetch", cfg.remote], ctx.mainRoot);
-    step(["worktree", "add", "--no-track", wt, "-b", branch, from ?? `${cfg.remote}/${cfg.baseBranch}`], ctx.mainRoot);
+    if (reuse) {
+      step(["worktree", "add", wt, branch], ctx.mainRoot);
+      warnings.push(`reusing the existing branch ${branch} with its commits`);
+    } else {
+      if (from === null || from.startsWith(`${cfg.remote}/`)) step(["fetch", cfg.remote], ctx.mainRoot);
+      step(["worktree", "add", "--no-track", wt, "-b", branch, from ?? `${cfg.remote}/${cfg.baseBranch}`], ctx.mainRoot);
+      createdBranch = true;
+    }
     created = true;
   }
 
@@ -108,13 +118,6 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
   let state;
   try {
     docs = wireDocs(wt, cfg, branch, ctx.mainRoot);
-    if (adopted) {
-      const up = runGit(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], { cwd: ctx.mainRoot });
-      if (up.code === 0 && [cfg.baseBranch, cfg.mainBranch].some((b) => up.stdout === `${cfg.remote}/${b}`)) {
-        step(["branch", "--unset-upstream", branch], ctx.mainRoot);
-        warnings.push(`unset upstream ${up.stdout} of ${branch} so a bare git push cannot reach it`);
-      }
-    }
     const previous = prior
       ? [...(prior.previous_attempts ?? []), { stage: prior.stage, runs: prior.runs, pr: prior.pr, history: prior.history, created_at: prior.created_at, updated_at: prior.updated_at }]
       : [];
@@ -122,12 +125,22 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
       branch, stage: "setup", worktree: wt, docs_path: cfg.path, adopted, runs: [], history: [], pr: null, docs_branch_pushed: false, previous_attempts: previous, created_at: new Date().toISOString(),
     });
   } catch (e) {
-    if (!created) throw e;
+    if (!created) throw e instanceof Refusal ? e : refuse(`${e.message}\n${HINT}`);
     const notes = [];
     if (runGit(["worktree", "remove", "--force", wt], { cwd: ctx.mainRoot }).code !== 0) notes.push(`manual cleanup needed: ${wt}`);
-    if (runGit(["branch", "-D", branch], { cwd: ctx.mainRoot }).code !== 0) notes.push(`manual cleanup needed: branch ${branch}`);
+    if (createdBranch && runGit(["branch", "-D", branch], { cwd: ctx.mainRoot }).code !== 0) notes.push(`manual cleanup needed: branch ${branch}`);
     if (e instanceof Refusal) throw refuse([e.message.replace(`\n${HINT}`, ""), ...notes, HINT].join("\n"));
     throw refuse([e.message, ...notes, HINT].join("\n"));
+  }
+  if (adopted) {
+    const up = runGit(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], { cwd: ctx.mainRoot });
+    if (up.code === 0 && [cfg.baseBranch, cfg.mainBranch].some((b) => up.stdout === `${cfg.remote}/${b}`)) {
+      if (runGit(["branch", "--unset-upstream", branch], { cwd: ctx.mainRoot }).code === 0) {
+        warnings.push(`unset upstream ${up.stdout} of ${branch} so a bare git push cannot reach it`);
+      } else {
+        warnings.push(`could not unset upstream ${up.stdout} of ${branch}; a bare git push may reach it`);
+      }
+    }
   }
   return { worktree: wt, docsPath: docs, state, warnings };
 }

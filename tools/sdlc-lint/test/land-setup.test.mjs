@@ -406,3 +406,49 @@ test("a local --from does not fetch: setup works with an unreachable remote", as
   const r = await setup(["off", "--from", "main"]);
   assert.equal(r.code, 0, r.text);
 });
+
+async function abandonKeepingBranch(name) {
+  await setup([name]);
+  const wt = join(fx.clone, ".worktrees", name);
+  fx.git(wt, "commit", "--allow-empty", "-m", "work");
+  const tip = fx.git(fx.clone, "rev-parse", name);
+  writeState(common(), name, { ...readState(common(), name), stage: "abandoned" });
+  fx.git(fx.clone, "worktree", "remove", "--force", wt);
+  return tip;
+}
+
+test("re-setup after abandoned reuses the kept branch and its commits", async () => {
+  const tip = await abandonKeepingBranch("kb");
+  const r = await setup(["kb"]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.result.warnings.some((w) => /reus/.test(w)));
+  assert.equal(fx.git(fx.clone, "rev-parse", "kb"), tip);
+  assert.equal(readState(common(), "kb").previous_attempts.length, 1);
+});
+
+test("--from with an existing kept branch is refused", async () => {
+  await abandonKeepingBranch("kf");
+  const r = await setup(["kf", "--from", "main"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /--from/);
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "kf")), false);
+});
+
+test("a failure while reusing a branch keeps the branch", async () => {
+  const tip = await abandonKeepingBranch("kr");
+  fx.git(fx.clone, "config", `submodule.${DOCS}.url`, join(fx.root, "does-not-exist.git"));
+  const r = await setup(["kr"]);
+  assert.equal(r.code, 1);
+  assert.equal(fx.git(fx.clone, "rev-parse", "kr"), tip);
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "kr")), false);
+});
+
+test("adopt leaves the upstream alone when the state write fails", async () => {
+  const outside = join(fx.root, "up-fail");
+  fx.git(fx.clone, "worktree", "add", outside, "-b", "up-fail", "origin/main");
+  mkdirSync(join(common(), "sdlc"), { recursive: true });
+  writeFileSync(join(common(), "sdlc", "land"), "not a directory");
+  const r = await setup(["--adopt", outside]);
+  assert.equal(r.code, 1);
+  assert.equal(fx.git(fx.clone, "config", "branch.up-fail.merge"), "refs/heads/main");
+});

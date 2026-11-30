@@ -370,3 +370,16 @@ test("parked-live-lock: a parked reclaim mutex is described as a mutex record, a
     rmSync(p);
   }
 });
+
+test("parked-live-lock: a live parking pid is an in-flight claim, not reported and not swept", async () => {
+  const p = parked(`sdlc-merge.lock.${process.pid}.stale`, 60000);
+  writeFileSync(p, holder(process.pid));
+  const t = new Date(Date.now() - 60000);
+  utimesSync(p, t, t);
+  const fs = doctorChecks(fx.clone);
+  assert.equal(find(fs, "parked-live-lock").length, 0);
+  assert.equal(find(fs, "stale-leftovers").length, 0);
+  const r = await doctorRun(["--sweep-stale"], { cwd: fx.clone, json: false, verb: "doctor" });
+  assert.deepEqual(r.result.actions, []);
+  assert.ok(existsSync(p));
+});

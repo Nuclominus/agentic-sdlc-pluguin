@@ -43,12 +43,12 @@ function leftovers(commonDir) {
     const m = new RegExp(`^${LOCK_NAME.replaceAll(".", "\\.")}\\.(?:reclaim\\.)?(\\d+)\\.stale$`).exec(f);
     if (!m) continue;
     const p = join(commonDir, f);
+    if (defaultPidAlive(Number(m[1]))) continue;
     const inner = readHolder(commonDir, f);
     if (inner && !inner.corrupt && Number.isInteger(inner.pid) && inner.host === hostname() && defaultPidAlive(inner.pid)) {
       out.parkedLive.push(p);
       continue;
     }
-    if (defaultPidAlive(Number(m[1]))) continue;
     if ((ageOf(p) ?? 0) > RECLAIM_MAX_AGE_MS) out.stale.push(p);
   }
   const rpath = join(commonDir, `${LOCK_NAME}.reclaim`);

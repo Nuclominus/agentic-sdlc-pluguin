@@ -38,11 +38,14 @@ cleanup | doctor | archive | migrate-runs`. `/sdlc:land` fronts the user-facing 
 - Re-setup of a branch is allowed only once its state is `cleaned` or `abandoned` (R11). The new
   state keeps the replaced one in `previous_attempts` (stage, runs, pr, history, created_at,
   updated_at), so `status --all` history survives; no extra `.json` is written.
-- `--adopt` unsets an upstream that is `<remote>/<base_branch>` or `<remote>/<docs main>` and warns;
+- When the branch of a `cleaned`/`abandoned` state still exists locally (abandon keeps it), re-setup
+  reuses it (`worktree add <wt> <branch>`, commits kept) with a warning; `--from` then is refused.
+  A failed setup deletes only a branch that setup itself created.
+- `--adopt` unsets an upstream that is `<remote>/<base_branch>` or `<remote>/<docs main>` and warns, after the state is written (a failed unset is only a warning);
   other upstreams are kept. `setup` fetches only for the default base or a `--from <remote>/...`,
   so a local `--from` skips the code-repo fetch. The docs submodule is still cloned from its URL,
   so setup still needs that remote.
-- Doctor reports a `.stale` file whose recorded holder is a live process as `parked-live-lock`
+- Doctor reports a `.stale` file whose recorded holder is a live process as `parked-live-lock` (only when the parking pid in the file name is dead on this host; a live one is an in-flight claim and is left alone)
   (error, never swept), and never offers an overlapping submodule path as `docs_repo.path`.
 - The state records `pr: null` and `docs_branch_pushed: false` up front. `docs_path` is stored
   relative to `worktree`; the CLI prints it absolute.
