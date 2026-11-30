@@ -1,3 +1,140 @@
-export async function run() {
-  return { code: 1, result: { error: "not implemented" }, text: "not implemented" };
+import { existsSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { runGit, projectContext, isDirIgnored } from "./git.mjs";
+import { loadDocsRepoConfig } from "./config.mjs";
+import { readState, writeState } from "./state.mjs";
+
+const HINT = "hint: run /sdlc:doctor";
+
+class Refusal extends Error {}
+const refuse = (msg) => new Refusal(msg);
+const gitFail = (r) => refuse(`${r.stderr || r.stdout || "git failed"}\n${HINT}`);
+
+function listWorktrees(cwd) {
+  const r = runGit(["worktree", "list", "--porcelain"], { cwd });
+  if (r.code !== 0) throw gitFail(r);
+  return r.stdout.split(/\n\n+/).filter(Boolean).map((block) => {
+    const e = { path: "", branch: null };
+    for (const line of block.split("\n")) {
+      if (line.startsWith("worktree ")) e.path = line.slice(9);
+      else if (line.startsWith("branch refs/heads/")) e.branch = line.slice(18);
+    }
+    return e;
+  });
+}
+
+const real = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+
+function step(args, cwd) {
+  const r = runGit(args, { cwd });
+  if (r.code !== 0) throw gitFail(r);
+  return r;
+}
+
+function wireDocs(wt, cfg, branch, mainRoot) {
+  step(["config", "extensions.worktreeConfig", "true"], mainRoot);
+  step(["submodule", "update", "--init", "--", cfg.path], wt);
+  const docs = join(wt, cfg.path);
+  const exists = runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: docs }).code === 0;
+  step(["switch", ...(exists ? [] : ["-c"]), branch], docs);
+  step(["config", "--worktree", `submodule.${cfg.submoduleName}.ignore`, "all"], wt);
+  return docs;
+}
+
+export async function setupWorktree({ cwd, branch = null, from = null, adopt = null }) {
+  const ctx = projectContext(cwd);
+  if (!ctx.mainRoot) throw refuse("not inside a git repository");
+  const cfg = loadDocsRepoConfig(ctx.mainRoot);
+  if (!cfg.enabled) {
+    throw refuse(`docs_repo is not configured in .sdlc/sdlc.local.yaml${cfg.warnings.length ? ` (${cfg.warnings.join("; ")})` : ""}`);
+  }
+
+  const checkState = () => {
+    const prior = readState(ctx.commonDir, branch);
+    if (prior && !["cleaned", "abandoned"].includes(prior.stage)) {
+      throw refuse(`${branch} already has state at stage ${prior.stage}`);
+    }
+  };
+  let wt;
+  let adopted = false;
+  let created = false;
+  if (adopt) {
+    const target = real(adopt);
+    const all = listWorktrees(ctx.mainRoot);
+    const hit = all.find((w) => real(w.path) === target);
+    if (!hit) throw refuse(`${target} is not a worktree of this repository`);
+    if (real(all[0].path) === target) throw refuse("cannot adopt the main worktree");
+    if (!hit.branch) throw refuse("adopt needs a branch: the worktree has a detached HEAD");
+    wt = target;
+    branch = hit.branch;
+    checkState();
+    adopted = true;
+  } else {
+    if (!branch) throw refuse("usage: setup <branch> | setup --adopt <path>");
+    if (runGit(["check-ref-format", "--branch", branch], { cwd: ctx.mainRoot }).code !== 0) {
+      throw refuse(`invalid branch name: ${branch}`);
+    }
+    checkState();
+    if (!isDirIgnored(ctx.mainRoot, cfg.worktreesDir)) {
+      throw refuse(`${cfg.worktreesDir}/ is not git-ignored; add '${cfg.worktreesDir}/' to .gitignore (or run /sdlc:init)`);
+    }
+    wt = join(ctx.mainRoot, cfg.worktreesDir, branch.replaceAll("/", "-"));
+    if (existsSync(wt)) throw refuse(`${wt} already exists; remove it or pick another branch name`);
+  }
+
+  if (!adopted) {
+    step(["fetch", cfg.remote], ctx.mainRoot);
+    step(["worktree", "add", wt, "-b", branch, from ?? `${cfg.remote}/${cfg.baseBranch}`], ctx.mainRoot);
+    created = true;
+  }
+
+  let docs;
+  try {
+    docs = wireDocs(wt, cfg, branch, ctx.mainRoot);
+  } catch (e) {
+    if (created) {
+      runGit(["worktree", "remove", "--force", wt], { cwd: ctx.mainRoot });
+      runGit(["branch", "-D", branch], { cwd: ctx.mainRoot });
+    }
+    throw e;
+  }
+
+  const now = new Date().toISOString();
+  const state = writeState(ctx.commonDir, branch, {
+    branch, stage: "setup", worktree: wt, docs_path: cfg.path, adopted, runs: [], history: [], created_at: now,
+  });
+  return { worktree: wt, docsPath: docs, state, warnings: cfg.warnings };
+}
+
+export async function run(args, ctx) {
+  let parsed;
+  try {
+    parsed = parseArgs({ args, allowPositionals: true, strict: true, options: { from: { type: "string" }, adopt: { type: "string" } } });
+  } catch (e) {
+    return { code: 2, result: { error: e.message }, text: e.message };
+  }
+  const { values, positionals } = parsed;
+  if (positionals.length > 1 || (positionals.length === 1) === Boolean(values.adopt) || (values.adopt && values.from)) {
+    const msg = "usage: setup <branch> [--from <ref>] | setup --adopt <path>";
+    return { code: 2, result: { error: msg }, text: msg };
+  }
+  try {
+    const r = await setupWorktree({ cwd: ctx.cwd, branch: positionals[0] ?? null, from: values.from ?? null, adopt: values.adopt ?? null });
+    const result = {
+      worktree: r.worktree, docsPath: r.docsPath, branch: r.state.branch, stage: r.state.stage,
+      adopted: r.state.adopted, warnings: r.warnings,
+    };
+    const text = [...r.warnings.map((w) => `warning: ${w}`), `worktree: ${r.worktree}`, `docs: ${r.docsPath}`, `branch: ${r.state.branch}`, `stage: ${r.state.stage}`].join("\n");
+    return { code: 0, result, text };
+  } catch (e) {
+    if (!(e instanceof Refusal)) throw e;
+    return { code: 1, result: { error: e.message }, text: e.message };
+  }
 }

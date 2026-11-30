@@ -1,0 +1,228 @@
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { makeFixture } from "./helpers/git-fixture.mjs";
+import { run as setupRun } from "../../../plugins/sdlc/tools/land/setup.mjs";
+import { run as markRun } from "../../../plugins/sdlc/tools/land/mark.mjs";
+import { readState, writeState } from "../../../plugins/sdlc/tools/land/state.mjs";
+
+const CLI = fileURLToPath(new URL("../../../plugins/sdlc/tools/land/cli.mjs", import.meta.url));
+const DOCS = "docs-site";
+let fx;
+const saved = {};
+
+function isolate(root) {
+  const env = {
+    HOME: join(root, "home"), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.file.allow", GIT_CONFIG_VALUE_0: "always",
+    GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.com",
+    GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.com",
+  };
+  for (const [k, v] of Object.entries(env)) {
+    saved[k] = process.env[k];
+    process.env[k] = v;
+  }
+}
+
+function writeConfig(clone, body = `docs_repo:\n  path: ${DOCS}\n`) {
+  mkdirSync(join(clone, ".sdlc"), { recursive: true });
+  writeFileSync(join(clone, ".sdlc", "sdlc.local.yaml"), body);
+}
+
+beforeEach(() => {
+  fx = makeFixture({ docsPath: DOCS });
+  isolate(fx.root);
+  writeConfig(fx.clone);
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  fx.cleanup();
+});
+
+const setup = (args) => setupRun(args, { cwd: fx.clone, json: false, verb: "setup" });
+const mark = (args) => markRun(args, { cwd: fx.clone, json: false, verb: "mark" });
+const common = () => join(fx.clone, ".git");
+
+test("creates worktree with own docs branch", async () => {
+  const before = fx.git(join(fx.clone, DOCS), "rev-parse", "HEAD");
+  const r = await setup(["feat-x"]);
+  assert.equal(r.code, 0, r.text);
+  const wt = join(fx.clone, ".worktrees", "feat-x");
+  assert.equal(r.result.worktree, wt);
+  assert.equal(r.result.docsPath, join(wt, DOCS));
+  assert.equal(fx.git(join(wt, DOCS), "rev-parse", "--abbrev-ref", "HEAD"), "feat-x");
+  assert.equal(fx.git(join(fx.clone, DOCS), "rev-parse", "HEAD"), before);
+  assert.equal(readState(common(), "feat-x").stage, "setup");
+  assert.equal(fx.git(wt, "config", "--worktree", `submodule.${DOCS}.ignore`), "all");
+  assert.equal(fx.git(wt, "status", "--porcelain"), "");
+});
+
+test("slash branch", async () => {
+  const r = await setup(["feat/login"]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(existsSync(join(fx.clone, ".worktrees", "feat-login", DOCS, "README.md")));
+  const st = readState(common(), "feat/login");
+  assert.equal(st.stage, "setup");
+  assert.equal(st.branch, "feat/login");
+});
+
+test("refuses when worktrees dir not ignored", async () => {
+  writeFileSync(join(fx.clone, ".git", "info", "exclude"), "");
+  fx.git(fx.clone, "rm", "-q", "--cached", ".gitignore");
+  writeFileSync(join(fx.clone, ".gitignore"), "");
+  const r = await setup(["a"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /\.gitignore/);
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "a")), false);
+});
+
+test("refuses on disabled config", async () => {
+  writeConfig(fx.clone, "worktrees_dir: .worktrees\n");
+  const r = await setup(["a"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /docs_repo/);
+});
+
+test("warnings are returned and printed", async () => {
+  writeConfig(fx.clone, `docs_repo:\n  path: ${DOCS}\n`);
+  fx.git(fx.clone, "remote", "set-head", "origin", "-d");
+  const r = await setup(["w1"]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.result.warnings.length > 0);
+  assert.match(r.text, /^warning: /m);
+});
+
+test("refuses a branch with a live state, allows after cleaned", async () => {
+  assert.equal((await setup(["a"])).code, 0);
+  const r = await setup(["a"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /setup/);
+  const st = readState(common(), "a");
+  writeState(common(), "a", { ...st, stage: "cleaned", runs: ["old"] });
+  fx.git(fx.clone, "worktree", "remove", "--force", join(fx.clone, ".worktrees", "a"));
+  fx.git(fx.clone, "branch", "-D", "a");
+  const r2 = await setup(["a"]);
+  assert.equal(r2.code, 0, r2.text);
+  const fresh = readState(common(), "a");
+  assert.equal(fresh.stage, "setup");
+  assert.deepEqual(fresh.runs, []);
+});
+
+test("refuses when target dir exists", async () => {
+  mkdirSync(join(fx.clone, ".worktrees", "a"), { recursive: true });
+  const r = await setup(["a"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /exists/);
+});
+
+test("uses --from as the base", async () => {
+  const r = await setup(["b1", "--from", "main"]);
+  assert.equal(r.code, 0, r.text);
+});
+
+test("works from inside the task worktree (resolves main root)", async () => {
+  assert.equal((await setup(["a"])).code, 0);
+  const wt = join(fx.clone, ".worktrees", "a");
+  const r = await setupRun(["b"], { cwd: wt, json: false, verb: "setup" });
+  assert.equal(r.code, 0, r.text);
+  assert.ok(existsSync(join(fx.clone, ".worktrees", "b")));
+});
+
+test("adopt an existing worktree", async () => {
+  const outside = join(fx.root, "outside-wt");
+  fx.git(fx.clone, "worktree", "add", outside, "-b", "x", "origin/main");
+  const r = await setup(["--adopt", outside]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.adopted, true);
+  assert.equal(r.result.branch, "x");
+  assert.equal(fx.git(join(outside, DOCS), "rev-parse", "--abbrev-ref", "HEAD"), "x");
+  const st = readState(common(), "x");
+  assert.equal(st.adopted, true);
+  assert.equal(st.stage, "setup");
+});
+
+test("adopt refuses the main worktree, unknown paths and detached HEAD", async () => {
+  const a = await setup(["--adopt", fx.clone]);
+  assert.equal(a.code, 1);
+  assert.match(a.result.error, /main worktree/);
+  const b = await setup(["--adopt", join(fx.root, "nowhere")]);
+  assert.equal(b.code, 1);
+  const det = join(fx.root, "det-wt");
+  fx.git(fx.clone, "worktree", "add", "--detach", det, "origin/main");
+  const c = await setup(["--adopt", det]);
+  assert.equal(c.code, 1);
+  assert.match(c.result.error, /needs a branch/);
+});
+
+test("git failure cleans up", async () => {
+  fx.git(fx.clone, "config", `submodule.${DOCS}.url`, join(fx.root, "does-not-exist.git"));
+  const r = await setup(["bad"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /does-not-exist/);
+  assert.match(r.result.error, /hint: run \/sdlc:doctor$/);
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "bad")), false);
+  assert.equal(fx.git(fx.clone, "branch", "--list", "bad"), "");
+  assert.equal(readState(common(), "bad"), null);
+});
+
+test("usage errors", async () => {
+  assert.equal((await setup([])).code, 2);
+  assert.equal((await setup(["a", "--adopt", "/x"])).code, 2);
+  assert.equal((await setup(["--bogus"])).code, 2);
+});
+
+test("cli --json prints one object", async () => {
+  const r = spawnSync("node", [CLI, "setup", "j1", "--json"], { cwd: fx.clone, encoding: "utf8", env: process.env });
+  assert.equal(r.status, 0, r.stderr);
+  const o = JSON.parse(r.stdout);
+  assert.equal(o.branch, "j1");
+  assert.equal(o.stage, "setup");
+  assert.equal(o.adopted, false);
+  assert.deepEqual(Object.keys(o).sort(), ["adopted", "branch", "docsPath", "stage", "warnings", "worktree"]);
+  assert.equal(realpathSync(o.worktree), realpathSync(join(fx.clone, ".worktrees", "j1")));
+});
+
+test("mark walks the stages and records run and pr", async () => {
+  await setup(["feat/m"]);
+  let r = await mark(["feat/m", "in-progress", "--run", "r1"]);
+  assert.equal(r.code, 0, r.text);
+  r = await mark(["feat/m", "in-progress", "--run", "r1"]);
+  assert.equal(r.code, 0);
+  r = await mark(["feat/m", "pr-open", "--pr", "https://github.com/o/r/pull/42"]);
+  assert.equal(r.code, 0, r.text);
+  const st = readState(common(), "feat/m");
+  assert.equal(st.stage, "pr-open");
+  assert.deepEqual(st.runs, ["r1"]);
+  assert.deepEqual(st.pr, { url: "https://github.com/o/r/pull/42", number: 42 });
+  r = await mark(["feat/m", "awaiting-decision", "--pr", "https://example.com/x"]);
+  assert.deepEqual(readState(common(), "feat/m").pr, { url: "https://example.com/x", number: null });
+});
+
+test("mark refuses missing state, bad stage and illegal edge", async () => {
+  let r = await mark(["nope", "in-progress"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /no state for nope; run setup/);
+  await setup(["a"]);
+  r = await mark(["a", "landed"]);
+  assert.equal(r.code, 1);
+  r = await mark(["a", "pr-open"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /illegal transition/);
+  assert.equal((await mark(["a"])).code, 2);
+});
+
+test("mark in-progress refused after docs-pushed", async () => {
+  await setup(["a"]);
+  writeState(common(), "a", { ...readState(common(), "a"), stage: "docs-pushed" });
+  const r = await mark(["a", "in-progress"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /point of no return/);
+  assert.equal(readState(common(), "a").stage, "docs-pushed");
+});

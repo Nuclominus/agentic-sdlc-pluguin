@@ -1,3 +1,46 @@
-export async function run() {
-  return { code: 1, result: { error: "not implemented" }, text: "not implemented" };
+import { parseArgs } from "node:util";
+import { projectContext } from "./git.mjs";
+import { readState, writeState, transition, canStartRun } from "./state.mjs";
+
+const MARKABLE = ["in-progress", "docs-committed", "pr-open", "awaiting-decision"];
+
+function parsePr(url) {
+  const m = /\/pull\/(\d+)\/?$/.exec(url);
+  return { url, number: m ? Number(m[1]) : null };
+}
+
+export async function markStage({ cwd, branch, stage, run = null, pr = null }) {
+  if (!MARKABLE.includes(stage)) throw new Error(`stage must be one of ${MARKABLE.join(", ")}`);
+  const ctx = projectContext(cwd);
+  if (!ctx.commonDir) throw new Error("not inside a git repository");
+  const state = readState(ctx.commonDir, branch);
+  if (!state) throw new Error(`no state for ${branch}; run setup`);
+  if (stage === "in-progress") {
+    const can = canStartRun(state);
+    if (!can.ok) throw new Error(can.reason);
+  }
+  const extra = {};
+  if (run) extra.run = run;
+  if (pr) extra.pr = parsePr(pr);
+  return writeState(ctx.commonDir, branch, transition(state, stage, extra));
+}
+
+export async function run(args, ctx) {
+  let parsed;
+  try {
+    parsed = parseArgs({ args, allowPositionals: true, strict: true, options: { run: { type: "string" }, pr: { type: "string" } } });
+  } catch (e) {
+    return { code: 2, result: { error: e.message }, text: e.message };
+  }
+  const [branch, stage] = parsed.positionals;
+  if (!branch || !stage || parsed.positionals.length > 2) {
+    const msg = "usage: mark <branch> <stage> [--run <slug>] [--pr <url>]";
+    return { code: 2, result: { error: msg }, text: msg };
+  }
+  try {
+    const s = await markStage({ cwd: ctx.cwd, branch, stage, run: parsed.values.run ?? null, pr: parsed.values.pr ?? null });
+    return { code: 0, result: { branch, stage: s.stage, runs: s.runs ?? [], pr: s.pr ?? null }, text: `${branch}: ${s.stage}` };
+  } catch (e) {
+    return { code: 1, result: { error: e.message }, text: e.message };
+  }
 }
