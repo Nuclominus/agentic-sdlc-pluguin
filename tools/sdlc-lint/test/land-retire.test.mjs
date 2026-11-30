@@ -300,3 +300,77 @@ test("usage errors and cli --json", async () => {
   const o = JSON.parse(r.stdout);
   assert.equal(o.stage, "abandoned");
 });
+
+test("abandon refuses uncommitted docs changes, then discards them with the flag", async () => {
+  const docs = await withDocsCommit("dd");
+  writeFileSync(join(docs, "note.md"), "changed\n");
+  writeFileSync(join(docs, "fresh.md"), "new\n");
+  const r = await abandon(["dd"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /note\.md/);
+  assert.match(r.result.error, /fresh\.md/);
+  assert.match(r.result.error, /--discard-docs/);
+  assert.equal(existsSync(wtOf("dd")), true);
+  assert.equal(readState(common(), "dd").stage, "setup");
+  const r2 = await abandon(["dd", "--discard-docs"]);
+  assert.equal(r2.code, 0, r2.text);
+  assert.ok(r2.result.warnings.some((w) => /uncommitted/.test(w)));
+  assert.equal(existsSync(wtOf("dd")), false);
+});
+
+test("abandon refuses a detached-HEAD docs commit, then discards it with the flag", async () => {
+  await setup(["dh"]);
+  const docs = join(wtOf("dh"), DOCS);
+  fx.git(docs, "switch", "--detach");
+  fx.git(docs, "commit", "--allow-empty", "-m", "detached work");
+  const r = await abandon(["dh"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /detached/);
+  assert.match(r.result.error, /--discard-docs/);
+  assert.equal(existsSync(wtOf("dh")), true);
+  const r2 = await abandon(["dh", "--discard-docs"]);
+  assert.equal(r2.code, 0, r2.text);
+  assert.equal(existsSync(wtOf("dh")), false);
+});
+
+test("abandon warns when the docs branch ref is missing", async () => {
+  await setup(["nb"]);
+  const docs = join(wtOf("nb"), DOCS);
+  fx.git(docs, "switch", "--detach");
+  fx.git(docs, "branch", "-D", "nb");
+  const r = await abandon(["nb"]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.result.warnings.some((w) => /docs branch nb does not exist/.test(w)));
+});
+
+test("abandon refuses uncommitted code changes unless --discard-docs", async () => {
+  await setup(["cd"]);
+  writeFileSync(join(wtOf("cd"), "app.txt"), "edited\n");
+  const r = await abandon(["cd"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /app\.txt/);
+  assert.match(r.result.error, /--discard-docs/);
+  assert.equal(existsSync(wtOf("cd")), true);
+  const r2 = await abandon(["cd", "--discard-docs"]);
+  assert.equal(r2.code, 0, r2.text);
+  assert.equal(existsSync(wtOf("cd")), false);
+});
+
+test("--keep-worktree skips the loss guards", async () => {
+  await setup(["kg"]);
+  writeFileSync(join(wtOf("kg"), "app.txt"), "edited\n");
+  assert.equal((await abandon(["kg", "--keep-worktree"])).code, 0);
+});
+
+test("abandon re-checks unpushed docs commits even when docs_branch_pushed is already true", async () => {
+  const docs = await withDocsCommit("rp");
+  assert.equal((await abandon(["rp", "--keep-worktree"])).code, 0);
+  writeState(common(), "rp", { ...readState(common(), "rp"), stage: "setup" });
+  writeFileSync(join(docs, "more.md"), "m\n");
+  fx.git(docs, "add", "more.md");
+  fx.git(docs, "commit", "-m", "docs: more");
+  const tip = fx.git(docs, "rev-parse", "HEAD");
+  const r = await abandon(["rp"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(fx.git(fx.root, "--git-dir", fx.docsRemote, "rev-parse", "rp"), tip);
+});

@@ -107,6 +107,10 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
   docs branch has commits on no `<remote>/*` ref, runs `push -u` and sets `docs_branch_pushed`.
   A failed push refuses with worktree and state untouched unless `--discard-docs` (warning). A
   missing worktree or docs checkout skips the push with a warning. The code branch is never deleted.
+- Before removing, `abandon` also refuses (listing the paths) uncommitted changes in the docs
+  checkout or the code worktree, and docs HEAD commits that are detached or off `<branch>` and on no
+  remote ref; `--discard-docs` overrides each with a warning. `--keep-worktree` skips these guards.
+  A missing docs branch ref warns. The ahead-check runs even if `docs_branch_pushed` is already true.
 - An adopted worktree is never removed by either verb (R36): a warning names it, and `cleanup`
   keeps the code branch while it is still checked out there.
 - `cleanup` needs `landed`, fetches, and refuses unless the branch is an ancestor of

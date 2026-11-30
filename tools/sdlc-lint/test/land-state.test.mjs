@@ -287,3 +287,9 @@ test("canStartRun explains local landing stages and the point of no return separ
     assert.match(canStartRun(mk(s)).reason, /past the point of no return; only land may continue/, s);
   }
 });
+
+test("illegal transitions throw the typed IllegalTransition", async () => {
+  const { IllegalTransition } = await import("../../../plugins/sdlc/tools/land/state.mjs");
+  assert.equal(typeof IllegalTransition, "function");
+  assert.throws(() => transition(mk("cleaned"), "setup"), IllegalTransition);
+});

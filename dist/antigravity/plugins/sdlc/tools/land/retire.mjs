@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
-import { readState, writeState, transition, stateKey } from "./state.mjs";
+import { readState, writeState, transition, stateKey, IllegalTransition } from "./state.mjs";
 import { acquireLock } from "./lock.mjs";
 
 const HINT = "hint: run /sdlc:doctor";
@@ -27,14 +27,18 @@ const real = (p) => {
   }
 };
 
-function load(cwd, branch) {
+function load(cwd) {
   const ctx = projectContext(cwd);
   if (!ctx.mainRoot) throw refuse("not inside a git repository");
   const cfg = loadDocsRepoConfig(ctx.mainRoot);
   if (!cfg.enabled) throw refuse(`docs_repo is not configured in .sdlc/sdlc.local.yaml${cfg.warnings.length ? ` (${cfg.warnings.join("; ")})` : ""}`);
+  return { ctx, cfg };
+}
+
+function loadState(ctx, branch) {
   const state = readState(ctx.commonDir, branch);
   if (!state) throw refuse(`no state for ${branch}; run setup`);
-  return { ctx, cfg, state };
+  return state;
 }
 
 function withLock(ctx, branch, locked, fn) {
@@ -73,7 +77,10 @@ function pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings) {
     warnings.push(`docs branch ${branch} not pushed, discarded: ${r.stderr || r.stdout || "git failed"}`);
     return false;
   };
-  if (runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: docs }).code !== 0) return false;
+  if (runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: docs }).code !== 0) {
+    warnings.push(`docs branch ${branch} does not exist in ${docs}; nothing to push`);
+    return false;
+  }
   const fetch = runGit(["fetch", cfg.remote], { cwd: docs });
   if (fetch.code !== 0) return fail(fetch);
   const ahead = runGit(["rev-list", branch, "--not", `--remotes=${cfg.remote}`], { cwd: docs });
@@ -84,21 +91,49 @@ function pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings) {
   return true;
 }
 
+function guardLoss(cfg, state, branch, discardDocs, warnings) {
+  const lost = (what, detail) => {
+    if (!discardDocs) throw refuse(`${what}:\n${detail}\nCommit or push it, or pass --discard-docs to throw it away.`);
+    warnings.push(`${what} discarded`);
+  };
+  const list = (out) => out.split("\n").map((l) => `  ${l}`).join("\n");
+  const docs = join(state.worktree, state.docs_path);
+  if (isRepo(docs)) {
+    const st = runGit(["status", "--porcelain"], { cwd: docs });
+    if (st.code !== 0) throw gitFail(st);
+    if (st.stdout) lost(`uncommitted changes in the docs checkout ${docs}`, list(st.stdout));
+    const head = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: docs });
+    if (head.stdout !== branch) {
+      const hasLocal = runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: docs }).code === 0;
+      const extra = hasLocal ? [`refs/heads/${branch}`] : [];
+      const ahead = runGit(["rev-list", "HEAD", "--not", `--remotes=${cfg.remote}`, ...extra], { cwd: docs });
+      if (ahead.code !== 0) throw gitFail(ahead);
+      if (ahead.stdout) lost(`docs HEAD is ${head.stdout ? `on ${head.stdout}` : "detached"} with commits not on ${branch} or ${cfg.remote}`, list(ahead.stdout));
+    }
+  }
+  const code = runGit(["status", "--porcelain"], { cwd: state.worktree });
+  if (code.code !== 0) throw gitFail(code);
+  if (code.stdout) lost(`uncommitted changes in the code worktree ${state.worktree}`, list(code.stdout));
+}
+
 function report(state, extra) {
   return { branch: state.branch, stage: state.stage, worktreeRemoved: false, branchDeleted: false, docsBranchPushed: state.docs_branch_pushed === true, remoteDocsBranchDeleted: false, warnings: [], ...extra };
 }
 
 export async function abandonBranch({ cwd, branch, keepWorktree = false, discardDocs = false }, { locked = false, report: out = {} } = {}) {
-  const { ctx, cfg, state: initial } = load(cwd, branch);
+  const { ctx, cfg } = load(cwd);
   return withLock(ctx, branch, locked, () => {
-    let state = initial;
+    let state = loadState(ctx, branch);
     const warnings = [...cfg.warnings];
     transition(state, "abandoned");
-    if (!state.docs_branch_pushed && pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings)) {
+    if (pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings) && !state.docs_branch_pushed) {
       state = writeState(ctx.commonDir, branch, { ...state, docs_branch_pushed: true });
     }
     let worktreeRemoved = false;
-    if (!keepWorktree) worktreeRemoved = removeWorktree(ctx, state, warnings);
+    if (!keepWorktree) {
+      if (!state.adopted && existsSync(state.worktree)) guardLoss(cfg, state, branch, discardDocs, warnings);
+      worktreeRemoved = removeWorktree(ctx, state, warnings);
+    }
     state = writeState(ctx.commonDir, branch, transition(state, "abandoned"));
     Object.assign(out, report(state, { worktreeRemoved, warnings }));
     return state;
@@ -106,9 +141,9 @@ export async function abandonBranch({ cwd, branch, keepWorktree = false, discard
 }
 
 export async function cleanupBranch({ cwd, branch }, { locked = false, report: out = {} } = {}) {
-  const { ctx, cfg, state: initial } = load(cwd, branch);
+  const { ctx, cfg } = load(cwd);
   return withLock(ctx, branch, locked, () => {
-    let state = initial;
+    let state = loadState(ctx, branch);
     const warnings = [...cfg.warnings];
     if (state.stage !== "landed") throw refuse(`cleanup requires stage landed; ${branch} is at ${state.stage}`);
     const hasBranch = runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: ctx.mainRoot }).code === 0;
@@ -164,7 +199,7 @@ export async function run(args, ctx) {
   }
   const [branch] = parsed.positionals;
   if (!branch || parsed.positionals.length > 1) {
-    const msg = abandonVerb ? "usage: abandon <branch> [--keep-worktree] [--discard-docs]" : "usage: cleanup <branch>";
+    const msg = abandonVerb ? "usage: abandon <branch> [--keep-worktree] [--discard-docs]  (--discard-docs also discards uncommitted or detached docs work and uncommitted code changes)" : "usage: cleanup <branch>";
     return { code: 2, result: { error: msg }, text: msg };
   }
   const out = {};
@@ -178,7 +213,7 @@ export async function run(args, ctx) {
     return { code: 0, result: out, text };
   } catch (e) {
     if (e instanceof LockBusy) return { code: 3, result: { error: e.message, holder: e.holder }, text: e.message };
-    if (!(e instanceof Refusal) && !/^illegal transition/.test(e.message)) throw e;
+    if (!(e instanceof Refusal) && !(e instanceof IllegalTransition)) throw e;
     return { code: 1, result: { error: e.message }, text: e.message };
   }
 }
