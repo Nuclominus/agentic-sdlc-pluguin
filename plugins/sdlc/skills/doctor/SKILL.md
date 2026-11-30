@@ -176,8 +176,8 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
    fix}`, and exits 0 even when a finding is an error. Render the findings under a "Docs repository"
    section; with only the `git-version` finding, say that nothing else applies (no `.gitmodules`, no
    `docs_repo`). The ids are `git-version`, `worktrees-ignored`, `gitmodules-without-config`,
-   `docs-plans-overlap`, `config-warnings`, `lock-held`, `lock-unreadable`, `stale-lock`, `stale-leftovers`, `failed-branches` and
-   `corrupt-state`; print each `fix` verbatim.
+   `docs-plans-overlap`, `config-warnings`, `lock-held`, `lock-unreadable`, `stale-lock`,
+   `stale-leftovers`, `failed-branches` and `corrupt-state`; print each `fix` verbatim.
 
    Two findings have a write-capable fix. In an interactive session, and only after an explicit
    yes, run them:

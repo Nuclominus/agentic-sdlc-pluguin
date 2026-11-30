@@ -23,9 +23,11 @@ export async function markStage({ cwd, branch, stage, run = null, pr = null }) {
   if (run) extra.run = run;
   if (pr) extra.pr = parsePr(pr);
   if (state.stage === stage && stage !== "in-progress") {
-    return pr ? writeState(ctx.commonDir, branch, { ...state, pr: extra.pr }) : state;
+    if (!pr && !run) return state;
+    const runs = run && !(state.runs ?? []).includes(run) ? [...(state.runs ?? []), run] : state.runs;
+    return writeState(ctx.commonDir, branch, { ...state, ...(pr ? { pr: extra.pr } : {}), ...(runs ? { runs } : {}) });
   }
-  const from = state.stage === "failed" ? transition(state, "awaiting-decision") : state;
+  const from = state.stage === "failed" && stage === "in-progress" ? transition(state, "awaiting-decision") : state;
   return writeState(ctx.commonDir, branch, transition(from, stage, extra));
 }
 

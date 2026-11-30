@@ -339,3 +339,23 @@ test("mark works from inside the docs submodule", async () => {
   assert.equal(r.code, 0, r.text);
   assert.equal(readState(common(), "sub").stage, "in-progress");
 });
+
+test("mark awaiting-decision from a local failure is a single edge", async () => {
+  await setup(["ad"]);
+  writeState(common(), "ad", { ...readState(common(), "ad"), stage: "failed", failed_at: "landing:docs-merged-local", reason: "x", next_action: "y" });
+  const r = await mark(["ad", "awaiting-decision"]);
+  assert.equal(r.code, 0, r.text);
+  const st = readState(common(), "ad");
+  assert.equal(st.stage, "awaiting-decision");
+  assert.deepEqual(st.history.map((h) => `${h.from}>${h.to}`), ["failed>awaiting-decision"]);
+});
+
+test("same-stage re-mark merges --run", async () => {
+  await setup(["rr"]);
+  await mark(["rr", "in-progress"]);
+  await mark(["rr", "docs-committed"]);
+  assert.equal((await mark(["rr", "docs-committed", "--run", "z"])).code, 0);
+  assert.deepEqual(readState(common(), "rr").runs, ["z"]);
+  assert.equal((await mark(["rr", "docs-committed", "--run", "z"])).code, 0);
+  assert.deepEqual(readState(common(), "rr").runs, ["z"]);
+});
