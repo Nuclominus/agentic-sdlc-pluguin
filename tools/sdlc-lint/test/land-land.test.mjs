@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { makeFixture } from "./helpers/git-fixture.mjs";
 import { run as setupRun } from "../../../plugins/sdlc/tools/land/setup.mjs";
 import { run as landRun, landBranch } from "../../../plugins/sdlc/tools/land/land.mjs";
-import { readState, writeState } from "../../../plugins/sdlc/tools/land/state.mjs";
+import { readState, writeState, stateKey } from "../../../plugins/sdlc/tools/land/state.mjs";
+import { run as retireRun } from "../../../plugins/sdlc/tools/land/retire.mjs";
 import { acquireLock, LOCK_NAME } from "../../../plugins/sdlc/tools/land/lock.mjs";
 
 const CLI = fileURLToPath(new URL("../../../plugins/sdlc/tools/land/cli.mjs", import.meta.url));
@@ -313,7 +314,7 @@ test("cleanup after land preserves a sealed run record under the common dir", as
   const r = await land(["pr"]);
   assert.equal(r.code, 0, r.text);
   assert.equal(existsSync(p.wt), false);
-  const target = join(common(), "sdlc", "runs", "r1");
+  const target = join(common(), "sdlc", "runs", stateKey("pr"), "r1");
   assert.equal(readFileSync(join(target, "01-analysis.md"), "utf8"), "facts\n");
   assert.equal(existsSync(join(target, ".checkpoint", "_sealed")), true);
   assert.ok(r.result.warnings.some((w) => w.includes(target)));
@@ -406,6 +407,26 @@ test("a code-pushed resume with uncommitted work ends at landed and keeps the wo
     assert.equal(readFileSync(dirty(p), "utf8"), "uncommitted\n");
     assert.equal(readState(common(), b).stage, "landed");
   }
+});
+
+test("cleanup after land --keep refuses a docs commit made after landing, even once pushed to the docs branch", async () => {
+  const p = await prepared("lt");
+  fx.git(p.docs, "push", "origin", "lt");
+  writeState(common(), "lt", { ...readState(common(), "lt"), docs_branch_pushed: true });
+  assert.equal((await land(["lt", "--keep"])).code, 0);
+  const late = commitFile(p.docs, "late.md", "late\n", "docs: late");
+  const cleanup = () => retireRun(["lt"], { cwd: fx.clone, json: false, verb: "cleanup" });
+  const r = await cleanup();
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, new RegExp(late));
+  assert.equal(readState(common(), "lt").stage, "landed");
+  assert.equal(fx.git(p.docs, "rev-parse", "HEAD"), late);
+  assert.equal(docsR("rev-parse", "lt"), p.docsTip);
+  fx.git(p.docs, "push", "origin", "lt");
+  const r2 = await cleanup();
+  assert.equal(r2.code, 1, r2.text);
+  assert.equal(docsR("rev-parse", "lt"), late);
+  assert.equal(existsSync(p.wt), true);
 });
 
 test("a crash after the docs push whose stage was never persisted does not re-merge docs", async () => {

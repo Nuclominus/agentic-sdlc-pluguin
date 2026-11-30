@@ -54,11 +54,11 @@ function withLock(ctx, branch, locked, fn) {
 
 const isRepo = (dir) => existsSync(join(dir, ".git"));
 
-function preserveRuns(ctx, wt, warnings) {
-  const plans = join(wt, "docs", "plans");
+function preserveRuns(ctx, state, warnings) {
+  const plans = join(state.worktree, "docs", "plans");
   if (!existsSync(plans)) return;
   for (const d of readdirSync(plans, { withFileTypes: true }).filter((e) => e.isDirectory())) {
-    const target = join(ctx.commonDir, "sdlc", "runs", d.name);
+    const target = join(ctx.commonDir, "sdlc", "runs", stateKey(state.branch), d.name);
     if (existsSync(target)) {
       warnings.push(`run record ${d.name} already preserved at ${target}; not overwritten`);
       continue;
@@ -81,7 +81,7 @@ function removeWorktree(ctx, state, warnings) {
     return false;
   }
   if (!existsSync(state.worktree)) return false;
-  preserveRuns(ctx, state.worktree, warnings);
+  preserveRuns(ctx, state, warnings);
   const r = runGit(["worktree", "remove", "--force", state.worktree], { cwd: ctx.mainRoot });
   if (r.code !== 0) throw gitFail(r);
   runGit(["worktree", "prune"], { cwd: ctx.mainRoot });
@@ -131,6 +131,39 @@ export function docsLosses(cfg, state, branch) {
     if (ahead.stdout) losses.push({ what: `docs HEAD is ${head.stdout ? `on ${head.stdout}` : "detached"} with commits not on ${branch} or ${cfg.remote}`, detail: list(ahead.stdout) });
   }
   return losses;
+}
+
+function unpushedDocsBranch(cfg, state, branch) {
+  const docs = join(state.worktree, state.docs_path);
+  if (!isRepo(docs) || runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: docs }).code !== 0) return [];
+  const fetch = runGit(["fetch", cfg.remote], { cwd: docs });
+  if (fetch.code !== 0) {
+    return [{ what: `cannot verify docs branch ${branch} in ${docs}: fetching ${cfg.remote} failed`, detail: list(fetch.stderr || fetch.stdout || "git fetch failed") }];
+  }
+  // The remote docs branch does not count as safe: cleanup deletes it.
+  const ahead = runGit(["rev-list", `refs/heads/${branch}`, "--not", `--exclude=${cfg.remote}/${branch}`, `--remotes=${cfg.remote}`], { cwd: docs });
+  if (ahead.code !== 0) throw gitFail(ahead);
+  return ahead.stdout ? [{ what: `docs branch ${branch} has commits that are not on ${cfg.remote}/${cfg.mainBranch} or another kept ${cfg.remote} ref`, detail: list(ahead.stdout) }] : [];
+}
+
+function codeLosses(cfg, state, branch, hasBranch) {
+  const wt = state.worktree;
+  const losses = [];
+  const st = runGit(["status", "--porcelain"], { cwd: wt });
+  if (st.code !== 0) throw gitFail(st);
+  if (st.stdout) losses.push({ what: `uncommitted changes in the code worktree ${wt}`, detail: list(st.stdout) });
+  const head = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: wt });
+  if (head.stdout !== branch) {
+    const keep = [`${cfg.remote}/${cfg.baseBranch}`, ...(hasBranch ? [`refs/heads/${branch}`] : [])];
+    const ahead = runGit(["rev-list", "HEAD", "--not", ...keep], { cwd: wt });
+    if (ahead.code !== 0) throw gitFail(ahead);
+    if (ahead.stdout) losses.push({ what: `code HEAD is ${head.stdout ? `on ${head.stdout}` : "detached"} with commits not on ${keep.join(" or ")}`, detail: list(ahead.stdout) });
+  }
+  return losses;
+}
+
+function postLandingLosses(cfg, state, branch, hasBranch) {
+  return [...docsLosses(cfg, state, branch), ...unpushedDocsBranch(cfg, state, branch), ...codeLosses(cfg, state, branch, hasBranch)];
 }
 
 function guardLoss(cfg, state, branch, discardDocs, warnings) {
@@ -184,10 +217,7 @@ export async function cleanupBranch({ cwd, branch }, { locked = false, report: o
       if (anc.code !== 0) throw gitFail(anc);
     }
     if (!state.adopted && existsSync(state.worktree)) {
-      const losses = docsLosses(cfg, state, branch);
-      const code = runGit(["status", "--porcelain"], { cwd: state.worktree });
-      if (code.code !== 0) throw gitFail(code);
-      if (code.stdout) losses.push({ what: `uncommitted changes in the code worktree ${state.worktree}`, detail: list(code.stdout) });
+      const losses = postLandingLosses(cfg, state, branch, hasBranch);
       if (losses.length) {
         throw refuse(`${losses.map((l) => `${l.what}:\n${l.detail}`).join("\n")}\nnothing was removed; commit or discard this work by hand, then run cleanup ${branch} again`);
       }

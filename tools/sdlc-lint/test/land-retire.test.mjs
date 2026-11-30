@@ -47,7 +47,7 @@ const common = () => join(fx.clone, ".git");
 const setup = (args) => setupRun(args, { cwd: fx.clone, json: false, verb: "setup" });
 const abandon = (args) => retireRun(args, { cwd: fx.clone, json: false, verb: "abandon" });
 const cleanup = (args) => retireRun(args, { cwd: fx.clone, json: false, verb: "cleanup" });
-const wtOf = (b) => join(fx.clone, ".worktrees", b);
+const wtOf = (b) => join(fx.clone, ".worktrees", b.replaceAll("/", "-"));
 const remoteHas = (b) => spawnSync("git", ["--git-dir", fx.docsRemote, "show-ref", "--verify", "--quiet", `refs/heads/${b}`]).status === 0;
 const hasBranch = (b) => spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${b}`], { cwd: fx.clone }).status === 0;
 
@@ -389,13 +389,13 @@ test("abandon preserves run records before removing the worktree", async () => {
   const r = await abandon(["rr"]);
   assert.equal(r.code, 0, r.text);
   assert.equal(existsSync(wtOf("rr")), false);
-  const target = join(common(), "sdlc", "runs", "r1");
+  const target = join(common(), "sdlc", "runs", stateKey("rr"), "r1");
   assert.equal(readFileSync(join(target, "01-analysis.md"), "utf8"), "facts\n");
   assert.ok(r.result.warnings.some((w) => w.includes(target)));
 });
 
 test("an already preserved run record is not overwritten", async () => {
-  const target = join(common(), "sdlc", "runs", "r2");
+  const target = join(common(), "sdlc", "runs", stateKey("ro"), "r2");
   mkdirSync(target, { recursive: true });
   writeFileSync(join(target, "01-analysis.md"), "old\n");
   await landedBranch("ro");
@@ -434,4 +434,38 @@ test("cleanup refuses uncommitted code or docs work and stays landed", async () 
   assert.match(r2.result.error, /loose\.md/);
   assert.equal(existsSync(join(wtOf("cx"), DOCS, "loose.md")), true);
   assert.equal(readState(common(), "cx").stage, "landed");
+});
+
+test("run records of two branches with the same slug are both preserved", async () => {
+  await setup(["feat/a"]);
+  sealedRun("feat/a", "same", "a\n");
+  assert.equal((await abandon(["feat/a"])).code, 0);
+  await setup(["feat/b"]);
+  sealedRun("feat/b", "same", "b\n");
+  assert.equal((await abandon(["feat/b"])).code, 0);
+  for (const [b, body] of [["feat/a", "a\n"], ["feat/b", "b\n"]]) {
+    assert.equal(readFileSync(join(common(), "sdlc", "runs", stateKey(b), "same", "01-analysis.md"), "utf8"), body);
+  }
+});
+
+test("cleanup refuses a detached code HEAD commit outside the base and the branch", async () => {
+  await landedBranch("cd2");
+  fx.git(wtOf("cd2"), "switch", "--detach");
+  fx.git(wtOf("cd2"), "commit", "--allow-empty", "-m", "detached work");
+  const tip = fx.git(wtOf("cd2"), "rev-parse", "HEAD");
+  const r = await cleanup(["cd2"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, new RegExp(tip));
+  assert.equal(existsSync(wtOf("cd2")), true);
+  assert.equal(readState(common(), "cd2").stage, "landed");
+});
+
+test("cleanup refuses when the docs remote cannot be fetched to verify the docs branch", async () => {
+  await landedBranch("nf");
+  fx.git(join(wtOf("nf"), DOCS), "remote", "set-url", "origin", join(fx.root, "gone.git"));
+  const r = await cleanup(["nf"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /cannot verify/);
+  assert.equal(existsSync(wtOf("nf")), true);
+  assert.equal(readState(common(), "nf").stage, "landed");
 });

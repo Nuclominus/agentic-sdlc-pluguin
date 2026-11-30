@@ -114,14 +114,21 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
 - An adopted worktree is never removed by either verb (R36): a warning names it, and `cleanup`
   keeps the code branch while it is still checked out there.
 - `cleanup` needs `landed`, fetches, and refuses unless the branch is an ancestor of
-  `<remote>/<base>` (nothing removed). It also refuses (R39, no override flag, state stays
-  `landed`) while a non-adopted worktree has uncommitted code changes or docs work outside the docs
-  branch (`docsLosses`): the user commits or discards by hand and reruns `cleanup`. It then removes the worktree and branch, deletes
+  `<remote>/<base>` (nothing removed). It also refuses (R39, R41, no override flag, state stays
+  `landed`) while a non-adopted worktree holds work that removal would destroy: uncommitted code
+  changes; a code HEAD (detached or on another branch) with commits on neither `<remote>/<base>` nor
+  `<branch>`; uncommitted or off-branch docs work (`docsLosses`); or commits on the docs branch made
+  after landing. For the last check it first fetches `<remote>` in the worktree's docs checkout,
+  whose remote-tracking refs are stale because land pushed from the integration submodule. It then
+  looks for `<branch>` commits on no `<remote>/*` ref, ignoring `<remote>/<branch>`, which cleanup
+  deletes. A failed fetch refuses as "cannot verify". The user commits, pushes or discards by hand
+  and reruns `cleanup`. It then removes the worktree and branch, deletes
   `refs/sdlc/land/<key>` in the integration docs repo if present, and deletes the remote docs
   branch only when `docs_branch_pushed` (failure is a warning), ending in `cleaned`.
 - **Run records survive worktree removal (R38, D30).** Until `land archive` ships, both verbs copy
-  each `<wt>/docs/plans/<slug>/` of a non-adopted worktree to `<git-common-dir>/sdlc/runs/<slug>/`
-  (usually `.git/sdlc/runs/`) right before removing it, with one warning naming the target. An
+  each `<wt>/docs/plans/<slug>/` of a non-adopted worktree to
+  `<git-common-dir>/sdlc/runs/<encodeURIComponent(branch)>/<slug>/` (usually `.git/sdlc/runs/`; keyed
+  by branch so the same slug on two branches keeps both, R40) right before removing it, with one warning naming the target. An
   existing target is never overwritten (warning). A failed copy refuses before anything is removed.
   `land` gets this through `cleanupBranch`.
 - Re-setup (R33): a reused kept code branch loses an upstream that points at base or docs main; when
