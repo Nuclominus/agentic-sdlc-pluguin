@@ -37,7 +37,9 @@ cleanup | doctor | archive | migrate-runs`. `/sdlc:land` fronts the user-facing 
 - Refused, on create and on `--adopt`, unless `docs/plans` is git-ignored (R43, D31). Doctor
   reports it as `plans-not-ignored` (error, fix `/docs/plans/`), and `/sdlc:init` offers that line
   together with the worktrees line. Loss guards that find untracked paths under `docs/plans` say to
-  ignore them (D31), not to commit them.
+  ignore them (D31), not to commit them. After creating or reusing a worktree, setup warns when
+  `docs/plans` is not ignored inside it (R48), which happens with an old `--from` or a reused
+  branch that predates the ignore line.
 - New branches are created with `--no-track`: a bare `git push` must never target the base branch.
 - Re-setup of a branch is allowed only once its state is `cleaned` or `abandoned` (R11). The new
   state keeps the replaced one in `previous_attempts` (stage, runs, pr, docs_branch_pushed, history,
@@ -115,7 +117,8 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
   docs checkout or the code worktree; docs HEAD commits that are detached or off `<branch>` and on
   no remote ref; code HEAD commits (detached or on another branch) on neither `<remote>/<base>` nor
   `<branch>`; and, because the docs gitdir is per worktree and dies with it (R42), commits on other
-  local docs branches or tags that are on no `<remote>` ref, and a non-empty docs `stash list`.
+  local docs branches, or local tags absent from `ls-remote --tags <remote>` (R48; a tag the
+  remote has never blocks), that are on no `<remote>` ref, and a non-empty docs `stash list`.
   `--discard-docs` overrides each with a warning. `--keep-worktree` skips these guards. A missing
   docs branch ref warns. The ahead-check runs even if `docs_branch_pushed` is already true.
 - **Docs already on main (R44).** When the state carries `docs_commit` (a local docs merge),
@@ -150,11 +153,15 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
   `land` gets this through `cleanupBranch`. This is a holding area, not a second archive: when
   `land archive` ships it must also drain `.git/sdlc/runs/<branch-key>/<slug>/` into the run archive,
   not just stop preserving there.
-- Re-setup (R33): a reused kept code branch loses an upstream that points at base or docs main.
-  Whenever `<remote>/<branch>` exists in the docs remote and there is no local docs branch, the docs
-  branch is recreated from it and the new state records `docs_branch_pushed: true`. This holds
-  whatever the replaced state's flag said, so repeated abandon and re-setup cycles keep the docs
-  work.
+- Re-setup (R33, R46): a reused kept code branch loses an upstream that points at base or docs
+  main. On re-setup only (a prior state exists), whenever `<remote>/<branch>` exists in the docs
+  remote and there is no local docs branch, the docs branch is recreated from it and the new state
+  records `docs_branch_pushed: true`. This holds whatever the replaced state's flag said, so
+  repeated abandon and re-setup cycles keep the docs work. A fresh branch name, with no prior
+  state, whose `<remote>/<branch>` already exists is refused before anything is created (checked
+  with `ls-remote` through the main checkout's docs submodule or the configured submodule URL;
+  `wireDocs` re-checks after the clone and rolls back). Otherwise a teammate's or a stale docs
+  branch would be resumed silently and merged by the next land.
 
 ## Landing sequence (D3, D7, D9, D4, R32, R34)
 
@@ -221,7 +228,11 @@ window described under Lock for the push steps.
 **Resume.** The state machine decides. A local `failed_at` or a crashed `landing:*` stage restarts
 the local landing from step 2. If the stage is `landing:gitlink-bumped` but `docs_commit` is already
 on `<remote>/<main_branch>` (the docs push landed but its stage was never persisted), it moves to
-`docs-pushed` instead. From `docs-pushed` (or `failed@docs-pushed`) the docs merge and push are
+`docs-pushed` instead. From any other resumable stage, including `awaiting-decision` after
+`mark awaiting-decision` (R47), a `docs_commit` that is already on docs main is reused as the local
+docs merge when the docs branch adds nothing new. land goes `landing:docs-merged-local ->
+code-merged-local -> gitlink-bumped -> docs-pushed` (no push needed) and bumps to it, so the gitlink
+never lags behind docs main. `docs_commit` is never nulled in that case. From `docs-pushed` (or `failed@docs-pushed`) the docs merge and push are
 skipped: the code merge and bump are redone on top of `docs_commit` and the code is pushed, so the
 docs merge commit appears on docs main exactly once. From `code-pushed` only `landed` (and cleanup)
 remain. There are no revert commits.

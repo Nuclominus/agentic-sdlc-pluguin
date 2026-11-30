@@ -64,7 +64,7 @@ function check(ctx, cfg, state, branch) {
   }
   if (!hasRef(ctx.mainRoot, `refs/heads/${branch}`)) throw refuse(`code branch ${branch} does not exist`);
   if (at === "docs-pushed" && !state.docs_commit) throw refuse(`state of ${branch} is at docs-pushed without docs_commit; cannot resume safely`);
-  const docsDone = at === "docs-pushed" || (at === "landing:gitlink-bumped" && state.docs_commit);
+  const docsDone = at === "docs-pushed" || Boolean(state.docs_commit);
   if (!docsDone && !docsSource(cfg, state, branch)) {
     throw refuse(`docs branch ${branch} is not available: no docs checkout at ${join(wt, state.docs_path)} and it was never pushed to ${cfg.remote}`);
   }
@@ -122,7 +122,8 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
       prepareIntegration(I);
       step(`integration worktree ${I.int} at ${I.base}`);
       if (docsOnly && !isAncestor(I.int, branch, I.base)) throw refuse(`--docs-only needs ${branch} merged into ${I.base}; it is not merged`);
-      if (at === "landing:gitlink-bumped" && state.docs_commit && hasCommit(I.docs, state.docs_commit) && isAncestor(I.docs, state.docs_commit, I.docsMain)) {
+      const landedDocs = at !== "docs-pushed" && Boolean(state.docs_commit) && hasCommit(I.docs, state.docs_commit) && isAncestor(I.docs, state.docs_commit, I.docsMain);
+      if (at === "landing:gitlink-bumped" && landedDocs) {
         persist("docs-pushed");
         step(`docs merge ${state.docs_commit.slice(0, 12)} is already on ${I.docsMain}`);
         at = "docs-pushed";
@@ -136,21 +137,25 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
         if (bump(I, docsCommit)) step("bumped the docs gitlink");
       } else {
         const source = docsSource(cfg, state, branch);
-        if (!source) throw refuse(`docs branch ${branch} is not available locally or on ${cfg.remote}`);
-        const ahead = deliverDocs(I, source);
+        if (!source && !landedDocs) throw refuse(`docs branch ${branch} is not available locally or on ${cfg.remote}`);
+        const ahead = source ? deliverDocs(I, source) : 0;
         if (ahead > 0) {
           docsCommit = mergeDocs(I);
           persist("landing:docs-merged-local", { docs_commit: docsCommit });
           step(`merged docs branch ${branch} into ${cfg.mainBranch} locally (${ahead} commit(s))`);
+        } else if (landedDocs) {
+          docsCommit = state.docs_commit;
+          persist("landing:docs-merged-local", { docs_commit: docsCommit });
+          step(`docs merge ${docsCommit.slice(0, 12)} is already on ${I.docsMain}; bumping to it`);
         } else {
           step(`docs branch ${branch} adds nothing to ${cfg.mainBranch}; docs merge and bump skipped`);
         }
-        if (!docsOnly || ahead === 0) {
+        if (!docsOnly || !docsCommit) {
           if (!docsOnly) mergeCode(I);
-          persist("landing:code-merged-local", ahead > 0 ? {} : { docs_commit: null });
+          persist("landing:code-merged-local", docsCommit ? {} : { docs_commit: null });
           step(docsOnly ? `${branch} is already in ${I.base}` : `merged ${branch} into ${cfg.baseBranch} locally`);
         }
-        if (ahead > 0) {
+        if (docsCommit) {
           bump(I, docsCommit);
           persist("landing:gitlink-bumped");
           step("bumped the docs gitlink");

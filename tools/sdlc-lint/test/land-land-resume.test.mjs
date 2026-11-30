@@ -174,3 +174,15 @@ test("mark in-progress is allowed when the recorded docs merge never reached doc
   assert.equal(r.code, 0, r.text);
   assert.equal(readState(common(), "mo").stage, "in-progress");
 });
+
+test("docs that reached main before a failure are bumped on a fresh land from awaiting-decision", async () => {
+  const { p, st } = await docsOnMainButStageLost("lg");
+  writeState(common(), "lg", { ...st, ...FAILED_BUMPED });
+  assert.equal((await mark(["lg", "awaiting-decision"])).code, 0);
+  const r = await land(["lg"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "cleaned");
+  assert.equal(docsMergeCount("lg"), 1);
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
+  assert.ok(isAncestor(fx.codeRemote, p.codeTip, "main"));
+});

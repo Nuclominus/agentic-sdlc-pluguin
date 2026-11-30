@@ -565,3 +565,19 @@ test("abandon deletes the land ref in the integration docs repo", async () => {
   assert.equal((await abandon(["ar"])).code, 0);
   assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", ref], { cwd: integ }).status, 1);
 });
+
+test("a tag that exists on the docs remote never blocks cleanup", async () => {
+  const docsClone = join(fx.root, "docs-tagger");
+  fx.git(fx.root, "clone", fx.docsRemote, docsClone);
+  fx.git(docsClone, "switch", "--detach");
+  fx.git(docsClone, "commit", "--allow-empty", "-m", "docs: release notes");
+  fx.git(docsClone, "tag", "v1");
+  fx.git(docsClone, "push", "origin", "v1");
+  await landedBranch("tg");
+  const docs = join(wtOf("tg"), DOCS);
+  fx.git(docs, "fetch", "--tags", "origin");
+  assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/tags/v1"], { cwd: docs }).status, 0);
+  const r = await cleanup(["tg"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(readState(common(), "tg").stage, "cleaned");
+});

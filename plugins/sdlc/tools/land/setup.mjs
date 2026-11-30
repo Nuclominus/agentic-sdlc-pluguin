@@ -38,7 +38,24 @@ function step(args, cwd) {
   return r;
 }
 
-function wireDocs(wt, cfg, branch, mainRoot) {
+const takenMessage = (cfg, branch) => `remote docs branch ${cfg.remote}/${branch} already exists; pick another branch name, or delete that remote branch first`;
+
+function remoteDocsBranchExists(ctx, cfg, branch) {
+  const main = join(ctx.mainRoot, cfg.path);
+  let target = cfg.remote;
+  let cwd = main;
+  if (!existsSync(join(main, ".git"))) {
+    const url = runGit(["config", `submodule.${cfg.submoduleName}.url`], { cwd: ctx.mainRoot });
+    if (url.code !== 0 || /^\.\.?\//.test(url.stdout)) return false;
+    target = url.stdout;
+    cwd = ctx.mainRoot;
+  }
+  const r = runGit(["ls-remote", "--heads", target, `refs/heads/${branch}`], { cwd });
+  if (r.code !== 0) throw refuse(`cannot check the docs remote for ${cfg.remote}/${branch}: ${r.stderr || r.stdout}\n${HINT}`);
+  return r.stdout !== "";
+}
+
+function wireDocs(wt, cfg, branch, mainRoot, restore) {
   step(["config", "extensions.worktreeConfig", "true"], mainRoot);
   step(["submodule", "update", "--init", "--", cfg.path], wt);
   const docs = join(wt, cfg.path);
@@ -48,6 +65,7 @@ function wireDocs(wt, cfg, branch, mainRoot) {
     const remoteRef = `refs/remotes/${cfg.remote}/${branch}`;
     const has = () => runGit(["show-ref", "--verify", "--quiet", remoteRef], { cwd: docs }).code === 0;
     if (runGit(["fetch", cfg.remote], { cwd: docs }).code === 0 && has()) {
+      if (!restore) throw refuse(takenMessage(cfg, branch));
       step(["switch", "--no-track", "-c", branch, `${cfg.remote}/${branch}`], docs);
       restored = true;
     }
@@ -112,6 +130,7 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
     plansIgnored();
     wt = join(ctx.mainRoot, cfg.worktreesDir, branch.replaceAll("/", "-"));
     if (existsSync(wt)) throw refuse(`${wt} already exists; remove it or pick another branch name`);
+    if (prior === null && remoteDocsBranchExists(ctx, cfg, branch)) throw refuse(takenMessage(cfg, branch));
     reuse = prior !== null && runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: ctx.mainRoot }).code === 0;
     if (reuse && from !== null) throw refuse(`${branch} already exists and is being reused; --from cannot apply to it`);
   }
@@ -131,9 +150,10 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
   let docs;
   let state;
   try {
-    const wired = wireDocs(wt, cfg, branch, ctx.mainRoot);
+    const wired = wireDocs(wt, cfg, branch, ctx.mainRoot, prior !== null);
     docs = wired.docs;
     if (wired.restored) warnings.push(`restored docs branch ${branch} from ${cfg.remote}`);
+    if (!isDirIgnored(wt, "docs/plans")) warnings.push(`docs/plans is not git-ignored in ${wt} (its .gitignore predates the ignore line); add /docs/plans/ to .gitignore on ${branch}`);
     const previous = prior
       ? [...(prior.previous_attempts ?? []), { stage: prior.stage, runs: prior.runs, pr: prior.pr, docs_branch_pushed: prior.docs_branch_pushed === true, history: prior.history, created_at: prior.created_at, updated_at: prior.updated_at }]
       : [];

@@ -43,12 +43,26 @@ export function unpushedDocsBranch(cfg, state, branch) {
   return ahead.stdout ? [{ what: `docs branch ${branch} has commits on no ${cfg.remote} ref`, detail: list(ahead.stdout) }] : [];
 }
 
+function localOnlyTags(cfg, docs, losses) {
+  const local = runGit(["for-each-ref", "--format=%(refname)", "refs/tags"], { cwd: docs });
+  if (local.code !== 0) throw gitFail(local);
+  if (!local.stdout) return [];
+  const remote = runGit(["ls-remote", "--tags", cfg.remote], { cwd: docs });
+  if (remote.code !== 0) {
+    losses.push({ what: `cannot verify local docs tags in ${docs}: ls-remote ${cfg.remote} failed`, detail: list(remote.stderr || remote.stdout || "git ls-remote failed") });
+    return [];
+  }
+  const known = new Set(remote.stdout.split("\n").map((l) => l.split("\t")[1]).filter(Boolean).map((r) => r.replace(/\^\{\}$/, "")));
+  return local.stdout.split("\n").filter((t) => !known.has(t));
+}
+
 export function otherDocsRefs(cfg, state, branch) {
   const docs = docsOf(state);
   if (!isRepo(docs)) return [];
   const losses = [];
   const own = hasRef(docs, `refs/heads/${branch}`) ? [`refs/heads/${branch}`] : [];
-  const refs = runGit(["rev-list", `--exclude=${branch}`, "--branches", "--tags", "--not", `--remotes=${cfg.remote}`, ...own], { cwd: docs });
+  const tags = localOnlyTags(cfg, docs, losses);
+  const refs = runGit(["rev-list", `--exclude=${branch}`, "--branches", ...tags, "--not", `--remotes=${cfg.remote}`, ...own], { cwd: docs });
   if (refs.code !== 0) throw gitFail(refs);
   if (refs.stdout) losses.push({ what: `other local docs branches or tags in ${docs} hold commits on no ${cfg.remote} ref`, detail: list(refs.stdout) });
   const stash = runGit(["stash", "list"], { cwd: docs });

@@ -492,3 +492,30 @@ test("setup and adopt refuse unless docs/plans is git-ignored (D31)", async () =
   assert.equal(r2.result.error, msg);
   assert.equal(readState(common(), "anp"), null);
 });
+
+test("a fresh branch name whose remote docs branch exists is refused before anything is created", async () => {
+  const docs = join(fx.root, "docs-other");
+  fx.git(fx.root, "clone", fx.docsRemote, docs);
+  fx.git(docs, "switch", "-c", "lo");
+  fx.git(docs, "commit", "--allow-empty", "-m", "docs: teammate");
+  fx.git(docs, "push", "origin", "lo");
+  const r = await setup(["lo"]);
+  assert.equal(r.code, 1);
+  assert.equal(r.result.error, "remote docs branch origin/lo already exists; pick another branch name, or delete that remote branch first");
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "lo")), false);
+  assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/heads/lo"], { cwd: fx.clone }).status, 1);
+  assert.equal(readState(common(), "lo"), null);
+});
+
+test("a worktree created from a ref that does not ignore docs/plans warns", async () => {
+  fx.git(fx.clone, "switch", "-q", "-c", "old");
+  writeFileSync(join(fx.clone, ".gitignore"), ".worktrees/\n");
+  fx.git(fx.clone, "commit", "-q", "-am", "chore: old ignore");
+  fx.git(fx.clone, "switch", "-q", "main");
+  const r = await setup(["np2", "--from", "old"]);
+  assert.equal(r.code, 0, r.text);
+  const wt = join(fx.clone, ".worktrees", "np2");
+  assert.ok(r.result.warnings.some((w) => w.includes("docs/plans") && w.includes(wt)), r.result.warnings.join("\n"));
+  const ok = await setup(["np3"]);
+  assert.ok(!ok.result.warnings.some((w) => w.includes("docs/plans")), ok.result.warnings.join("\n"));
+});
