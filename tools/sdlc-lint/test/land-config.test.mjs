@@ -125,3 +125,40 @@ test("ref-unsafe shapes rejected", () => {
     assert.equal(c.enabled, false, v);
   }
 });
+
+for (const v of ["-x", "a/-b", "--opt"]) {
+  test(`docs_repo.path with a leading '-' segment rejected: ${v}`, () => {
+    const c = load(`docs_repo:\n  path: "${v}"\n`);
+    assert.equal(c.enabled, false);
+    assert.match(c.warnings.join("\n"), /docs_repo\.path/);
+    assert.match(c.warnings.join("\n"), /'-'/);
+  });
+  test(`worktrees_dir with a leading '-' segment rejected: ${v}`, () => {
+    const c = load(`docs_repo:\n  path: docs-site\nworktrees_dir: "${v}"\n`);
+    assert.equal(c.enabled, false);
+    assert.match(c.warnings.join("\n"), /worktrees_dir/);
+    assert.match(c.warnings.join("\n"), /'-'/);
+  });
+}
+
+test("base_branch derived from origin/HEAD gives no warning; the main fallback warns", () => {
+  const fx = makeFixture({ docsPath: "docs-site" });
+  try {
+    mkdirSync(join(fx.clone, ".sdlc"));
+    writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), "docs_repo:\n  path: docs-site\n");
+    const derived = loadDocsRepoConfig(fx.clone);
+    assert.equal(derived.baseBranch, "main");
+    assert.deepEqual(derived.warnings, []);
+    fx.git(fx.clone, "remote", "set-head", "origin", "-d");
+    const fallback = loadDocsRepoConfig(fx.clone);
+    assert.equal(fallback.enabled, true);
+    assert.equal(fallback.baseBranch, "main");
+    assert.match(fallback.warnings.join("\n"), /base_branch/);
+    assert.match(fallback.warnings.join("\n"), /defaulted to 'main'/);
+  } finally { fx.cleanup(); }
+});
+
+test("an explicit base_branch never warns about the fallback", () => {
+  const c = load("docs_repo:\n  path: docs-site\nbase_branch: dev\n");
+  assert.deepEqual(c.warnings, []);
+});

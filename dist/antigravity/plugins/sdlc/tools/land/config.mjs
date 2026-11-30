@@ -20,6 +20,8 @@ function submoduleNameFor(repoRoot, path) {
   return null;
 }
 
+const dashSegment = (p) => p.split("/").some((seg) => seg.startsWith("-"));
+
 const REF_SAFE = /^(?!-)[A-Za-z0-9._/-]+$/;
 const refSafe = (v) => typeof v === "string" && REF_SAFE.test(v) && !v.includes("..") && !v.endsWith("/") && !v.endsWith(".lock");
 
@@ -50,10 +52,18 @@ export function loadDocsRepoConfig(repoRoot) {
     warnings.push(`docs_repo.path '${d.path}' overlaps docs/plans, which is a git-ignored directory in the task worktree and must not sit inside the submodule — docs_repo disabled`);
     return off();
   }
+  if (dashSegment(path)) {
+    warnings.push(`docs_repo.path '${path}' must not have a path segment starting with '-' — docs_repo disabled`);
+    return off();
+  }
   const worktreesDir = norm(doc.worktrees_dir ?? ".worktrees");
   if (typeof (doc.worktrees_dir ?? ".worktrees") !== "string" || isAbsolute(worktreesDir) || worktreesDir === "" ||
       worktreesDir === "." || worktreesDir === ".." || worktreesDir.startsWith("../")) {
     warnings.push(`worktrees_dir '${doc.worktrees_dir}' must be a relative path inside the repository — docs_repo disabled`);
+    return off();
+  }
+  if (dashSegment(worktreesDir)) {
+    warnings.push(`worktrees_dir '${worktreesDir}' must not have a path segment starting with '-' — docs_repo disabled`);
     return off();
   }
   const submoduleName = submoduleNameFor(repoRoot, path);
@@ -72,8 +82,12 @@ export function loadDocsRepoConfig(repoRoot) {
   let baseBranch = doc.base_branch;
   if (baseBranch === undefined || baseBranch === null) {
     const r = runGit(["symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`], { cwd: repoRoot });
-    const derived = r.code === 0 && r.stdout.startsWith(`${remote}/`) ? r.stdout.slice(remote.length + 1) : "main";
-    baseBranch = refSafe(derived) ? derived : "main";
+    const derived = r.code === 0 && r.stdout.startsWith(`${remote}/`) ? r.stdout.slice(remote.length + 1) : null;
+    if (derived !== null && refSafe(derived)) baseBranch = derived;
+    else {
+      baseBranch = "main";
+      warnings.push(`base_branch was not set and refs/remotes/${remote}/HEAD is unavailable, so it defaulted to 'main'; set base_branch in .sdlc/sdlc.local.yaml (or run 'git remote set-head ${remote} -a')`);
+    }
   } else if (!refSafe(baseBranch)) {
     warnings.push("base_branch must be a non-empty ref-safe string without a leading '-' — docs_repo disabled");
     return off();

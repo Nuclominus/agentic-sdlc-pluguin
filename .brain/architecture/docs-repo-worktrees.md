@@ -45,7 +45,9 @@ skip edges:
   landing:code-merged-local  ->  code-pushed              (no docs changes: no bump, no docs push)
 
 abandon:
-  setup, in-progress, docs-committed, pr-open, awaiting-decision  ->  abandoned
+  setup, in-progress, docs-committed, pr-open, awaiting-decision,
+  landing:docs-merged-local, landing:code-merged-local, landing:gitlink-bumped  ->  abandoned
+                              (nothing is pushed before docs-pushed, so a crashed land can be abandoned)
   failed -> abandoned only when failed_at is a local landing stage
 
 side states:
@@ -56,14 +58,17 @@ side states:
 New runs are allowed while the stage is in `setup .. awaiting-decision`, or `failed` with a local
 `failed_at`. From `docs-pushed` on only `land` continues; after `landed` the branch is closed.
 
-Leaving `failed` is constrained by `failed_at`, which must be a known stage. Resume is allowed only
+`failed` is entered only from stages whose edges allow it, and `failed_at` must equal the stage
+being left; an explicit different value throws. Leaving `failed` is constrained by `failed_at`. Resume is allowed only
 to `failed_at` itself or to one of its successors in the machine; a local `failed_at` may also
 restart at `landing:docs-merged-local` or `landing:code-merged-local`. Anything else (for example
 `failed@landing:docs-merged-local -> code-pushed`) is rejected, so docs always push first (D9).
 `failed -> awaiting-decision` and `failed -> abandoned` are allowed only from a local `failed_at`.
 
-Project context (state directory, lock, main root) is resolved from the superproject even when a
-verb runs inside the docs submodule, and `list` of state files reports unreadable files as
+Project context (state directory, lock, main root) climbs from the cwd's toplevel through
+superprojects and stops at the first toplevel whose own or main-worktree root contains `.sdlc/`; with
+none found it uses the cwd's own toplevel. It therefore resolves from the superproject when a verb
+runs inside the docs submodule, but never escapes into an outer repo that merely embeds the project, and `list` of state files reports unreadable files as
 `corrupt` entries instead of failing.
 
 ## Landing sequence (D3, D7, D9, D4)
@@ -94,7 +99,16 @@ next action is `land --docs-only` (D19).
 `<git-common-dir>/sdlc-merge.lock`, created atomically, holding `{pid, host, branch, started_at}`.
 `acquireLock` returns the release function; an exported `releaseLock(commonDir)` does forced or stale
 removal. Busy means fail fast with the holder named and exit `3`; `--wait <sec>` retries. A dead
-pid on the same host is auto-released; any other stale case is left to a human.
+pid on the same host is auto-released; any other stale case is left to a human. Non-finite or
+negative `waitSec` / `pollMs` fall back to 0 / the default, so a wait never runs forever.
+
+Stale reclaim is serialised by a reclaim mutex, `sdlc-merge.lock.reclaim`, created with `wx` and
+holding `{pid, host, started_at}`. Only its holder may judge a lock stale, rename-claim it and remove
+it; a process that finds the mutex taken treats the lock as busy for that attempt and retries within
+`waitSec`. The mutex is always removed in `finally`, and `release` still checks ownership. A reclaim
+takes milliseconds, so a mutex older than 10 s is abandoned and is cleared by rename-claim plus a
+content check. The one remaining theoretical window is that clearing: several processes racing over
+the same abandoned reclaim file can still interleave.
 
 ## State and handoff (D16, D17, D20)
 
@@ -122,10 +136,12 @@ docs_repo:
   remote: origin
 worktrees_dir: .worktrees   # must be git-ignored
 base_branch: develop        # default: origin/HEAD
-runs_archive: sdlc/runs
 ```
 
-The feature is active only when `docs_repo` is present. In a managed worktree the old worktree
+`runs_archive` (default `sdlc/runs`) is added with the run archive and is not yet a known key.
+
+The feature is active only when `docs_repo` is present. When `base_branch` is unset and
+`refs/remotes/<remote>/HEAD` is missing, it defaults to `main` with a warning. In a managed worktree the old worktree
 guard is off and the orchestrator prints the docs-repo rules (D13).
 
 ## Exit codes

@@ -2,6 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const CLI = fileURLToPath(new URL("../../../plugins/sdlc/tools/land/cli.mjs", import.meta.url));
 const run = (...a) => spawnSync("node", [CLI, ...a], { encoding: "utf8" });
@@ -57,4 +60,17 @@ test("render fails closed without a numeric code and prints {} for no result", a
   assert.deepEqual(render(undefined, true), { code: 1, stdout: "{}", stderr: "" });
   assert.deepEqual(render({ code: 0, result: {}, text: "ok" }, false), { code: 0, stdout: "ok", stderr: "" });
   assert.equal(render({ code: 3, result: { error: "busy" } }, false).stderr, "busy");
+});
+
+test("a large piped --json result is flushed completely before exit", () => {
+  const dir = mkdtempSync(join(tmpdir(), "land-verbs-"));
+  writeFileSync(join(dir, "status.mjs"), 'export async function run() { return { code: 0, result: { blob: "x".repeat(300000) } }; }\n');
+  const r = spawnSync("sh", ["-c", `node "$0" status --json | cat`, CLI], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, SDLC_LAND_VERB_DIR: dir } });
+  assert.equal(JSON.parse(r.stdout).blob.length, 300000);
+});
+
+test("--json may precede the verb", () => {
+  const r = run("--json", "status");
+  assert.equal(r.status, 1);
+  assert.deepEqual(JSON.parse(r.stdout), { error: "not implemented" });
 });

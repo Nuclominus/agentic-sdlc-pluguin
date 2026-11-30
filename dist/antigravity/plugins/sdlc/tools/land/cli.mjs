@@ -23,24 +23,26 @@ export function render(out, json) {
 }
 
 async function main() {
-  const args = process.argv.slice(2);
-  const json = args.includes("--json");
-  const verb = args[0];
+  const all = process.argv.slice(2);
+  const json = all.includes("--json");
+  const args = all.filter((a) => a !== "--json");
+  const vi = args.findIndex((a) => !a.startsWith("--"));
+  const verb = vi < 0 ? undefined : args[vi];
   const fail = (msg) => {
     if (json) console.log(JSON.stringify({ error: msg }));
     else console.error(msg);
     return 1;
   };
 
-  if (!verb || verb.startsWith("--") || !Object.hasOwn(VERBS, verb)) {
+  if (!verb || !Object.hasOwn(VERBS, verb)) {
     const usage = `usage: cli.mjs <${Object.keys(VERBS).join("|")}> [args…] [--json]`;
     console.error(usage);
     if (json) console.log(JSON.stringify({ error: "usage", usage }));
     return 2;
   }
   try {
-    const mod = await import(pathToFileURL(join(here, VERBS[verb])).href);
-    const rest = args.slice(1).filter((a) => a !== "--json");
+    const mod = await import(pathToFileURL(join(process.env.SDLC_LAND_VERB_DIR || here, VERBS[verb])).href);
+    const rest = args.filter((_, i) => i !== vi);
     const r = render(await mod.run(rest, { cwd: process.cwd(), json, verb }), json);
     if (r.stdout) console.log(r.stdout);
     if (r.stderr) console.error(r.stderr);
@@ -51,5 +53,5 @@ async function main() {
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  process.exit(await main());
+  process.exitCode = await main();
 }
