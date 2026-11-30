@@ -56,6 +56,11 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
     throw refuse(`docs_repo is not configured in .sdlc/sdlc.local.yaml${cfg.warnings.length ? ` (${cfg.warnings.join("; ")})` : ""}`);
   }
 
+  if (from !== null && from.startsWith("-")) throw refuse(`--from must be a ref, not an option: ${from}`);
+  const reserved = (b) => {
+    const why = b === cfg.mainBranch ? "the docs main branch" : b === cfg.baseBranch ? "the base branch" : b === "_integration" ? "the integration directory name" : null;
+    if (why) throw refuse(`${b} is reserved (${why}); pick another branch name`);
+  };
   const checkState = () => {
     const prior = readState(ctx.commonDir, branch);
     if (prior && !["cleaned", "abandoned"].includes(prior.stage)) {
@@ -74,6 +79,7 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
     if (!hit.branch) throw refuse("adopt needs a branch: the worktree has a detached HEAD");
     wt = target;
     branch = hit.branch;
+    reserved(branch);
     checkState();
     adopted = true;
   } else {
@@ -81,6 +87,7 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
     if (runGit(["check-ref-format", "--branch", branch], { cwd: ctx.mainRoot }).code !== 0) {
       throw refuse(`invalid branch name: ${branch}`);
     }
+    reserved(branch);
     checkState();
     if (!isDirIgnored(ctx.mainRoot, cfg.worktreesDir)) {
       throw refuse(`${cfg.worktreesDir}/ is not git-ignored; add '${cfg.worktreesDir}/' to .gitignore (or run /sdlc:init)`);
@@ -91,7 +98,7 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
 
   if (!adopted) {
     step(["fetch", cfg.remote], ctx.mainRoot);
-    step(["worktree", "add", wt, "-b", branch, from ?? `${cfg.remote}/${cfg.baseBranch}`], ctx.mainRoot);
+    step(["worktree", "add", "--no-track", wt, "-b", branch, from ?? `${cfg.remote}/${cfg.baseBranch}`], ctx.mainRoot);
     created = true;
   }
 
@@ -100,7 +107,7 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
   try {
     docs = wireDocs(wt, cfg, branch, ctx.mainRoot);
     state = writeState(ctx.commonDir, branch, {
-      branch, stage: "setup", worktree: wt, docs_path: cfg.path, adopted, runs: [], history: [], created_at: new Date().toISOString(),
+      branch, stage: "setup", worktree: wt, docs_path: cfg.path, adopted, runs: [], history: [], pr: null, docs_branch_pushed: false, created_at: new Date().toISOString(),
     });
   } catch (e) {
     if (!created) throw e;

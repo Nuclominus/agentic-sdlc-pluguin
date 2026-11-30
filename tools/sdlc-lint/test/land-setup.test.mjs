@@ -256,3 +256,86 @@ test("adopt failure leaves the user's worktree in place", async () => {
   assert.equal(fx.git(fx.clone, "branch", "--list", "keep").includes("keep"), true);
   assert.equal(readState(common(), "keep"), null);
 });
+
+test("mark in-progress from a local failure goes through awaiting-decision", async () => {
+  await setup(["lf"]);
+  writeState(common(), "lf", { ...readState(common(), "lf"), stage: "failed", failed_at: "landing:docs-merged-local", reason: "x", next_action: "y" });
+  const r = await mark(["lf", "in-progress", "--run", "r2"]);
+  assert.equal(r.code, 0, r.text);
+  const st = readState(common(), "lf");
+  assert.equal(st.stage, "in-progress");
+  assert.equal(st.failed_at, undefined);
+  assert.deepEqual(st.runs, ["r2"]);
+  assert.deepEqual(st.history.slice(-2).map((h) => `${h.from}>${h.to}`), ["failed>awaiting-decision", "awaiting-decision>in-progress"]);
+});
+
+test("mark in-progress from failed@docs-pushed is still refused", async () => {
+  await setup(["lp"]);
+  writeState(common(), "lp", { ...readState(common(), "lp"), stage: "failed", failed_at: "docs-pushed" });
+  const r = await mark(["lp", "in-progress"]);
+  assert.equal(r.code, 1);
+  assert.equal(readState(common(), "lp").stage, "failed");
+});
+
+test("new task branch does not track the base branch", async () => {
+  assert.equal((await setup(["nt"])).code, 0);
+  const r = spawnSync("git", ["config", "branch.nt.merge"], { cwd: fx.clone, encoding: "utf8" });
+  assert.notEqual(r.status, 0);
+  assert.equal(r.stdout.trim(), "");
+});
+
+test("reserved branch names are refused on create and adopt", async () => {
+  writeConfig(fx.clone, `docs_repo:\n  path: ${DOCS}\n  main_branch: trunk\nbase_branch: dev\n`);
+  for (const name of ["trunk", "dev", "_integration"]) {
+    const r = await setup([name]);
+    assert.equal(r.code, 1, name);
+    assert.match(r.result.error, /reserved/);
+    assert.equal(readState(common(), name), null);
+    const outside = join(fx.root, `adopt-${name}`);
+    fx.git(fx.clone, "worktree", "add", outside, "-b", `tmp-${name}`, "origin/main");
+    fx.git(outside, "branch", "-m", name);
+    const a = await setup(["--adopt", outside]);
+    assert.equal(a.code, 1, `adopt ${name}`);
+    assert.match(a.result.error, /reserved/);
+  }
+});
+
+test("--from with a leading dash is refused", async () => {
+  const r = await setup(["fd", "--from=--orphan"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /--from/);
+  assert.equal(fx.git(fx.clone, "branch", "--list", "fd"), "");
+});
+
+test("state carries explicit pr and docs_branch_pushed defaults", async () => {
+  await setup(["sd"]);
+  const st = readState(common(), "sd");
+  assert.equal(st.pr, null);
+  assert.equal(st.docs_branch_pushed, false);
+  assert.equal(st.docs_path, DOCS);
+});
+
+test("re-marking the current stage is a no-op success", async () => {
+  await setup(["rm"]);
+  assert.equal((await mark(["rm", "in-progress", "--run", "a"])).code, 0);
+  assert.equal((await mark(["rm", "docs-committed"])).code, 0);
+  const n = readState(common(), "rm").history.length;
+  const again = await mark(["rm", "docs-committed"]);
+  assert.equal(again.code, 0, again.text);
+  assert.equal(readState(common(), "rm").history.length, n);
+  assert.equal((await mark(["rm", "pr-open"])).code, 0);
+  const pr = await mark(["rm", "pr-open"]);
+  assert.equal(pr.code, 0, pr.text);
+  assert.equal(readState(common(), "rm").stage, "pr-open");
+  await mark(["rm", "in-progress", "--run", "b"]);
+  const rr = await mark(["rm", "in-progress", "--run", "c"]);
+  assert.equal(rr.code, 0);
+  assert.deepEqual(readState(common(), "rm").runs, ["a", "b", "c"]);
+});
+
+test("mark works from inside the docs submodule", async () => {
+  const r0 = await setup(["sub"]);
+  const r = await markRun(["sub", "in-progress", "--run", "s1"], { cwd: r0.result.docsPath, json: false, verb: "mark" });
+  assert.equal(r.code, 0, r.text);
+  assert.equal(readState(common(), "sub").stage, "in-progress");
+});
