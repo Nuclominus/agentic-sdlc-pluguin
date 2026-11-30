@@ -1,3 +1,154 @@
-export async function run() {
-  return { code: 1, result: { error: "not implemented" }, text: "not implemented" };
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { runGit, projectContext, isDirIgnored, gitVersion as realGitVersion } from "./git.mjs";
+import { loadDocsRepoConfig } from "./config.mjs";
+import { listStates } from "./state.mjs";
+import { LOCK_NAME, isStale, releaseLock } from "./lock.mjs";
+
+export const MIN_GIT = [2, 33, 0];
+
+const RECLAIM_MAX_AGE_MS = 10000;
+const OVERLAP = "overlaps docs/plans";
+const CLI = 'node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" doctor';
+
+const finding = (id, level, message, fix = null) => ({ id, level, message, fix });
+const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+
+function readHolder(commonDir) {
+  const path = join(commonDir, LOCK_NAME);
+  if (!existsSync(path)) return null;
+  try {
+    const h = JSON.parse(readFileSync(path, "utf8"));
+    return h && typeof h === "object" ? h : { corrupt: true };
+  } catch {
+    return { corrupt: true };
+  }
+}
+
+function leftovers(commonDir) {
+  const out = { stale: [], reclaim: null };
+  if (!existsSync(commonDir)) return out;
+  for (const f of readdirSync(commonDir)) {
+    if (f.startsWith(`${LOCK_NAME}.`) && f.endsWith(".stale")) out.stale.push(join(commonDir, f));
+  }
+  const rpath = join(commonDir, `${LOCK_NAME}.reclaim`);
+  try {
+    if (Date.now() - statSync(rpath).mtimeMs > RECLAIM_MAX_AGE_MS) out.reclaim = rpath;
+  } catch {}
+  return out;
+}
+
+function firstSubmodulePath(mainRoot) {
+  const r = runGit(["config", "-f", ".gitmodules", "--get-regexp", "^submodule\\..*\\.path$"], { cwd: mainRoot });
+  if (r.code !== 0) return null;
+  const m = /^submodule\..+\.path\s+(.*)$/.exec(r.stdout.split("\n")[0]?.trim() ?? "");
+  return m ? m[1] : null;
+}
+
+const describe = (h) => (h.corrupt ? "an unreadable holder" : `pid ${h.pid} on ${h.host}${h.branch ? ` (${h.branch})` : ""}`);
+
+export function doctorChecks(cwd, { gitVersion = realGitVersion } = {}) {
+  const findings = [];
+  const v = gitVersion();
+  const vs = v.join(".");
+  findings.push(
+    cmp(v, MIN_GIT) < 0
+      ? finding("git-version", "error", `git ${vs} is older than the required ${MIN_GIT.join(".")}`, `upgrade git to ${MIN_GIT.join(".")} or newer`)
+      : finding("git-version", "ok", `git ${vs}`),
+  );
+
+  const ctx = projectContext(cwd);
+  if (!ctx.mainRoot) return findings;
+  const cfg = loadDocsRepoConfig(ctx.mainRoot);
+
+  const sub = firstSubmodulePath(ctx.mainRoot);
+  if (sub && !cfg.enabled && cfg.warnings.length === 0) {
+    findings.push(finding("gitmodules-without-config", "warn", `.gitmodules lists a submodule but docs_repo is not configured in .sdlc/sdlc.local.yaml`, `docs_repo:\n  path: ${sub}\n  main_branch: main\n  remote: origin`));
+  }
+
+  if (cfg.enabled) {
+    const dir = cfg.worktreesDir;
+    findings.push(
+      isDirIgnored(ctx.mainRoot, dir)
+        ? finding("worktrees-ignored", "ok", `${dir}/ is git-ignored`)
+        : finding("worktrees-ignored", "error", `${dir}/ is not git-ignored; setup refuses to create worktrees`, `/${dir}/`),
+    );
+  }
+
+  for (const w of cfg.warnings) {
+    findings.push(w.includes(OVERLAP) ? finding("docs-plans-overlap", "error", w) : finding("config-warnings", "warn", w));
+  }
+
+  if (ctx.commonDir) {
+    const h = readHolder(ctx.commonDir);
+    if (h) {
+      findings.push(
+        isStale(h)
+          ? finding("stale-lock", "warn", `lock held by ${describe(h)}, which is no longer running`, `${CLI} --release-lock`)
+          : finding("stale-lock", "warn", `lock held by ${describe(h)}`),
+      );
+    }
+    const left = leftovers(ctx.commonDir);
+    if (left.stale.length || left.reclaim) {
+      const names = [...left.stale, ...(left.reclaim ? [left.reclaim] : [])].map((p) => p.slice(ctx.commonDir.length + 1));
+      findings.push(finding("stale-leftovers", "warn", `leftover lock files: ${names.join(", ")}`, `${CLI} --sweep-stale`));
+    }
+    for (const s of listStates(ctx.commonDir)) {
+      if (s.corrupt) findings.push(finding("corrupt-state", "warn", `corrupt land state file ${s.file}: ${s.error}`));
+      else if (s.stage === "failed") {
+        findings.push(finding("failed-branches", "warn", `${s.branch} failed at ${s.failed_at}${s.reason ? `: ${s.reason}` : ""}`, s.next_action ?? null));
+      }
+    }
+  }
+  return findings;
+}
+
+class Refusal extends Error {}
+
+function releaseStaleLock(commonDir) {
+  const h = readHolder(commonDir);
+  if (!h) throw new Refusal("no lock is held");
+  if (!isStale(h)) throw new Refusal(`lock held by ${describe(h)}; not stale, refusing to release it`);
+  releaseLock(commonDir);
+  return `released stale lock held by ${describe(h)}`;
+}
+
+function sweepStale(commonDir) {
+  const left = leftovers(commonDir);
+  const actions = [];
+  for (const p of [...left.stale, ...(left.reclaim ? [left.reclaim] : [])]) {
+    rmSync(p, { force: true });
+    actions.push(`removed ${p.slice(commonDir.length + 1)}`);
+  }
+  return actions;
+}
+
+export async function run(args, ctx) {
+  let values;
+  try {
+    ({ values } = parseArgs({ args, allowPositionals: false, strict: true, options: { "release-lock": { type: "boolean" }, "sweep-stale": { type: "boolean" } } }));
+  } catch (e) {
+    return { code: 2, result: { error: e.message }, text: e.message };
+  }
+  const actions = [];
+  if (values["release-lock"] || values["sweep-stale"]) {
+    const pc = projectContext(ctx.cwd);
+    if (!pc.commonDir) {
+      const msg = "not inside a git repository";
+      return { code: 1, result: { error: msg }, text: msg };
+    }
+    try {
+      if (values["release-lock"]) actions.push(releaseStaleLock(pc.commonDir));
+      if (values["sweep-stale"]) actions.push(...sweepStale(pc.commonDir));
+    } catch (e) {
+      if (!(e instanceof Refusal)) throw e;
+      return { code: 1, result: { error: e.message }, text: e.message };
+    }
+  }
+  const findings = doctorChecks(ctx.cwd);
+  const mc = projectContext(ctx.cwd).mainRoot;
+  const warnings = mc ? loadDocsRepoConfig(mc).warnings : [];
+  const lines = findings.map((f) => `${f.level.padEnd(5)} ${f.id}: ${f.message}${f.fix ? `\n      fix: ${f.fix.replaceAll("\n", "\n           ")}` : ""}`);
+  return { code: 0, result: { findings, actions, warnings }, text: [...actions.map((a) => `done: ${a}`), ...lines].join("\n") };
 }

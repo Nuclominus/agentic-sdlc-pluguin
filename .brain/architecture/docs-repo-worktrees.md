@@ -168,6 +168,6 @@ reason, `2` usage error, `3` lock busy.
 
 - git >= 2.38.1 blocks `file://` submodule transport by default; test fixtures pass `-c
   protocol.file.allow=always`, and production `setup` surfaces the git error verbatim with the
-  doctor hint. The minimum git version is to be pinned by the probe tests (D26).
+  doctor hint. The minimum git version is 2.33.0 (lowest version the probe tests were run on, D26).
 - The legacy layout (a `docs/plans` symlink into the docs repo) is blocked by the resolver and
   migrated by `land migrate-runs` after approval via `/sdlc:doctor` (D36).

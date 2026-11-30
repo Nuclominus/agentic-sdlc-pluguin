@@ -153,6 +153,11 @@ base_branch: develop       # default: the branch origin/HEAD points to, else mai
 The feature is active only when `docs_repo` is present and valid. Otherwise it is disabled and
 `tools/land` prints the reason as a warning; an absent key is silent.
 
+Today `tools/land` implements `setup`, `mark` and `doctor`; `land`, `status`, `abandon` and
+`cleanup` arrive in later releases. `/sdlc:init` scaffolds a commented `docs_repo:` block when
+`.gitmodules` exists, and `/sdlc:doctor` reports the checks below. The minimum git version is
+2.33.0, the lowest version the probe tests were run on; doctor flags anything older.
+
 - `docs_repo.path` must be a submodule path in `.gitmodules`.
 - `docs_repo.path` must not overlap `docs/plans`: not `docs/plans`, not inside it, and not an
   ancestor of it (`docs`, `.`). During a run `docs/plans/<slug>` is a plain git-ignored
