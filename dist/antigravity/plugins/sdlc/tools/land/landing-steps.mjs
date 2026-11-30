@@ -1,7 +1,8 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { runGit } from "./git.mjs";
 import { stateKey } from "./state.mjs";
+import { Refusal } from "./errors.mjs";
 
 export class StepFailed extends Error {
   constructor(step, message) {
@@ -11,6 +12,25 @@ export class StepFailed extends Error {
 }
 
 const isRepo = (dir) => existsSync(join(dir, ".git"));
+
+const real = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+
+function isOurDetachedWorktree(I) {
+  const wl = runGit(["worktree", "list", "--porcelain"], { cwd: I.ctx.mainRoot });
+  if (wl.code !== 0) return false;
+  const target = real(I.int);
+  return wl.stdout.split(/\n\n+/).some((block) => {
+    const lines = block.split("\n");
+    const path = lines.find((l) => l.startsWith("worktree "));
+    return path !== undefined && real(path.slice("worktree ".length)) === target && lines.includes("detached");
+  });
+}
 const ok = (args, cwd) => runGit(args, { cwd }).code === 0;
 
 function git(step, args, cwd) {
@@ -62,8 +82,8 @@ export function prepareIntegration(I) {
   fetchCode(I);
   if (!existsSync(I.int)) {
     git("integration", ["-c", "submodule.recurse=false", "worktree", "add", "--force", "--detach", I.int, I.base], I.ctx.mainRoot);
-  } else if (!isRepo(I.int)) {
-    throw new StepFailed("integration", `${I.int} exists but is not a git worktree; move it away`);
+  } else if (!isOurDetachedWorktree(I)) {
+    throw new Refusal(`${I.int} exists but is not a detached worktree of this repository; move it away (land never resets or cleans it)`);
   }
   if (isRepo(I.docs)) runGit(["merge", "--abort"], { cwd: I.docs });
   resetCode(I);
@@ -73,7 +93,7 @@ export function prepareIntegration(I) {
 }
 
 export function resetIntegration(I) {
-  if (!isRepo(I.int)) return;
+  if (!isRepo(I.int) || !isOurDetachedWorktree(I)) return;
   runGit(["merge", "--abort"], { cwd: I.int });
   if (isRepo(I.docs)) {
     runGit(["merge", "--abort"], { cwd: I.docs });

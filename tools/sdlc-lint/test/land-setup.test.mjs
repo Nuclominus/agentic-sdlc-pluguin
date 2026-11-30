@@ -519,3 +519,12 @@ test("a worktree created from a ref that does not ignore docs/plans warns", asyn
   const ok = await setup(["np3"]);
   assert.ok(!ok.result.warnings.some((w) => w.includes("docs/plans")), ok.result.warnings.join("\n"));
 });
+
+test("adopt refuses the integration worktree path", async () => {
+  const int = join(fx.clone, ".worktrees", "_integration");
+  fx.git(fx.clone, "worktree", "add", int, "-b", "intb", "origin/main");
+  const r = await setup(["--adopt", int]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /_integration/);
+  assert.equal(readState(common(), "intb"), null);
+});

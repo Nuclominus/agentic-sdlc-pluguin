@@ -106,6 +106,9 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
   let reuse = false;
   if (adopt) {
     const target = real(resolve(cwd, adopt));
+    if (target === real(join(ctx.mainRoot, cfg.worktreesDir, "_integration"))) {
+      throw refuse(`cannot adopt ${target}: _integration is reserved for land`);
+    }
     const all = listWorktrees(ctx.mainRoot);
     const hit = all.find((w) => real(w.path) === target);
     if (!hit) throw refuse(`${target} is not a worktree of this repository`);

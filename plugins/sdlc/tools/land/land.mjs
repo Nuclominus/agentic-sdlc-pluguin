@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
-import { readState, writeState, transition, LOCAL_LANDING, IllegalTransition } from "./state.mjs";
+import { readState, writeState, listStates, transition, LOCAL_LANDING, IllegalTransition } from "./state.mjs";
 import { acquireLock, stillHeld } from "./lock.mjs";
 import { Refusal, LockBusy, cleanupBranch, docsLosses, codeLosses } from "./retire.mjs";
 import {
@@ -38,6 +38,21 @@ function docsSource(cfg, state, branch) {
   const local = join(state.worktree, state.docs_path);
   if (isRepo(local) && hasRef(local, `refs/heads/${branch}`)) return local;
   return state.docs_branch_pushed ? cfg.remote : null;
+}
+
+function refuseRemoteAhead(cwd, remoteRef, localRef, where) {
+  if (runGit(["rev-parse", "--verify", "-q", remoteRef], { cwd }).code !== 0) return;
+  const ahead = runGit(["rev-list", remoteRef, "--not", localRef], { cwd });
+  if (ahead.code !== 0) throw refuse(ahead.stderr || `rev-list ${remoteRef} failed`);
+  if (ahead.stdout) {
+    throw refuse(`the remote branch has commits your local branch lacks; update it first (${where}):\n${ahead.stdout.split("\n").map((l) => `  ${l}`).join("\n")}`);
+  }
+}
+
+function refuseOverlap(ctx, branch) {
+  const other = listStates(ctx.commonDir).find((s) => !s.corrupt && s.branch !== branch &&
+    (s.stage === "docs-pushed" || (s.stage === "failed" && s.failed_at === "docs-pushed")));
+  if (other) throw refuse(`${other.branch} has pushed its docs but not its code (stage ${other.stage}); finish \`land ${other.branch}\` first`);
 }
 
 const resumeAt = (state) => (state.stage === "failed" ? state.failed_at : state.stage);
@@ -88,6 +103,7 @@ export async function landBranch({ cwd, branch, docsOnly = false, keep = false, 
 async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams) {
   let state = readState(ctx.commonDir, branch);
   check(ctx, cfg, state, branch);
+  refuseOverlap(ctx, branch);
   const report = { branch, stage: state.stage, pushed: { docs: false, code: false }, steps: [], warnings: [...cfg.warnings] };
   const step = (s) => report.steps.push(s);
   const persist = (to, extra = {}) => {
@@ -97,13 +113,15 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
   const I = integrationOf(ctx, cfg, branch);
   const again = `land ${branch}`;
 
+  let docsMayBeOnServer = false;
   const fail = (failure, nextAction) => {
     if (failure.message !== LOCK_LOST) resetIntegration(I);
     const last_error = { at: new Date().toISOString(), step: failure.step, reason: failure.message, next_action: nextAction };
     if (state.stage === "awaiting-decision" || state.stage === "failed") {
       state = writeState(ctx.commonDir, branch, { ...state, last_error });
     } else {
-      persist("failed", { reason: failure.message, next_action: nextAction, last_error });
+      const forget = LOCAL_LANDING.includes(state.stage) && !docsMayBeOnServer ? { docs_commit: undefined } : {};
+      persist("failed", { reason: failure.message, next_action: nextAction, last_error, ...forget });
     }
     report.stage = state.stage;
     return new LandFailed(`${failure.message}\nstage: ${state.stage}\nnext: ${nextAction}`, report);
@@ -121,8 +139,10 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
     if (at !== "code-pushed") {
       prepareIntegration(I);
       step(`integration worktree ${I.int} at ${I.base}`);
+      refuseRemoteAhead(I.int, `refs/remotes/${cfg.remote}/${branch}`, `refs/heads/${branch}`, `${cfg.remote}/${branch} in the code repo`);
       if (docsOnly && !isAncestor(I.int, branch, I.base)) throw refuse(`--docs-only needs ${branch} merged into ${I.base}; it is not merged`);
       const landedDocs = at !== "docs-pushed" && Boolean(state.docs_commit) && hasCommit(I.docs, state.docs_commit) && isAncestor(I.docs, state.docs_commit, I.docsMain);
+      docsMayBeOnServer = landedDocs;
       if (at === "landing:gitlink-bumped" && landedDocs) {
         persist("docs-pushed");
         step(`docs merge ${state.docs_commit.slice(0, 12)} is already on ${I.docsMain}`);
@@ -139,6 +159,9 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
         const source = docsSource(cfg, state, branch);
         if (!source && !landedDocs) throw refuse(`docs branch ${branch} is not available locally or on ${cfg.remote}`);
         const ahead = source ? deliverDocs(I, source) : 0;
+        if (source && state.docs_branch_pushed) {
+          refuseRemoteAhead(I.docs, `refs/remotes/${cfg.remote}/${branch}`, I.ref, `${cfg.remote}/${branch} in the docs repo`);
+        }
         if (ahead > 0) {
           docsCommit = mergeDocs(I);
           persist("landing:docs-merged-local", { docs_commit: docsCommit });
@@ -164,6 +187,7 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
           if (isAncestor(I.docs, docsCommit, I.docsMain)) {
             step(`docs merge is already on ${I.docsMain}`);
           } else {
+            docsMayBeOnServer = true;
             pushDocs(I);
             report.pushed.docs = true;
             step(`pushed docs to ${I.docsMain}`);

@@ -294,6 +294,7 @@ test("usage errors and cli --json", async () => {
   assert.equal((await abandon([])).code, 2);
   assert.equal((await abandon(["a", "--bogus"])).code, 2);
   assert.equal((await cleanup(["a", "--discard-docs"])).code, 2);
+  assert.equal((await cleanup(["a", "--discard-changes"])).code, 2);
   await setup(["j"]);
   const r = spawnSync("node", [CLI, "abandon", "j", "--json"], { cwd: fx.clone, encoding: "utf8", env: process.env });
   assert.equal(r.status, 0, r.stderr);
@@ -343,15 +344,17 @@ test("abandon warns when the docs branch ref is missing", async () => {
   assert.ok(r.result.warnings.some((w) => /docs branch nb does not exist/.test(w)));
 });
 
-test("abandon refuses uncommitted code changes unless --discard-docs", async () => {
+test("abandon refuses uncommitted code changes unless --discard-changes; --discard-docs does not cover them", async () => {
   await setup(["cd"]);
   writeFileSync(join(wtOf("cd"), "app.txt"), "edited\n");
   const r = await abandon(["cd"]);
   assert.equal(r.code, 1);
   assert.match(r.result.error, /app\.txt/);
-  assert.match(r.result.error, /--discard-docs/);
+  assert.match(r.result.error, /--discard-changes/);
   assert.equal(existsSync(wtOf("cd")), true);
-  const r2 = await abandon(["cd", "--discard-docs"]);
+  assert.equal((await abandon(["cd", "--discard-docs"])).code, 1);
+  assert.equal(existsSync(wtOf("cd")), true);
+  const r2 = await abandon(["cd", "--discard-changes"]);
   assert.equal(r2.code, 0, r2.text);
   assert.equal(existsSync(wtOf("cd")), false);
 });
@@ -469,7 +472,7 @@ test("cleanup refuses when the docs remote cannot be fetched to verify the docs 
   assert.equal(readState(common(), "nf").stage, "landed");
 });
 
-test("abandon refuses a detached code commit unless --discard-docs", async () => {
+test("abandon refuses a detached code commit unless --discard-changes", async () => {
   await setup(["dc3"]);
   fx.git(wtOf("dc3"), "switch", "--detach");
   fx.git(wtOf("dc3"), "commit", "--allow-empty", "-m", "detached code");
@@ -480,7 +483,8 @@ test("abandon refuses a detached code commit unless --discard-docs", async () =>
   assert.match(r.result.error, new RegExp(tip));
   assert.equal(existsSync(wtOf("dc3")), true);
   assert.equal(readState(common(), "dc3").stage, "setup");
-  const r2 = await abandon(["dc3", "--discard-docs"]);
+  assert.equal((await abandon(["dc3", "--discard-docs"])).code, 1);
+  const r2 = await abandon(["dc3", "--discard-changes"]);
   assert.equal(r2.code, 0, r2.text);
   assert.equal(existsSync(wtOf("dc3")), false);
 });

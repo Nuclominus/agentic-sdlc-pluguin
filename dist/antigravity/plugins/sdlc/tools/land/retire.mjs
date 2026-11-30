@@ -103,12 +103,35 @@ function postLandingLosses(cfg, state, branch) {
   return [...docsLosses(cfg, state, branch), ...unpushedDocsBranch(cfg, state, branch), ...otherDocsRefs(cfg, state, branch), ...codeLosses(cfg, state, branch)];
 }
 
-function guardLoss(cfg, state, branch, discardDocs, warnings) {
-  const lost = (what, detail) => {
-    if (!discardDocs) throw refuse(`${what}:\n${detail}\nCommit or push it, or pass --discard-docs to throw it away.`);
+function guardLoss(cfg, state, branch, { discardDocs, discardChanges }, warnings) {
+  const lost = (flag, allowed) => ({ what, detail }) => {
+    if (!allowed) throw refuse(`${what}:\n${detail}\nCommit or push it, or pass ${flag} to throw it away.`);
     warnings.push(`${what} discarded`);
   };
-  for (const { what, detail } of [...docsLosses(cfg, state, branch), ...otherDocsRefs(cfg, state, branch), ...codeLosses(cfg, state, branch)]) lost(what, detail);
+  [...docsLosses(cfg, state, branch), ...otherDocsRefs(cfg, state, branch)].forEach(lost("--discard-docs", discardDocs));
+  codeLosses(cfg, state, branch).forEach(lost("--discard-changes", discardChanges));
+}
+
+function publishLandRef(ctx, cfg, state, branch, discardDocs, warnings) {
+  const integ = join(ctx.mainRoot, cfg.worktreesDir, "_integration", state.docs_path);
+  const ref = `refs/sdlc/land/${stateKey(branch)}`;
+  if (!isRepo(integ) || runGit(["show-ref", "--verify", "--quiet", ref], { cwd: integ }).code !== 0) return false;
+  const fail = (what, r) => {
+    if (!discardDocs) {
+      throw refuse(`${what}: ${r.stderr || r.stdout || "git failed"}\nthe docs commits in ${ref} (${integ}) exist nowhere else; fix the docs remote, or pass --discard-docs to throw them away`);
+    }
+    warnings.push(`${what}; the docs commits in ${ref} are discarded`);
+    return false;
+  };
+  const fetch = runGit(["fetch", cfg.remote], { cwd: integ });
+  if (fetch.code !== 0) return fail(`cannot verify ${ref}: fetching ${cfg.remote} failed`, fetch);
+  const ahead = runGit(["rev-list", ref, "--not", `--remotes=${cfg.remote}`], { cwd: integ });
+  if (ahead.code !== 0) throw gitFail(ahead);
+  if (!ahead.stdout) return false;
+  const push = runGit(["push", cfg.remote, `${ref}:refs/heads/${branch}`], { cwd: integ });
+  if (push.code !== 0) return fail(`pushing ${ref} to ${cfg.remote}/${branch} failed`, push);
+  warnings.push(`pushed the docs commits held only by ${ref} to ${cfg.remote}/${branch}`);
+  return true;
 }
 
 function deleteLandRef(ctx, cfg, state, branch, warnings) {
@@ -140,7 +163,7 @@ function report(state, extra) {
   return { branch: state.branch, stage: state.stage, worktreeRemoved: false, branchDeleted: false, docsBranchPushed: state.docs_branch_pushed === true, remoteDocsBranchDeleted: false, warnings: [], ...extra };
 }
 
-export async function abandonBranch({ cwd, branch, keepWorktree = false, discardDocs = false }, { locked = false, report: out = {} } = {}) {
+export async function abandonBranch({ cwd, branch, keepWorktree = false, discardDocs = false, discardChanges = false }, { locked = false, report: out = {} } = {}) {
   const { ctx, cfg } = load(cwd);
   return withLock(ctx, branch, locked, () => {
     let state = loadState(ctx, branch);
@@ -150,9 +173,12 @@ export async function abandonBranch({ cwd, branch, keepWorktree = false, discard
     if (pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings) && !state.docs_branch_pushed) {
       state = writeState(ctx.commonDir, branch, { ...state, docs_branch_pushed: true });
     }
+    if (publishLandRef(ctx, cfg, state, branch, discardDocs, warnings) && !state.docs_branch_pushed) {
+      state = writeState(ctx.commonDir, branch, { ...state, docs_branch_pushed: true });
+    }
     let worktreeRemoved = false;
     if (!keepWorktree) {
-      if (!state.adopted && existsSync(state.worktree)) guardLoss(cfg, state, branch, discardDocs, warnings);
+      if (!state.adopted && existsSync(state.worktree)) guardLoss(cfg, state, branch, { discardDocs, discardChanges }, warnings);
       worktreeRemoved = removeWorktree(ctx, state, warnings);
     }
     deleteLandRef(ctx, cfg, state, branch, warnings);
@@ -212,20 +238,20 @@ export async function run(args, ctx) {
   try {
     parsed = parseArgs({
       args, allowPositionals: true, strict: true,
-      options: abandonVerb ? { "keep-worktree": { type: "boolean" }, "discard-docs": { type: "boolean" } } : {},
+      options: abandonVerb ? { "keep-worktree": { type: "boolean" }, "discard-docs": { type: "boolean" }, "discard-changes": { type: "boolean" } } : {},
     });
   } catch (e) {
     return { code: 2, result: { error: e.message }, text: e.message };
   }
   const [branch] = parsed.positionals;
   if (!branch || parsed.positionals.length > 1) {
-    const msg = abandonVerb ? "usage: abandon <branch> [--keep-worktree] [--discard-docs]  (--discard-docs also discards uncommitted, detached or other unpushed docs work, docs stashes, and uncommitted or detached code work)" : "usage: cleanup <branch>";
+    const msg = abandonVerb ? "usage: abandon <branch> [--keep-worktree] [--discard-docs] [--discard-changes]  (--discard-docs discards unpushable, uncommitted, detached or other unpushed docs work and docs stashes; --discard-changes discards uncommitted, detached or off-branch code work)" : "usage: cleanup <branch>";
     return { code: 2, result: { error: msg }, text: msg };
   }
   const out = {};
   try {
     if (abandonVerb) {
-      await abandonBranch({ cwd: ctx.cwd, branch, keepWorktree: parsed.values["keep-worktree"] === true, discardDocs: parsed.values["discard-docs"] === true }, { report: out });
+      await abandonBranch({ cwd: ctx.cwd, branch, keepWorktree: parsed.values["keep-worktree"] === true, discardDocs: parsed.values["discard-docs"] === true, discardChanges: parsed.values["discard-changes"] === true }, { report: out });
     } else {
       await cleanupBranch({ cwd: ctx.cwd, branch }, { report: out });
     }

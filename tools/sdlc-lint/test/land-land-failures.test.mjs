@@ -130,7 +130,8 @@ test("the lock lost before the docs push stops before pushing anything", async (
   assert.equal(st.failed_at, "landing:gitlink-bumped");
   assert.equal(st.reason, "merge lock lost before push");
   assert.equal(st.next_action, "land fn");
-  assert.equal(fx.git(join(fx.clone, ".worktrees", "_integration", DOCS), "rev-parse", "HEAD"), st.docs_commit);
+  assert.equal(fx.git(join(fx.clone, ".worktrees", "_integration", DOCS), "log", "-1", "--format=%s"), "Merge docs branch 'fn'");
+  assert.equal(st.docs_commit, undefined);
   assert.equal(readFileSync(join(common(), LOCK_NAME), "utf8"), intruder);
   rmSync(join(common(), LOCK_NAME));
   const r = await land(["fn"]);
@@ -183,4 +184,111 @@ test("untracked run records in a worktree that does not ignore docs/plans point 
   const r = await land(["pi"]);
   assert.equal(r.code, 1);
   assert.match(r.result.error, /ignore docs\/plans \(D31\)/);
+});
+
+async function codeConflict(b) {
+  const p = await prepared(b);
+  commitFile(p.wt, "app.txt", "branch side\n", "feat: app");
+  const dir = otherClone();
+  fx.git(dir, "pull", "--ff-only", "origin", "main");
+  commitFile(dir, "app.txt", `remote side ${b}\n`, "chore: app");
+  fx.git(dir, "push", "origin", "HEAD:main");
+  assert.equal((await land([b])).code, 1);
+  const st = readState(common(), b);
+  assert.equal(st.failed_at, "landing:docs-merged-local");
+  return { p, st };
+}
+
+const integDocs = () => join(fx.clone, ".worktrees", "_integration", DOCS);
+const hasLandRef = (b) => spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/sdlc/land/${stateKey(b)}`], { cwd: integDocs() }).status === 0;
+
+test("abandon after a local land failure with the worktree gone pushes the docs held only by the land ref", async () => {
+  const { p } = await codeConflict("lr");
+  fx.git(fx.clone, "worktree", "remove", "--force", p.wt);
+  assert.equal(hasLandRef("lr"), true);
+  const r = await abandon(["lr"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(docsR("rev-parse", "lr"), p.docsTip);
+  const st = readState(common(), "lr");
+  assert.equal(st.stage, "abandoned");
+  assert.equal(st.docs_branch_pushed, true);
+  assert.equal(hasLandRef("lr"), false);
+});
+
+test("abandon refuses when the land ref cannot be pushed, unless --discard-docs", async () => {
+  const { p } = await codeConflict("lf");
+  fx.git(fx.clone, "worktree", "remove", "--force", p.wt);
+  fx.git(integDocs(), "remote", "set-url", "origin", join(fx.root, "gone.git"));
+  const r = await abandon(["lf"]);
+  assert.equal(r.code, 1, r.text);
+  assert.equal(readState(common(), "lf").stage, "failed");
+  assert.equal(hasLandRef("lf"), true);
+  const r2 = await abandon(["lf", "--discard-docs"]);
+  assert.equal(r2.code, 0, r2.text);
+  assert.equal(readState(common(), "lf").stage, "abandoned");
+});
+
+test("a local land failure before any docs push clears docs_commit, so mark in-progress needs no docs remote", async () => {
+  const { p, st } = await codeConflict("lc");
+  assert.equal(st.docs_commit, undefined);
+  fx.git(p.docs, "remote", "set-url", "origin", join(fx.root, "gone.git"));
+  const r = await mark(["lc", "in-progress"]);
+  assert.equal(r.code, 0, r.text);
+});
+
+test("a remote code branch with commits the local branch lacks refuses the land", async () => {
+  const p = await prepared("rc");
+  fx.git(p.wt, "push", "origin", "rc");
+  const dir = otherClone();
+  fx.git(dir, "fetch", "origin");
+  fx.git(dir, "switch", "-c", "rc", "origin/rc");
+  commitFile(dir, "suggestion.txt", "s\n", "fix: review suggestion");
+  fx.git(dir, "push", "origin", "rc");
+  const before = remoteRefs();
+  const r = await land(["rc"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /the remote branch has commits your local branch lacks; update it first/);
+  assert.equal(readState(common(), "rc").stage, "awaiting-decision");
+  assert.deepEqual(remoteRefs(), before);
+});
+
+test("a pushed docs branch with remote-only commits refuses the land", async () => {
+  const p = await prepared("rd");
+  fx.git(p.docs, "push", "origin", "rd");
+  writeState(common(), "rd", { ...readState(common(), "rd"), docs_branch_pushed: true });
+  const docsClone = join(fx.root, "docs-sugg");
+  fx.git(fx.root, "clone", fx.docsRemote, docsClone);
+  fx.git(docsClone, "switch", "-c", "rd", "origin/rd");
+  commitFile(docsClone, "suggestion.md", "s\n", "docs: review suggestion");
+  fx.git(docsClone, "push", "origin", "rd");
+  const before = remoteRefs();
+  const r = await land(["rd"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /the remote branch has commits your local branch lacks; update it first/);
+  assert.equal(readState(common(), "rd").stage, "awaiting-decision");
+  assert.deepEqual(remoteRefs(), before);
+});
+
+test("another branch waiting at docs-pushed blocks the land", async () => {
+  await prepared("aa");
+  await prepared("bb");
+  for (const s of [{ stage: "docs-pushed" }, { stage: "failed", failed_at: "docs-pushed", reason: "x", next_action: "y" }]) {
+    writeState(common(), "aa", { ...readState(common(), "aa"), ...s, docs_commit: "0".repeat(40) });
+    const r = await land(["bb"]);
+    assert.equal(r.code, 1);
+    assert.match(r.result.error, /finish `land aa` first/);
+    assert.equal(readState(common(), "bb").stage, "awaiting-decision");
+  }
+});
+
+test("an _integration directory that is not this repository's detached worktree is refused and left untouched", async () => {
+  await prepared("ig");
+  const int = join(fx.clone, ".worktrees", "_integration");
+  fx.git(fx.root, "clone", fx.codeRemote, int);
+  writeFileSync(join(int, "precious.txt"), "keep\n");
+  const r = await land(["ig"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /_integration/);
+  assert.equal(existsSync(join(int, "precious.txt")), true);
+  assert.equal(readState(common(), "ig").stage, "awaiting-decision");
 });
