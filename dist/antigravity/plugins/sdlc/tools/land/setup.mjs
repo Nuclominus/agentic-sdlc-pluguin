@@ -78,6 +78,9 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
       throw refuse(`${branch} already has state at stage ${prior.stage}`);
     }
   };
+  const plansIgnored = () => {
+    if (!isDirIgnored(ctx.mainRoot, "docs/plans")) throw refuse("docs/plans must be git-ignored in docs_repo mode (D31): add /docs/plans/ to .gitignore");
+  };
   let wt;
   let adopted = false;
   let created = false;
@@ -94,6 +97,7 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
     branch = hit.branch;
     reserved(branch);
     checkState();
+    plansIgnored();
     adopted = true;
   } else {
     if (!branch) throw refuse("usage: setup <branch> | setup --adopt <path>");
@@ -105,6 +109,7 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
     if (!isDirIgnored(ctx.mainRoot, cfg.worktreesDir)) {
       throw refuse(`${cfg.worktreesDir}/ is not git-ignored; add '${cfg.worktreesDir}/' to .gitignore (or run /sdlc:init)`);
     }
+    plansIgnored();
     wt = join(ctx.mainRoot, cfg.worktreesDir, branch.replaceAll("/", "-"));
     if (existsSync(wt)) throw refuse(`${wt} already exists; remove it or pick another branch name`);
     reuse = prior !== null && runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: ctx.mainRoot }).code === 0;

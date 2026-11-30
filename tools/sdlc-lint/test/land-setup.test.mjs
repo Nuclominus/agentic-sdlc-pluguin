@@ -477,3 +477,18 @@ test("re-setup after a docs push restores the docs branch from the remote", asyn
   assert.equal(fx.git(join(fx.clone, ".worktrees", "rd", DOCS), "rev-parse", "HEAD"), tip);
   assert.ok(r.result.warnings.some((w) => /restored docs branch rd from origin/.test(w)));
 });
+
+test("setup and adopt refuse unless docs/plans is git-ignored (D31)", async () => {
+  writeFileSync(join(fx.clone, ".gitignore"), ".worktrees/\n");
+  const msg = "docs/plans must be git-ignored in docs_repo mode (D31): add /docs/plans/ to .gitignore";
+  const r = await setup(["np"]);
+  assert.equal(r.code, 1);
+  assert.equal(r.result.error, msg);
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "np")), false);
+  const outside = join(fx.root, "adopt-np");
+  fx.git(fx.clone, "worktree", "add", outside, "-b", "anp", "origin/main");
+  const r2 = await setup(["--adopt", outside]);
+  assert.equal(r2.code, 1);
+  assert.equal(r2.result.error, msg);
+  assert.equal(readState(common(), "anp"), null);
+});

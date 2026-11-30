@@ -118,6 +118,9 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
         ? finding("worktrees-ignored", "ok", `${dir}/ is git-ignored`)
         : finding("worktrees-ignored", "error", `${dir}/ is not git-ignored; setup refuses to create worktrees`, `/${dir}/`),
     );
+    if (!isDirIgnored(ctx.mainRoot, "docs/plans")) {
+      findings.push(finding("plans-not-ignored", "error", "docs/plans is not git-ignored; run records must never be committed in docs_repo mode (D31) and setup refuses", "/docs/plans/"));
+    }
   }
 
   for (const w of cfg.warnings) {

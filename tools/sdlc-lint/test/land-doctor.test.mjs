@@ -383,3 +383,14 @@ test("parked-live-lock: a live parking pid is an in-flight claim, not reported a
   assert.deepEqual(r.result.actions, []);
   assert.ok(existsSync(p));
 });
+
+test("plans-not-ignored: error with the .gitignore line only when docs_repo is enabled and docs/plans is not ignored", () => {
+  writeConfig();
+  assert.equal(find(doctorChecks(fx.clone), "plans-not-ignored").length, 0);
+  writeFileSync(join(fx.clone, ".gitignore"), ".worktrees/\n");
+  const [f] = find(doctorChecks(fx.clone), "plans-not-ignored");
+  assert.equal(f.level, "error");
+  assert.equal(f.fix, "/docs/plans/");
+  rmSync(join(fx.clone, ".sdlc"), { recursive: true, force: true });
+  assert.equal(find(doctorChecks(fx.clone), "plans-not-ignored").length, 0);
+});

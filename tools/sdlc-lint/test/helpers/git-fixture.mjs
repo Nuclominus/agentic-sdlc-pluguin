@@ -42,7 +42,7 @@ export function makeFixture({ docsPath = "docs", base = "main", docsMain = "main
   const seedCode = join(root, "seed-code");
   git(root, "clone", codeRemote, seedCode);
   git(seedCode, "checkout", "-B", base);
-  writeFileSync(join(seedCode, ".gitignore"), ".worktrees/\n");
+  writeFileSync(join(seedCode, ".gitignore"), ".worktrees/\n/docs/plans/\n");
   writeFileSync(join(seedCode, "app.txt"), "app\n");
   git(seedCode, "add", ".gitignore", "app.txt");
   git(seedCode, "submodule", "add", "-b", docsMain, docsRemote, docsPath);
