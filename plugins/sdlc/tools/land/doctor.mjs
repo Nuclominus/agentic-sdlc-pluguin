@@ -138,7 +138,8 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
     }
     const left = leftovers(ctx.commonDir);
     for (const pl of left.parkedLive) {
-      findings.push(finding("parked-live-lock", "error", `${pl} holds the lock record of a running process; two processes may believe they hold the lock`, `check for running lands, then remove ${pl} manually`));
+      const what = pl.includes(".reclaim.") ? "the reclaim-mutex record" : "the lock record";
+      findings.push(finding("parked-live-lock", "error", `${pl} holds ${what} of a running process; two processes may believe they hold the ${what.includes("mutex") ? "reclaim mutex" : "lock"}`, `check for running lands, then remove ${pl} manually`));
     }
     if (left.stale.length || left.reclaim) {
       const names = [...left.stale, ...(left.reclaim ? [left.reclaim] : [])].map((p) => p.slice(ctx.commonDir.length + 1));

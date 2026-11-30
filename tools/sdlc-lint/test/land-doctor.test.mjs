@@ -359,3 +359,14 @@ test("gitmodules-without-config: an overlapping submodule path is not suggested 
   assert.match(f.fix, /cannot be used without moving it/);
   assert.doesNotMatch(f.fix, /docs_repo:/);
 });
+
+test("parked-live-lock: a parked reclaim mutex is described as a mutex record, a lock as a lock", () => {
+  for (const [name, re] of [[`sdlc-merge.lock.reclaim.${deadPid()}.stale`, /reclaim-mutex record/], [`sdlc-merge.lock.${deadPid()}.stale`, /lock record/]]) {
+    const p = join(common(), name);
+    writeFileSync(p, holder(process.pid));
+    const [f] = find(doctorChecks(fx.clone), "parked-live-lock");
+    assert.match(f.message, re);
+    if (name.includes("reclaim")) assert.doesNotMatch(f.message, /holds the lock record/);
+    rmSync(p);
+  }
+});

@@ -40,7 +40,8 @@ cleanup | doctor | archive | migrate-runs`. `/sdlc:land` fronts the user-facing 
   updated_at), so `status --all` history survives; no extra `.json` is written.
 - `--adopt` unsets an upstream that is `<remote>/<base_branch>` or `<remote>/<docs main>` and warns;
   other upstreams are kept. `setup` fetches only for the default base or a `--from <remote>/...`,
-  so a local `--from` works offline.
+  so a local `--from` skips the code-repo fetch. The docs submodule is still cloned from its URL,
+  so setup still needs that remote.
 - Doctor reports a `.stale` file whose recorded holder is a live process as `parked-live-lock`
   (error, never swept), and never offers an overlapping submodule path as `docs_repo.path`.
 - The state records `pr: null` and `docs_branch_pushed: false` up front. `docs_path` is stored
