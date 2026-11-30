@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext } from "./git.mjs";
@@ -54,12 +54,34 @@ function withLock(ctx, branch, locked, fn) {
 
 const isRepo = (dir) => existsSync(join(dir, ".git"));
 
+function preserveRuns(ctx, wt, warnings) {
+  const plans = join(wt, "docs", "plans");
+  if (!existsSync(plans)) return;
+  for (const d of readdirSync(plans, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+    const target = join(ctx.commonDir, "sdlc", "runs", d.name);
+    if (existsSync(target)) {
+      warnings.push(`run record ${d.name} already preserved at ${target}; not overwritten`);
+      continue;
+    }
+    try {
+      cpSync(join(plans, d.name), target, { recursive: true });
+    } catch (e) {
+      try {
+        rmSync(target, { recursive: true, force: true });
+      } catch {}
+      throw refuse(`could not preserve run record ${d.name} at ${target}: ${e.message}\nnothing was removed`);
+    }
+    warnings.push(`preserved run record ${d.name} at ${target}`);
+  }
+}
+
 function removeWorktree(ctx, state, warnings) {
   if (state.adopted) {
     warnings.push(`adopted worktree left in place: ${state.worktree}`);
     return false;
   }
   if (!existsSync(state.worktree)) return false;
+  preserveRuns(ctx, state.worktree, warnings);
   const r = runGit(["worktree", "remove", "--force", state.worktree], { cwd: ctx.mainRoot });
   if (r.code !== 0) throw gitFail(r);
   runGit(["worktree", "prune"], { cwd: ctx.mainRoot });
@@ -91,26 +113,32 @@ function pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings) {
   return true;
 }
 
+const list = (out) => out.split("\n").map((l) => `  ${l}`).join("\n");
+
+export function docsLosses(cfg, state, branch) {
+  const docs = join(state.worktree, state.docs_path);
+  if (!isRepo(docs)) return [];
+  const losses = [];
+  const st = runGit(["status", "--porcelain"], { cwd: docs });
+  if (st.code !== 0) throw gitFail(st);
+  if (st.stdout) losses.push({ what: `uncommitted changes in the docs checkout ${docs}`, detail: list(st.stdout) });
+  const head = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: docs });
+  if (head.stdout !== branch) {
+    const hasLocal = runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: docs }).code === 0;
+    const extra = hasLocal ? [`refs/heads/${branch}`] : [];
+    const ahead = runGit(["rev-list", "HEAD", "--not", `--remotes=${cfg.remote}`, ...extra], { cwd: docs });
+    if (ahead.code !== 0) throw gitFail(ahead);
+    if (ahead.stdout) losses.push({ what: `docs HEAD is ${head.stdout ? `on ${head.stdout}` : "detached"} with commits not on ${branch} or ${cfg.remote}`, detail: list(ahead.stdout) });
+  }
+  return losses;
+}
+
 function guardLoss(cfg, state, branch, discardDocs, warnings) {
   const lost = (what, detail) => {
     if (!discardDocs) throw refuse(`${what}:\n${detail}\nCommit or push it, or pass --discard-docs to throw it away.`);
     warnings.push(`${what} discarded`);
   };
-  const list = (out) => out.split("\n").map((l) => `  ${l}`).join("\n");
-  const docs = join(state.worktree, state.docs_path);
-  if (isRepo(docs)) {
-    const st = runGit(["status", "--porcelain"], { cwd: docs });
-    if (st.code !== 0) throw gitFail(st);
-    if (st.stdout) lost(`uncommitted changes in the docs checkout ${docs}`, list(st.stdout));
-    const head = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: docs });
-    if (head.stdout !== branch) {
-      const hasLocal = runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: docs }).code === 0;
-      const extra = hasLocal ? [`refs/heads/${branch}`] : [];
-      const ahead = runGit(["rev-list", "HEAD", "--not", `--remotes=${cfg.remote}`, ...extra], { cwd: docs });
-      if (ahead.code !== 0) throw gitFail(ahead);
-      if (ahead.stdout) lost(`docs HEAD is ${head.stdout ? `on ${head.stdout}` : "detached"} with commits not on ${branch} or ${cfg.remote}`, list(ahead.stdout));
-    }
-  }
+  for (const { what, detail } of docsLosses(cfg, state, branch)) lost(what, detail);
   const code = runGit(["status", "--porcelain"], { cwd: state.worktree });
   if (code.code !== 0) throw gitFail(code);
   if (code.stdout) lost(`uncommitted changes in the code worktree ${state.worktree}`, list(code.stdout));

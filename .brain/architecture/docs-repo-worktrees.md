@@ -117,6 +117,11 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
   `<remote>/<base>` (nothing removed). It then removes the worktree and branch, deletes
   `refs/sdlc/land/<key>` in the integration docs repo if present, and deletes the remote docs
   branch only when `docs_branch_pushed` (failure is a warning), ending in `cleaned`.
+- **Run records survive worktree removal (R38, D30).** Until `land archive` ships, both verbs copy
+  each `<wt>/docs/plans/<slug>/` of a non-adopted worktree to `<git-common-dir>/sdlc/runs/<slug>/`
+  (usually `.git/sdlc/runs/`) right before removing it, with one warning naming the target. An
+  existing target is never overwritten (warning). A failed copy refuses before anything is removed.
+  `land` gets this through `cleanupBranch`.
 - Re-setup (R33): a reused kept code branch loses an upstream that points at base or docs main; when
   the replaced state had `docs_branch_pushed`, the docs branch is recreated from `<remote>/<branch>`.
 
@@ -125,9 +130,14 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
 `land <branch> [--docs-only] [--keep] [--wait <sec>]`. Every stage is persisted before the next step.
 
 1. **Preconditions** (checked before the lock and again under it). The stage is `awaiting-decision`,
-   `failed`, a `landing:*` stage (a crashed run), `docs-pushed` or `code-pushed`. No unsealed run in
+   `failed`, a `landing:*` stage (a crashed run), `docs-pushed` or `code-pushed`; a `code-pushed`
+   resume skips the worktree checks below. No unsealed run in
    `<wt>/docs/plans/*` (D23), no uncommitted or untracked changes in the code worktree (they would be
-   left out of the merge, and cleanup would remove them), the local code branch exists, and the docs
+   left out of the merge, and cleanup would remove them), and no docs work outside the docs branch:
+   the docs checkout is clean and its HEAD has no commits outside `<branch>` and `<remote>/*` (the
+   superproject's status never shows the submodule, because `ignore=all` is scoped to the worktree,
+   and land fetches only `refs/heads/<branch>`). The refusal lists the paths or commits and says to
+   commit to the docs branch first; land has no `--discard-docs`. The local code branch exists, and the docs
    branch is available: the docs checkout in the worktree, or `<remote>/<branch>` when
    `docs_branch_pushed` (an adopted worktree that was removed). Then take the lock (D8); busy exits 3.
 2. **Integration worktree.** `<worktrees_dir>/_integration` is created once with

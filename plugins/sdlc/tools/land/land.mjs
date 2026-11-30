@@ -5,7 +5,7 @@ import { runGit, projectContext } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { readState, writeState, transition, LOCAL_LANDING, IllegalTransition } from "./state.mjs";
 import { acquireLock, stillHeld } from "./lock.mjs";
-import { Refusal, LockBusy, cleanupBranch } from "./retire.mjs";
+import { Refusal, LockBusy, cleanupBranch, docsLosses } from "./retire.mjs";
 import {
   StepFailed, integrationOf, isAncestor, prepareIntegration, resetIntegration, fetchCode, resetCode,
   deliverDocs, mergeDocs, mergeCode, bump, pushDocs, pushCode,
@@ -47,6 +47,7 @@ function check(ctx, cfg, state, branch) {
   if (!LANDABLE.includes(state.stage)) throw refuse(`cannot land ${branch} at stage ${state.stage}; land needs awaiting-decision or a landing stage`);
   if (state.stage === "failed" && !LANDABLE.includes(state.failed_at)) throw refuse(`cannot resume ${branch} from failed_at ${state.failed_at}`);
   const at = resumeAt(state);
+  if (at === "code-pushed") return;
   const wt = state.worktree;
   if (existsSync(wt)) {
     const open = unsealedRuns(wt);
@@ -54,8 +55,12 @@ function check(ctx, cfg, state, branch) {
     const st = runGit(["status", "--porcelain"], { cwd: wt });
     if (st.code !== 0) throw refuse(st.stderr || "git status failed");
     if (st.stdout) throw refuse(`uncommitted changes in the code worktree ${wt} would be left out of the merge:\n${st.stdout.split("\n").map((l) => `  ${l}`).join("\n")}\nCommit or discard them, then land again.`);
+    const losses = docsLosses(cfg, state, branch);
+    if (losses.length) {
+      const docs = join(wt, state.docs_path);
+      throw refuse(`${losses.map((l) => `${l.what}:\n${l.detail}`).join("\n")}\nland takes only docs branch ${branch}; commit this work to ${branch} in ${docs} first, then land again.`);
+    }
   }
-  if (at === "code-pushed") return;
   if (!hasRef(ctx.mainRoot, `refs/heads/${branch}`)) throw refuse(`code branch ${branch} does not exist`);
   if (at === "docs-pushed" && !state.docs_commit) throw refuse(`state of ${branch} is at docs-pushed without docs_commit; cannot resume safely`);
   const docsDone = at === "docs-pushed" || (at === "landing:gitlink-bumped" && state.docs_commit);
@@ -73,7 +78,7 @@ export async function landBranch({ cwd, branch, docsOnly = false, keep = false, 
   const lock = acquireLock(ctx.commonDir, { branch, waitSec });
   if (!lock.ok) throw new LockBusy(lock.holder);
   try {
-    return landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams);
+    return await landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams);
   } finally {
     lock.release();
   }
@@ -92,7 +97,7 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
   const again = `land ${branch}`;
 
   const fail = (failure, nextAction) => {
-    resetIntegration(I);
+    if (failure.message !== LOCK_LOST) resetIntegration(I);
     const last_error = { at: new Date().toISOString(), step: failure.step, reason: failure.message, next_action: nextAction };
     if (state.stage === "awaiting-decision" || state.stage === "failed") {
       state = writeState(ctx.commonDir, branch, { ...state, last_error });
@@ -165,7 +170,7 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
         fence("code-push");
         const r = pushCode(I);
         if (r.code === 0) break;
-        if (attempt === 2) throw new StepFailed("code-push", `code push rejected twice: ${r.stderr || r.stdout}`);
+        if (attempt === 2) throw new StepFailed("code-push", `code push failed twice: ${r.stderr || r.stdout}`);
         step(`code push rejected; retrying on the moved ${I.base}`);
         fetchCode(I);
         resetCode(I);

@@ -38,20 +38,20 @@ export function fetchCode(I) {
 
 export function resetCode(I) {
   runGit(["merge", "--abort"], { cwd: I.int });
-  git("integration", ["checkout", "--detach", "--force", I.base], I.int);
+  git("integration", ["checkout", "--no-recurse-submodules", "--detach", "--force", I.base], I.int);
   git("integration", ["clean", "-fdx"], I.int);
 }
 
 function resetDocs(I) {
   runGit(["merge", "--abort"], { cwd: I.docs });
-  git("integration", ["checkout", "--detach", "--force", I.docsMain], I.docs);
+  git("integration", ["checkout", "--no-recurse-submodules", "--detach", "--force", I.docsMain], I.docs);
   git("integration", ["clean", "-fdx"], I.docs);
 }
 
 export function prepareIntegration(I) {
   fetchCode(I);
   if (!existsSync(I.int)) {
-    git("integration", ["worktree", "add", "--force", "--detach", I.int, I.base], I.ctx.mainRoot);
+    git("integration", ["-c", "submodule.recurse=false", "worktree", "add", "--force", "--detach", I.int, I.base], I.ctx.mainRoot);
   } else if (!isRepo(I.int)) {
     throw new StepFailed("integration", `${I.int} exists but is not a git worktree; move it away`);
   }
@@ -67,9 +67,9 @@ export function resetIntegration(I) {
   runGit(["merge", "--abort"], { cwd: I.int });
   if (isRepo(I.docs)) {
     runGit(["merge", "--abort"], { cwd: I.docs });
-    runGit(["checkout", "--detach", "--force", I.docsMain], { cwd: I.docs });
+    runGit(["checkout", "--no-recurse-submodules", "--detach", "--force", I.docsMain], { cwd: I.docs });
   }
-  runGit(["checkout", "--detach", "--force", I.base], { cwd: I.int });
+  runGit(["checkout", "--no-recurse-submodules", "--detach", "--force", I.base], { cwd: I.int });
 }
 
 export function deliverDocs(I, source) {
@@ -122,7 +122,7 @@ export function bump(I, docsCommit) {
 }
 
 export function pushDocs(I) {
-  git("docs-push", ["push", I.cfg.remote, `HEAD:refs/heads/${I.cfg.mainBranch}`], I.docs);
+  git("docs-push", ["push", "--no-recurse-submodules", I.cfg.remote, `HEAD:refs/heads/${I.cfg.mainBranch}`], I.docs);
 }
 
-export const pushCode = (I) => runGit(["push", I.cfg.remote, `HEAD:refs/heads/${I.cfg.baseBranch}`], { cwd: I.int });
+export const pushCode = (I) => runGit(["push", "--no-recurse-submodules", I.cfg.remote, `HEAD:refs/heads/${I.cfg.baseBranch}`], { cwd: I.int });

@@ -271,6 +271,54 @@ test("uncommitted code changes in the task worktree refuse", async () => {
   assert.deepEqual(remoteRefs(), before);
 });
 
+test("uncommitted docs work refuses the land and leaves everything in place", async () => {
+  const p = await prepared("dw");
+  writeFileSync(join(p.docs, "feature.md"), "edited, uncommitted\n");
+  writeFileSync(join(p.docs, "loose.md"), "untracked docs work\n");
+  const before = remoteRefs();
+  const r = await land(["dw"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /feature\.md/);
+  assert.match(r.result.error, /loose\.md/);
+  assert.match(r.result.error, /commit/i);
+  assert.doesNotMatch(r.result.error, /--discard-docs/);
+  assert.equal(existsSync(join(p.docs, "loose.md")), true);
+  assert.equal(readState(common(), "dw").stage, "awaiting-decision");
+  assert.deepEqual(remoteRefs(), before);
+});
+
+test("a detached docs HEAD commit refuses the land and leaves everything in place", async () => {
+  const p = await prepared("dd");
+  fx.git(p.docs, "switch", "--detach");
+  const lost = commitFile(p.docs, "detached.md", "x\n", "docs: detached");
+  const before = remoteRefs();
+  const r = await land(["dd"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /detached/);
+  assert.match(r.result.error, new RegExp(lost.slice(0, 7)));
+  assert.doesNotMatch(r.result.error, /--discard-docs/);
+  assert.equal(existsSync(p.wt), true);
+  assert.equal(fx.git(p.docs, "rev-parse", "HEAD"), lost);
+  assert.equal(readState(common(), "dd").stage, "awaiting-decision");
+  assert.deepEqual(remoteRefs(), before);
+});
+
+test("cleanup after land preserves a sealed run record under the common dir", async () => {
+  const p = await prepared("pr");
+  appendFileSync(join(common(), "info", "exclude"), "docs/plans/\n");
+  const run = join(p.wt, "docs", "plans", "r1");
+  mkdirSync(join(run, ".checkpoint"), { recursive: true });
+  writeFileSync(join(run, ".checkpoint", "_sealed"), "");
+  writeFileSync(join(run, "01-analysis.md"), "facts\n");
+  const r = await land(["pr"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(existsSync(p.wt), false);
+  const target = join(common(), "sdlc", "runs", "r1");
+  assert.equal(readFileSync(join(target, "01-analysis.md"), "utf8"), "facts\n");
+  assert.equal(existsSync(join(target, ".checkpoint", "_sealed")), true);
+  assert.ok(r.result.warnings.some((w) => w.includes(target)));
+});
+
 test("--docs-only after an external merge lands docs and a bump, no second code merge", async () => {
   const p = await prepared("do");
   const refused = await land(["do", "--docs-only"]);
@@ -311,6 +359,7 @@ test("the lock lost before the docs push stops before pushing anything", async (
   assert.equal(st.failed_at, "landing:gitlink-bumped");
   assert.equal(st.reason, "merge lock lost before push");
   assert.equal(st.next_action, "land fn");
+  assert.equal(fx.git(join(fx.clone, ".worktrees", "_integration", DOCS), "rev-parse", "HEAD"), st.docs_commit);
   assert.equal(readFileSync(join(common(), LOCK_NAME), "utf8"), intruder);
   rmSync(join(common(), LOCK_NAME));
   const r = await land(["fn"]);

@@ -1,6 +1,6 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, writeFileSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -373,4 +373,46 @@ test("abandon re-checks unpushed docs commits even when docs_branch_pushed is al
   const r = await abandon(["rp"]);
   assert.equal(r.code, 0, r.text);
   assert.equal(fx.git(fx.root, "--git-dir", fx.docsRemote, "rev-parse", "rp"), tip);
+});
+
+function sealedRun(b, slug, body) {
+  appendFileSync(join(common(), "info", "exclude"), "docs/plans/\n");
+  const dir = join(wtOf(b), "docs", "plans", slug);
+  mkdirSync(join(dir, ".checkpoint"), { recursive: true });
+  writeFileSync(join(dir, ".checkpoint", "_sealed"), "");
+  writeFileSync(join(dir, "01-analysis.md"), body);
+}
+
+test("abandon preserves run records before removing the worktree", async () => {
+  await setup(["rr"]);
+  sealedRun("rr", "r1", "facts\n");
+  const r = await abandon(["rr"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(existsSync(wtOf("rr")), false);
+  const target = join(common(), "sdlc", "runs", "r1");
+  assert.equal(readFileSync(join(target, "01-analysis.md"), "utf8"), "facts\n");
+  assert.ok(r.result.warnings.some((w) => w.includes(target)));
+});
+
+test("an already preserved run record is not overwritten", async () => {
+  const target = join(common(), "sdlc", "runs", "r2");
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, "01-analysis.md"), "old\n");
+  await landedBranch("ro");
+  sealedRun("ro", "r2", "new\n");
+  const r = await cleanup(["ro"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(existsSync(wtOf("ro")), false);
+  assert.equal(readFileSync(join(target, "01-analysis.md"), "utf8"), "old\n");
+});
+
+test("a run record that cannot be copied refuses before removal", async () => {
+  mkdirSync(join(common(), "sdlc"), { recursive: true });
+  writeFileSync(join(common(), "sdlc", "runs"), "a file where the runs dir should be\n");
+  await setup(["rf"]);
+  sealedRun("rf", "r3", "facts\n");
+  const r = await abandon(["rf"]);
+  assert.equal(r.code, 1);
+  assert.equal(existsSync(wtOf("rf")), true);
+  assert.equal(readState(common(), "rf").stage, "setup");
 });
