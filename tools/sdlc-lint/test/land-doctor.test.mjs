@@ -1,6 +1,6 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync, mkdirSync, rmSync, utimesSync } from "node:fs";
+import { existsSync, writeFileSync, mkdirSync, rmSync, utimesSync, readFileSync } from "node:fs";
 import { join, isAbsolute } from "node:path";
 import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
@@ -308,4 +308,54 @@ test("doctor from inside the docs submodule reports the same findings", async ()
   const sub = doctorChecks(join(fx.clone, DOCS)).map((f) => f.id).sort();
   assert.deepEqual(sub, root);
   assert.ok(root.includes("stale-lock"));
+});
+
+test("sweepReclaim: a fresh .reclaim created between rename and put-back survives with the claimed copy", async () => {
+  const { sweepReclaim } = await import("../../../plugins/sdlc/tools/land/doctor.mjs");
+  const r = join(common(), "sdlc-merge.lock.reclaim");
+  writeFileSync(r, "old");
+  const mine = `${r}.${process.pid}.stale`;
+  const fresh = JSON.stringify({ pid: 1, host: "x" });
+  const swept = sweepReclaim(r, {
+    onStep: (s) => {
+      if (s === "claimed") writeFileSync(r, fresh);
+    },
+  });
+  assert.equal(swept, false);
+  assert.equal(readFileSync(r, "utf8"), fresh);
+  assert.ok(existsSync(mine));
+});
+
+test("parked-live-lock: a .stale holding a live holder is an error and never swept", async () => {
+  const p = parked(`sdlc-merge.lock.${deadPid()}.stale`, 60000);
+  writeFileSync(p, holder(process.pid));
+  const t = new Date(Date.now() - 60000);
+  utimesSync(p, t, t);
+  const fs = doctorChecks(fx.clone);
+  assert.equal(find(fs, "stale-leftovers").length, 0);
+  const [f] = find(fs, "parked-live-lock");
+  assert.equal(f.level, "error");
+  assert.ok(f.fix.includes(p));
+  const r = await doctorRun(["--sweep-stale"], { cwd: fx.clone, json: false, verb: "doctor" });
+  assert.deepEqual(r.result.actions, []);
+  assert.ok(existsSync(p));
+});
+
+test("parked .stale with a corrupt body falls back to name-pid and age rules", () => {
+  const p = parked(`sdlc-merge.lock.${deadPid()}.stale`, 60000);
+  writeFileSync(p, "garbage");
+  const t = new Date(Date.now() - 60000);
+  utimesSync(p, t, t);
+  const fs = doctorChecks(fx.clone);
+  assert.equal(find(fs, "parked-live-lock").length, 0);
+  assert.equal(find(fs, "stale-leftovers").length, 1);
+});
+
+test("gitmodules-without-config: an overlapping submodule path is not suggested as config", () => {
+  fx.git(fx.clone, "config", "-f", ".gitmodules", `submodule.${DOCS}.path`, "docs");
+  const [f] = find(doctorChecks(fx.clone), "gitmodules-without-config");
+  assert.equal(f.level, "warn");
+  for (const text of [f.message, f.fix]) assert.match(text, /must not equal, contain or sit under docs\/plans/);
+  assert.match(f.fix, /cannot be used without moving it/);
+  assert.doesNotMatch(f.fix, /docs_repo:/);
 });

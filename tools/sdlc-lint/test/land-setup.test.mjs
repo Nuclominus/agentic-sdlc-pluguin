@@ -359,3 +359,50 @@ test("same-stage re-mark merges --run", async () => {
   assert.equal((await mark(["rr", "docs-committed", "--run", "z"])).code, 0);
   assert.deepEqual(readState(common(), "rr").runs, ["z"]);
 });
+
+test("adopt unsets an upstream pointing at base or docs main, warns, leaves others", async () => {
+  const a = join(fx.root, "up-a");
+  fx.git(fx.clone, "worktree", "add", a, "-b", "up-a", "origin/main");
+  assert.equal(fx.git(fx.clone, "config", "branch.up-a.merge"), "refs/heads/main");
+  const r = await setup(["--adopt", a]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(spawnSync("git", ["config", "branch.up-a.merge"], { cwd: fx.clone }).status, 1);
+  assert.ok(r.result.warnings.some((w) => /upstream/.test(w)));
+  const b = join(fx.root, "up-b");
+  fx.git(fx.clone, "worktree", "add", "--no-track", b, "-b", "up-b", "origin/main");
+  fx.git(fx.clone, "branch", "--set-upstream-to=main", "up-b");
+  const r2 = await setup(["--adopt", b]);
+  assert.equal(r2.code, 0, r2.text);
+  assert.equal(fx.git(fx.clone, "config", "branch.up-b.merge"), "refs/heads/main");
+  assert.equal(r2.result.warnings.some((w) => /upstream/.test(w)), false);
+});
+
+test("re-setup keeps previous attempts in the new state", async () => {
+  await setup(["pa"]);
+  await mark(["pa", "in-progress", "--run", "old"]);
+  const before = readState(common(), "pa");
+  writeState(common(), "pa", { ...before, stage: "abandoned" });
+  fx.git(fx.clone, "worktree", "remove", "--force", join(fx.clone, ".worktrees", "pa"));
+  fx.git(fx.clone, "branch", "-D", "pa");
+  assert.equal((await setup(["pa"])).code, 0);
+  const st = readState(common(), "pa");
+  assert.equal(st.previous_attempts.length, 1);
+  const [p] = st.previous_attempts;
+  assert.equal(p.stage, "abandoned");
+  assert.deepEqual(p.runs, ["old"]);
+  assert.ok(p.history.length > 0);
+  assert.equal(p.created_at, before.created_at);
+  assert.ok(p.updated_at);
+  assert.deepEqual(st.runs, []);
+  fx.git(fx.clone, "worktree", "remove", "--force", join(fx.clone, ".worktrees", "pa"));
+  fx.git(fx.clone, "branch", "-D", "pa");
+  writeState(common(), "pa", { ...st, stage: "cleaned" });
+  assert.equal((await setup(["pa"])).code, 0);
+  assert.equal(readState(common(), "pa").previous_attempts.length, 2);
+});
+
+test("a local --from does not fetch: setup works with an unreachable remote", async () => {
+  fx.git(fx.clone, "config", "remote.origin.url", join(fx.root, "gone.git"));
+  const r = await setup(["off", "--from", "main"]);
+  assert.equal(r.code, 0, r.text);
+});

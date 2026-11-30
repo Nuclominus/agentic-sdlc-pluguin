@@ -1,9 +1,10 @@
 import { existsSync, linkSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runGit, projectContext, isDirIgnored, gitVersion as realGitVersion } from "./git.mjs";
-import { loadDocsRepoConfig } from "./config.mjs";
+import { loadDocsRepoConfig, overlapsPlans } from "./config.mjs";
 import { listStates } from "./state.mjs";
 import { LOCK_NAME, defaultPidAlive, isStale, releaseStaleLock as releaseStale } from "./lock.mjs";
 
@@ -16,8 +17,8 @@ const CLI = `node "${fileURLToPath(new URL("./cli.mjs", import.meta.url))}" doct
 const finding = (id, level, message, fix = null) => ({ id, level, message, fix });
 const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
-function readHolder(commonDir) {
-  const path = join(commonDir, LOCK_NAME);
+function readHolder(commonDir, name = LOCK_NAME) {
+  const path = join(commonDir, name);
   if (!existsSync(path)) return null;
   try {
     const h = JSON.parse(readFileSync(path, "utf8"));
@@ -36,12 +37,18 @@ const ageOf = (p) => {
 };
 
 function leftovers(commonDir) {
-  const out = { stale: [], reclaim: null };
+  const out = { stale: [], reclaim: null, parkedLive: [] };
   if (!existsSync(commonDir)) return out;
   for (const f of readdirSync(commonDir)) {
     const m = new RegExp(`^${LOCK_NAME.replaceAll(".", "\\.")}\\.(?:reclaim\\.)?(\\d+)\\.stale$`).exec(f);
-    if (!m || defaultPidAlive(Number(m[1]))) continue;
+    if (!m) continue;
     const p = join(commonDir, f);
+    const inner = readHolder(commonDir, f);
+    if (inner && !inner.corrupt && Number.isInteger(inner.pid) && inner.host === hostname() && defaultPidAlive(inner.pid)) {
+      out.parkedLive.push(p);
+      continue;
+    }
+    if (defaultPidAlive(Number(m[1]))) continue;
     if ((ageOf(p) ?? 0) > RECLAIM_MAX_AGE_MS) out.stale.push(p);
   }
   const rpath = join(commonDir, `${LOCK_NAME}.reclaim`);
@@ -49,20 +56,24 @@ function leftovers(commonDir) {
   return out;
 }
 
-function sweepReclaim(rpath) {
+export function sweepReclaim(rpath, { onStep = () => {} } = {}) {
   const claimed = `${rpath}.${process.pid}.stale`;
   try {
     renameSync(rpath, claimed);
   } catch {
     return false;
   }
+  onStep("claimed");
   if ((ageOf(claimed) ?? 0) > RECLAIM_MAX_AGE_MS) {
     rmSync(claimed, { force: true });
     return true;
   }
   try {
     linkSync(claimed, rpath);
-  } catch {}
+  } catch (e) {
+    if (e.code === "EEXIST") return false;
+    throw e;
+  }
   rmSync(claimed, { force: true });
   return false;
 }
@@ -92,7 +103,12 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
 
   const sub = firstSubmodulePath(ctx.mainRoot);
   if (sub && !cfg.enabled && cfg.warnings.length === 0) {
-    findings.push(finding("gitmodules-without-config", "warn", `.gitmodules lists a submodule but docs_repo is not configured in .sdlc/sdlc.local.yaml`, `docs_repo:\n  path: ${sub}\n  main_branch: main\n  remote: origin`));
+    if (overlapsPlans(sub)) {
+      const rule = `docs_repo.path must not equal, contain or sit under docs/plans, and the submodule at '${sub}' as placed cannot be used without moving it`;
+      findings.push(finding("gitmodules-without-config", "warn", `.gitmodules lists a submodule at '${sub}' but docs_repo is not configured; ${rule}`, rule));
+    } else {
+      findings.push(finding("gitmodules-without-config", "warn", `.gitmodules lists a submodule but docs_repo is not configured in .sdlc/sdlc.local.yaml`, `docs_repo:\n  path: ${sub}\n  main_branch: main\n  remote: origin`));
+    }
   }
 
   if (cfg.enabled) {
@@ -121,6 +137,9 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
       }
     }
     const left = leftovers(ctx.commonDir);
+    for (const pl of left.parkedLive) {
+      findings.push(finding("parked-live-lock", "error", `${pl} holds the lock record of a running process; two processes may believe they hold the lock`, `check for running lands, then remove ${pl} manually`));
+    }
     if (left.stale.length || left.reclaim) {
       const names = [...left.stale, ...(left.reclaim ? [left.reclaim] : [])].map((p) => p.slice(ctx.commonDir.length + 1));
       findings.push(finding("stale-leftovers", "warn", `leftover lock files: ${names.join(", ")}`, `${CLI} --sweep-stale`));

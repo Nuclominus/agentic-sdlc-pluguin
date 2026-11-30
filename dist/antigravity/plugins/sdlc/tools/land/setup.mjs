@@ -61,8 +61,10 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
     const why = b === cfg.mainBranch ? "the docs main branch" : b === cfg.baseBranch ? "the base branch" : b === "_integration" ? "the integration directory name" : null;
     if (why) throw refuse(`${b} is reserved (${why}); pick another branch name`);
   };
+  const warnings = [...cfg.warnings];
+  let prior = null;
   const checkState = () => {
-    const prior = readState(ctx.commonDir, branch);
+    prior = readState(ctx.commonDir, branch);
     if (prior && !["cleaned", "abandoned"].includes(prior.stage)) {
       throw refuse(`${branch} already has state at stage ${prior.stage}`);
     }
@@ -97,7 +99,7 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
   }
 
   if (!adopted) {
-    step(["fetch", cfg.remote], ctx.mainRoot);
+    if (from === null || from.startsWith(`${cfg.remote}/`)) step(["fetch", cfg.remote], ctx.mainRoot);
     step(["worktree", "add", "--no-track", wt, "-b", branch, from ?? `${cfg.remote}/${cfg.baseBranch}`], ctx.mainRoot);
     created = true;
   }
@@ -106,8 +108,18 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
   let state;
   try {
     docs = wireDocs(wt, cfg, branch, ctx.mainRoot);
+    if (adopted) {
+      const up = runGit(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], { cwd: ctx.mainRoot });
+      if (up.code === 0 && [cfg.baseBranch, cfg.mainBranch].some((b) => up.stdout === `${cfg.remote}/${b}`)) {
+        step(["branch", "--unset-upstream", branch], ctx.mainRoot);
+        warnings.push(`unset upstream ${up.stdout} of ${branch} so a bare git push cannot reach it`);
+      }
+    }
+    const previous = prior
+      ? [...(prior.previous_attempts ?? []), { stage: prior.stage, runs: prior.runs, pr: prior.pr, history: prior.history, created_at: prior.created_at, updated_at: prior.updated_at }]
+      : [];
     state = writeState(ctx.commonDir, branch, {
-      branch, stage: "setup", worktree: wt, docs_path: cfg.path, adopted, runs: [], history: [], pr: null, docs_branch_pushed: false, created_at: new Date().toISOString(),
+      branch, stage: "setup", worktree: wt, docs_path: cfg.path, adopted, runs: [], history: [], pr: null, docs_branch_pushed: false, previous_attempts: previous, created_at: new Date().toISOString(),
     });
   } catch (e) {
     if (!created) throw e;
@@ -117,7 +129,7 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
     if (e instanceof Refusal) throw refuse([e.message.replace(`\n${HINT}`, ""), ...notes, HINT].join("\n"));
     throw refuse([e.message, ...notes, HINT].join("\n"));
   }
-  return { worktree: wt, docsPath: docs, state, warnings: cfg.warnings };
+  return { worktree: wt, docsPath: docs, state, warnings };
 }
 
 export async function run(args, ctx) {

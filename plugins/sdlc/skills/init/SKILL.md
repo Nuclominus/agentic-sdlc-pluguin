@@ -78,11 +78,13 @@ file uses only the neutral override fields.
 
    **If `.gitmodules` exists**, also append a commented docs-repo block to the new file, with `path`
    taken from the first submodule listed there (`git config -f .gitmodules --get-regexp
-   '^submodule\..*\.path$'`):
+   '^submodule\..*\.path$'`). The path must not equal, contain or sit under `docs/plans`; when the
+   first submodule does (a common `docs/` submodule), say in the scaffold comment that it cannot be
+   used as the docs repository without moving it, and do not offer it as the path:
 
    ```yaml
    # docs_repo:                            # docs submodule + task worktrees (docs/CONFIGURATION.md)
-   #   path: <first-submodule-path>
+   #   path: <first-submodule-path>        # must not equal, contain or sit under docs/plans
    #   main_branch: main
    #   remote: origin
    # worktrees_dir: .worktrees

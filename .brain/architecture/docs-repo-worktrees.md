@@ -35,7 +35,14 @@ cleanup | doctor | archive | migrate-runs`. `/sdlc:land` fronts the user-facing 
 - Refused, on create and on `--adopt`: a branch equal to the docs main branch, to `base_branch`, or
   named `_integration` (the integration worktree directory). `--from` must not start with `-`.
 - New branches are created with `--no-track`: a bare `git push` must never target the base branch.
-- Re-setup of a branch is allowed only once its state is `cleaned` or `abandoned` (R11).
+- Re-setup of a branch is allowed only once its state is `cleaned` or `abandoned` (R11). The new
+  state keeps the replaced one in `previous_attempts` (stage, runs, pr, history, created_at,
+  updated_at), so `status --all` history survives; no extra `.json` is written.
+- `--adopt` unsets an upstream that is `<remote>/<base_branch>` or `<remote>/<docs main>` and warns;
+  other upstreams are kept. `setup` fetches only for the default base or a `--from <remote>/...`,
+  so a local `--from` works offline.
+- Doctor reports a `.stale` file whose recorded holder is a live process as `parked-live-lock`
+  (error, never swept), and never offers an overlapping submodule path as `docs_repo.path`.
 - The state records `pr: null` and `docs_branch_pushed: false` up front. `docs_path` is stored
   relative to `worktree`; the CLI prints it absolute.
 - `mark <branch> in-progress` from a local `failed` goes `failed -> awaiting-decision ->

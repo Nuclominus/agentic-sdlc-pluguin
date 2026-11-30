@@ -5,7 +5,7 @@ import { runGit } from "./git.mjs";
 
 const norm = (p) => posix.normalize(String(p).trim().replaceAll("\\", "/")).replace(/^(\.\/)+/, "").replace(/\/+$/, "");
 
-function overlapsPlans(p) {
+export function overlapsPlans(p) {
   const n = norm(p);
   return n === "" || n === "." || n === "docs" || n === "docs/plans" || n.startsWith("docs/plans/");
 }
