@@ -1,12 +1,12 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, existsSync } from "node:fs";
+import { writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { makeFixture } from "./helpers/git-fixture.mjs";
 import { runGit, gitCommonDir, mainWorktreeRoot, projectContext, isIgnored, isDirIgnored, gitVersion } from "../../../plugins/sdlc/tools/land/git.mjs";
 
 let fx;
-before(() => { fx = makeFixture(); });
+before(() => { fx = makeFixture(); mkdirSync(join(fx.clone, ".sdlc")); });
 after(() => { fx?.cleanup(); });
 
 function addWorktree(name) {
@@ -125,4 +125,25 @@ test("remove --force drops the worktree", () => {
   fx.git(fx.clone, "worktree", "remove", "--force", wt);
   assert.ok(!existsSync(wt));
   assert.ok(!fx.git(fx.clone, "worktree", "list", "--porcelain").includes(wt));
+});
+
+test("project nested as a submodule of an outer repo resolves to the project, not the outer repo", () => {
+  const outer = join(fx.root, "outer");
+  mkdirSync(outer);
+  fx.git(outer, "init", "-b", "main");
+  fx.git(outer, "commit", "--allow-empty", "-m", "init");
+  fx.git(outer, "submodule", "add", fx.codeRemote, "proj");
+  const proj = join(outer, "proj");
+  mkdirSync(join(proj, ".sdlc"));
+  assert.equal(projectContext(proj).worktreeRoot, proj);
+  assert.equal(projectContext(join(proj, "docs")).worktreeRoot, proj);
+  assert.equal(gitCommonDir(proj), fx.git(proj, "rev-parse", "--absolute-git-dir"));
+});
+
+test("a plain repo without .sdlc resolves to itself", () => {
+  const plain = join(fx.root, "plain");
+  mkdirSync(plain);
+  fx.git(plain, "init", "-b", "main");
+  assert.equal(projectContext(plain).worktreeRoot, plain);
+  assert.equal(projectContext(plain).mainRoot, plain);
 });

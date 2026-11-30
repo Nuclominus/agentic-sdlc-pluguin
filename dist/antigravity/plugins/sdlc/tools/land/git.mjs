@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { isAbsolute, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 
 export function runGit(args, { cwd, env } = {}) {
   const r = spawnSync("git", args, { cwd, env: env ? { ...process.env, ...env } : process.env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -7,20 +8,33 @@ export function runGit(args, { cwd, env } = {}) {
   return { code: r.status ?? -1, stdout: (r.stdout ?? "").trim(), stderr: (r.stderr ?? "").trim() };
 }
 
-function climbToSuperproject(cwd) {
-  let dir = cwd;
+function mainRootOf(top) {
+  const wl = runGit(["worktree", "list", "--porcelain"], { cwd: top });
+  const first = wl.code === 0 ? wl.stdout.split("\n").find((l) => l.startsWith("worktree ")) : null;
+  return first ? first.slice("worktree ".length) : "";
+}
+
+const hasSdlc = (top) => existsSync(join(top, ".sdlc")) || (() => {
+  const main = mainRootOf(top);
+  return main !== "" && existsSync(join(main, ".sdlc"));
+})();
+
+function findProjectTop(cwd) {
+  const own = runGit(["rev-parse", "--show-toplevel"], { cwd });
+  if (own.code !== 0) return "";
+  let top = own.stdout;
   for (;;) {
-    const r = runGit(["rev-parse", "--show-superproject-working-tree"], { cwd: dir });
-    if (r.code !== 0 || !r.stdout) return dir;
-    dir = r.stdout;
+    if (hasSdlc(top)) return top;
+    const up = runGit(["rev-parse", "--show-superproject-working-tree"], { cwd: top });
+    if (up.code !== 0 || !up.stdout) return own.stdout;
+    top = up.stdout;
   }
 }
 
 export function projectContext(cwd) {
   const empty = { worktreeRoot: "", mainRoot: "", commonDir: "" };
-  const top = runGit(["rev-parse", "--show-toplevel"], { cwd: climbToSuperproject(cwd) });
-  if (top.code !== 0) return empty;
-  const worktreeRoot = top.stdout;
+  const worktreeRoot = findProjectTop(cwd);
+  if (!worktreeRoot) return empty;
   const cd = runGit(["rev-parse", "--git-common-dir"], { cwd: worktreeRoot });
   const wl = runGit(["worktree", "list", "--porcelain"], { cwd: worktreeRoot });
   if (cd.code !== 0 || wl.code !== 0) return empty;

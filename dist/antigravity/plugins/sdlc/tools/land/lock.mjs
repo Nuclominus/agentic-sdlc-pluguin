@@ -43,8 +43,9 @@ function readHolder(path) {
   return raw === null ? null : parseHolder(raw);
 }
 
-// Rename is atomic, so only one racer claims the file; verify it is still the holder judged stale.
-function claimStale(path, judgedRaw) {
+const RECLAIM_ABANDONED_MS = 10000;
+
+function removeIfUnchanged(path, judgedRaw, onStep = () => {}) {
   const claimed = `${path}.${process.pid}.stale`;
   try {
     renameSync(path, claimed);
@@ -52,7 +53,9 @@ function claimStale(path, judgedRaw) {
     if (e.code === "ENOENT") return;
     throw e;
   }
-  if (readRaw(claimed) !== judgedRaw) {
+  onStep("claimed");
+  const same = readRaw(claimed) === judgedRaw;
+  if (!same) {
     try {
       linkSync(claimed, path);
     } catch (e) {
@@ -60,6 +63,33 @@ function claimStale(path, judgedRaw) {
     }
   }
   rmSync(claimed, { force: true });
+  return same;
+}
+
+function clearAbandonedReclaim(rpath, now) {
+  const raw = readRaw(rpath);
+  if (raw === null) return;
+  const t = Date.parse(parseHolder(raw).started_at);
+  if (Number.isFinite(t) && now() - t <= RECLAIM_ABANDONED_MS) return;
+  removeIfUnchanged(rpath, raw);
+}
+
+// Only the reclaim-mutex holder may judge and remove a stale lock; a taken mutex means busy for this attempt.
+function reclaimStale(path, { mine, now, host, pidAlive, onStep }) {
+  const rpath = `${path}.reclaim`;
+  if (!tryCreate(rpath, { pid: mine.pid, host, started_at: mine.started_at })) {
+    clearAbandonedReclaim(rpath, now);
+    return;
+  }
+  const myRaw = readRaw(rpath);
+  try {
+    const raw = readRaw(path);
+    if (raw === null || !isStale(parseHolder(raw), { host, pidAlive })) return;
+    onStep("judged");
+    removeIfUnchanged(path, raw, onStep);
+  } finally {
+    if (readRaw(rpath) === myRaw) rmSync(rpath, { force: true });
+  }
 }
 
 function tryCreate(path, holder) {
@@ -80,11 +110,13 @@ function tryCreate(path, holder) {
 
 export function acquireLock(
   commonDir,
-  { branch, waitSec = 0, pollMs = 500, now = Date.now, pidAlive = defaultPidAlive, host = hostname() } = {},
+  { branch, waitSec = 0, pollMs = 500, now = Date.now, pidAlive = defaultPidAlive, host = hostname(), onStep = () => {} } = {},
 ) {
   const path = join(commonDir, LOCK_NAME);
   const mine = { pid: process.pid, host, branch, started_at: new Date(now()).toISOString() };
-  const deadline = Date.now() + waitSec * 1000;
+  const wait = Number.isFinite(waitSec) && waitSec > 0 ? waitSec : 0;
+  const poll = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : 500;
+  const deadline = Date.now() + wait * 1000;
   for (;;) {
     if (tryCreate(path, mine)) {
       return {
@@ -98,12 +130,12 @@ export function acquireLock(
     const raw = readRaw(path);
     if (raw === null) continue;
     const holder = parseHolder(raw);
-    if (holder && isStale(holder, { host, pidAlive })) {
-      claimStale(path, raw);
+    if (isStale(holder, { host, pidAlive })) {
+      reclaimStale(path, { mine, now, host, pidAlive, onStep });
       if (readRaw(path) === null) continue;
     }
     if (Date.now() >= deadline) return { ok: false, holder: readHolder(path) ?? holder, stale: false };
-    sleep(pollMs);
+    sleep(poll);
   }
 }
 

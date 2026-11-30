@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   LOCK_NAME,
   acquireLock,
@@ -127,12 +127,70 @@ test("stale reclaim never deletes a fresh lock created mid-judgment", () => {
   writeFileSync(p, JSON.stringify({ pid: 1, host: "h", branch: "dead", started_at: "old" }));
   const fresh = { pid: 2, host: "h", branch: "fresh", started_at: "new" };
   let calls = 0;
-  const pidAlive = () => {
+  const pidAlive = (pid) => {
     if (calls++ === 0) writeFileSync(p, JSON.stringify(fresh));
-    return false;
+    return pid !== 1;
   };
   const b = acquireLock(d, { branch: "b", host: "h", pidAlive });
   assert.equal(b.ok, false);
   assert.deepEqual(JSON.parse(readFileSync(p, "utf8")), fresh);
   assert.deepEqual(readdirSync(d), [LOCK_NAME]);
+});
+
+const DEAD = { pid: 999999999, host: "h", branch: "dead", started_at: "old" };
+const aliveSelf = (pid) => pid === process.pid;
+
+test("three racers around a stale lock never yield two holders", () => {
+  const d = tmp();
+  const p = join(d, LOCK_NAME);
+  writeFileSync(p, JSON.stringify(DEAD));
+  const opts = { host: "h", pidAlive: aliveSelf };
+  const results = {};
+  const onStep = (step) => {
+    if (step === "judged") results.A = acquireLock(d, { ...opts, branch: "A" });
+    if (step === "claimed") results.C = acquireLock(d, { ...opts, branch: "C" });
+  };
+  results.B = acquireLock(d, { ...opts, branch: "B", onStep });
+  const winners = Object.entries(results).filter(([, r]) => r.ok).map(([k]) => k);
+  assert.equal(winners.length, 1, `holders: ${winners}`);
+  assert.equal(JSON.parse(readFileSync(p, "utf8")).branch, winners[0]);
+  assert.deepEqual(readdirSync(d), [LOCK_NAME]);
+});
+
+test("a fresh reclaim mutex makes the stale lock busy for that attempt", () => {
+  const d = tmp();
+  writeFileSync(join(d, LOCK_NAME), JSON.stringify(DEAD));
+  writeFileSync(join(d, `${LOCK_NAME}.reclaim`), JSON.stringify({ pid: 5, host: "h", started_at: new Date().toISOString() }));
+  const b = acquireLock(d, { branch: "b", host: "h", pidAlive: aliveSelf });
+  assert.equal(b.ok, false);
+  assert.equal(readdirSync(d).length, 2);
+});
+
+test("a reclaim mutex older than 10 s is abandoned and cleared", () => {
+  const d = tmp();
+  writeFileSync(join(d, LOCK_NAME), JSON.stringify(DEAD));
+  writeFileSync(join(d, `${LOCK_NAME}.reclaim`), JSON.stringify({ pid: 5, host: "h", started_at: new Date(Date.now() - 20000).toISOString() }));
+  const b = acquireLock(d, { branch: "b", host: "h", pidAlive: aliveSelf, waitSec: 2, pollMs: 20 });
+  assert.equal(b.ok, true);
+  assert.deepEqual(readdirSync(d), [LOCK_NAME]);
+});
+
+test("reclaim leaves no .stale or .reclaim files behind", () => {
+  const d = tmp();
+  writeFileSync(join(d, LOCK_NAME), JSON.stringify(DEAD));
+  const b = acquireLock(d, { branch: "b", host: "h", pidAlive: aliveSelf });
+  assert.equal(b.ok, true);
+  assert.deepEqual(readdirSync(d), [LOCK_NAME]);
+});
+
+test("non-finite or negative waitSec and pollMs do not wait forever", () => {
+  const d = tmp();
+  acquireLock(d, { branch: "a" });
+  const lockUrl = new URL("../../../plugins/sdlc/tools/land/lock.mjs", import.meta.url).href;
+  for (const [waitSec, pollMs] of [["NaN", "500"], ["-5", "500"], ["Infinity", "500"], ["0", "NaN"], ["0.1", "-1"]]) {
+    const script = `import(${JSON.stringify(lockUrl)}).then((m)=>{const r=m.acquireLock(${JSON.stringify(d)},{branch:"b",waitSec:${waitSec},pollMs:${pollMs}});console.log(JSON.stringify({ok:r.ok}));})`;
+    const r = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 4000 });
+    assert.equal(r.error, undefined, `waitSec=${waitSec} pollMs=${pollMs} hung`);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: false });
+  }
 });
