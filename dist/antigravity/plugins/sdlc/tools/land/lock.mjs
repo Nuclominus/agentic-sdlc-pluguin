@@ -1,4 +1,4 @@
-import { closeSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { closeSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
@@ -20,14 +20,46 @@ export function isStale(holder, { host = hostname(), pidAlive = defaultPidAlive 
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-function readHolder(path) {
+function parseHolder(raw) {
   try {
-    const h = JSON.parse(readFileSync(path, "utf8"));
+    const h = JSON.parse(raw);
     return h && typeof h === "object" ? h : { corrupt: true };
-  } catch (e) {
-    if (e.code === "ENOENT") return null;
+  } catch {
     return { corrupt: true };
   }
+}
+
+function readRaw(path) {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    return "";
+  }
+}
+
+function readHolder(path) {
+  const raw = readRaw(path);
+  return raw === null ? null : parseHolder(raw);
+}
+
+// Rename is atomic, so only one racer claims the file; verify it is still the holder judged stale.
+function claimStale(path, judgedRaw) {
+  const claimed = `${path}.${process.pid}.stale`;
+  try {
+    renameSync(path, claimed);
+  } catch (e) {
+    if (e.code === "ENOENT") return;
+    throw e;
+  }
+  if (readRaw(claimed) !== judgedRaw) {
+    try {
+      linkSync(claimed, path);
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+    }
+  }
+  rmSync(claimed, { force: true });
 }
 
 function tryCreate(path, holder) {
@@ -63,12 +95,13 @@ export function acquireLock(
         },
       };
     }
-    const holder = readHolder(path);
+    const raw = readRaw(path);
+    const holder = raw === null ? null : parseHolder(raw);
     if (holder && isStale(holder, { host, pidAlive })) {
-      rmSync(path, { force: true });
-      continue;
+      claimStale(path, raw);
+      if (readRaw(path) === null) continue;
     }
-    if (Date.now() >= deadline) return { ok: false, holder: holder ?? { corrupt: true }, stale: false };
+    if (Date.now() >= deadline) return { ok: false, holder: readHolder(path) ?? holder ?? { corrupt: true }, stale: false };
     sleep(pollMs);
   }
 }

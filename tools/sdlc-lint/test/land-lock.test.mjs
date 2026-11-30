@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -119,4 +119,20 @@ test("waitSec gives up with the holder", () => {
   const b = acquireLock(d, { branch: "b", waitSec: 0.2, pollMs: 50 });
   assert.equal(b.ok, false);
   assert.equal(b.holder.branch, "a");
+});
+
+test("stale reclaim never deletes a fresh lock created mid-judgment", () => {
+  const d = tmp();
+  const p = join(d, LOCK_NAME);
+  writeFileSync(p, JSON.stringify({ pid: 1, host: "h", branch: "dead", started_at: "old" }));
+  const fresh = { pid: 2, host: "h", branch: "fresh", started_at: "new" };
+  let calls = 0;
+  const pidAlive = () => {
+    if (calls++ === 0) writeFileSync(p, JSON.stringify(fresh));
+    return false;
+  };
+  const b = acquireLock(d, { branch: "b", host: "h", pidAlive });
+  assert.equal(b.ok, false);
+  assert.deepEqual(JSON.parse(readFileSync(p, "utf8")), fresh);
+  assert.deepEqual(readdirSync(d), [LOCK_NAME]);
 });
