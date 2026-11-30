@@ -5,9 +5,9 @@ import { runGit, projectContext } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { readState, writeState, transition, LOCAL_LANDING, IllegalTransition } from "./state.mjs";
 import { acquireLock, stillHeld } from "./lock.mjs";
-import { Refusal, LockBusy, cleanupBranch, docsLosses } from "./retire.mjs";
+import { Refusal, LockBusy, cleanupBranch, docsLosses, codeLosses } from "./retire.mjs";
 import {
-  StepFailed, integrationOf, isAncestor, prepareIntegration, resetIntegration, fetchCode, resetCode,
+  StepFailed, integrationOf, isAncestor, hasCommit, prepareIntegration, resetIntegration, fetchCode, fetchDocs, resetCode,
   deliverDocs, mergeDocs, mergeCode, bump, pushDocs, pushCode,
 } from "./landing-steps.mjs";
 
@@ -52,9 +52,10 @@ function check(ctx, cfg, state, branch) {
   if (existsSync(wt)) {
     const open = unsealedRuns(wt);
     if (open.length) throw refuse(`unsealed run(s) in ${join(wt, "docs", "plans")}: ${open.join(", ")}; finish or seal them before land`);
-    const st = runGit(["status", "--porcelain"], { cwd: wt });
-    if (st.code !== 0) throw refuse(st.stderr || "git status failed");
-    if (st.stdout) throw refuse(`uncommitted changes in the code worktree ${wt} would be left out of the merge:\n${st.stdout.split("\n").map((l) => `  ${l}`).join("\n")}\nCommit or discard them, then land again.`);
+    const code = codeLosses(cfg, state, branch);
+    if (code.length) {
+      throw refuse(`${code.map((l) => `${l.what}:\n${l.detail}`).join("\n")}\nland takes only the committed code branch ${branch}; resolve this in ${wt} first, then land again.`);
+    }
     const losses = docsLosses(cfg, state, branch);
     if (losses.length) {
       const docs = join(wt, state.docs_path);
@@ -121,7 +122,7 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
       prepareIntegration(I);
       step(`integration worktree ${I.int} at ${I.base}`);
       if (docsOnly && !isAncestor(I.int, branch, I.base)) throw refuse(`--docs-only needs ${branch} merged into ${I.base}; it is not merged`);
-      if (at === "landing:gitlink-bumped" && state.docs_commit && isAncestor(I.docs, state.docs_commit, I.docsMain)) {
+      if (at === "landing:gitlink-bumped" && state.docs_commit && hasCommit(I.docs, state.docs_commit) && isAncestor(I.docs, state.docs_commit, I.docsMain)) {
         persist("docs-pushed");
         step(`docs merge ${state.docs_commit.slice(0, 12)} is already on ${I.docsMain}`);
         at = "docs-pushed";
@@ -175,7 +176,10 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
         fetchCode(I);
         resetCode(I);
         if (!docsOnly) mergeCode(I);
-        if (docsCommit) bump(I, docsCommit);
+        if (docsCommit) {
+          fetchDocs(I);
+          bump(I, docsCommit);
+        }
       }
       persist("code-pushed");
       report.pushed.code = true;

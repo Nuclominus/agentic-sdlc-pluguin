@@ -38,13 +38,13 @@ function step(args, cwd) {
   return r;
 }
 
-function wireDocs(wt, cfg, branch, mainRoot, restore = false) {
+function wireDocs(wt, cfg, branch, mainRoot) {
   step(["config", "extensions.worktreeConfig", "true"], mainRoot);
   step(["submodule", "update", "--init", "--", cfg.path], wt);
   const docs = join(wt, cfg.path);
   const exists = runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: docs }).code === 0;
   let restored = false;
-  if (restore && !exists) {
+  if (!exists) {
     const remoteRef = `refs/remotes/${cfg.remote}/${branch}`;
     const has = () => runGit(["show-ref", "--verify", "--quiet", remoteRef], { cwd: docs }).code === 0;
     if (runGit(["fetch", cfg.remote], { cwd: docs }).code === 0 && has()) {
@@ -131,14 +131,14 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
   let docs;
   let state;
   try {
-    const wired = wireDocs(wt, cfg, branch, ctx.mainRoot, prior?.docs_branch_pushed === true);
+    const wired = wireDocs(wt, cfg, branch, ctx.mainRoot);
     docs = wired.docs;
     if (wired.restored) warnings.push(`restored docs branch ${branch} from ${cfg.remote}`);
     const previous = prior
-      ? [...(prior.previous_attempts ?? []), { stage: prior.stage, runs: prior.runs, pr: prior.pr, history: prior.history, created_at: prior.created_at, updated_at: prior.updated_at }]
+      ? [...(prior.previous_attempts ?? []), { stage: prior.stage, runs: prior.runs, pr: prior.pr, docs_branch_pushed: prior.docs_branch_pushed === true, history: prior.history, created_at: prior.created_at, updated_at: prior.updated_at }]
       : [];
     state = writeState(ctx.commonDir, branch, {
-      branch, stage: "setup", worktree: wt, docs_path: cfg.path, adopted, runs: [], history: [], pr: null, docs_branch_pushed: false, previous_attempts: previous, created_at: new Date().toISOString(),
+      branch, stage: "setup", worktree: wt, docs_path: cfg.path, adopted, runs: [], history: [], pr: null, docs_branch_pushed: wired.restored, previous_attempts: previous, created_at: new Date().toISOString(),
     });
   } catch (e) {
     if (!created) throw e instanceof Refusal ? e : refuse(`${e.message}\n${HINT}`);

@@ -1,0 +1,98 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { runGit } from "./git.mjs";
+import { Refusal, gitFail } from "./errors.mjs";
+
+export const isRepo = (dir) => existsSync(join(dir, ".git"));
+export const list = (out) => out.split("\n").map((l) => `  ${l}`).join("\n");
+const hasRef = (cwd, ref) => runGit(["show-ref", "--verify", "--quiet", ref], { cwd }).code === 0;
+const docsOf = (state) => join(state.worktree, state.docs_path);
+
+export const DOCS_ON_MAIN = "docs already on main; only land may continue";
+export const PLANS_HINT = "ignore docs/plans (D31): add /docs/plans/ to .gitignore; run records are never committed";
+
+const statusPath = (line) => line.slice(3).replace(/^"(.*)"$/, "$1");
+const underPlans = (p) => p === "docs/" || p === "docs/plans/" || p.startsWith("docs/plans/");
+
+export function docsLosses(cfg, state, branch) {
+  const docs = docsOf(state);
+  if (!isRepo(docs)) return [];
+  const losses = [];
+  const st = runGit(["status", "--porcelain"], { cwd: docs });
+  if (st.code !== 0) throw gitFail(st);
+  if (st.stdout) losses.push({ what: `uncommitted changes in the docs checkout ${docs}`, detail: list(st.stdout) });
+  const head = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: docs });
+  if (head.stdout !== branch) {
+    const extra = hasRef(docs, `refs/heads/${branch}`) ? [`refs/heads/${branch}`] : [];
+    const ahead = runGit(["rev-list", "HEAD", "--not", `--remotes=${cfg.remote}`, ...extra], { cwd: docs });
+    if (ahead.code !== 0) throw gitFail(ahead);
+    if (ahead.stdout) losses.push({ what: `docs HEAD is ${head.stdout ? `on ${head.stdout}` : "detached"} with commits not on ${branch} or ${cfg.remote}`, detail: list(ahead.stdout) });
+  }
+  return losses;
+}
+
+export function unpushedDocsBranch(cfg, state, branch) {
+  const docs = docsOf(state);
+  if (!isRepo(docs) || !hasRef(docs, `refs/heads/${branch}`)) return [];
+  const fetch = runGit(["fetch", cfg.remote], { cwd: docs });
+  if (fetch.code !== 0) {
+    return [{ what: `cannot verify docs branch ${branch} in ${docs}: fetching ${cfg.remote} failed`, detail: list(fetch.stderr || fetch.stdout || "git fetch failed") }];
+  }
+  const ahead = runGit(["rev-list", `refs/heads/${branch}`, "--not", `--remotes=${cfg.remote}`], { cwd: docs });
+  if (ahead.code !== 0) throw gitFail(ahead);
+  return ahead.stdout ? [{ what: `docs branch ${branch} has commits on no ${cfg.remote} ref`, detail: list(ahead.stdout) }] : [];
+}
+
+export function otherDocsRefs(cfg, state, branch) {
+  const docs = docsOf(state);
+  if (!isRepo(docs)) return [];
+  const losses = [];
+  const own = hasRef(docs, `refs/heads/${branch}`) ? [`refs/heads/${branch}`] : [];
+  const refs = runGit(["rev-list", `--exclude=${branch}`, "--branches", "--tags", "--not", `--remotes=${cfg.remote}`, ...own], { cwd: docs });
+  if (refs.code !== 0) throw gitFail(refs);
+  if (refs.stdout) losses.push({ what: `other local docs branches or tags in ${docs} hold commits on no ${cfg.remote} ref`, detail: list(refs.stdout) });
+  const stash = runGit(["stash", "list"], { cwd: docs });
+  if (stash.code !== 0) throw gitFail(stash);
+  if (stash.stdout) losses.push({ what: `stashed docs work in ${docs}`, detail: list(stash.stdout) });
+  return losses;
+}
+
+export function codeLosses(cfg, state, branch) {
+  const wt = state.worktree;
+  const losses = [];
+  const st = runGit(["status", "--porcelain"], { cwd: wt });
+  if (st.code !== 0) throw gitFail(st);
+  const lines = st.stdout ? st.stdout.split("\n") : [];
+  const plans = lines.filter((l) => l.startsWith("?? ") && underPlans(statusPath(l)));
+  const other = lines.filter((l) => !plans.includes(l));
+  if (plans.length) losses.push({ what: `untracked run records in the code worktree ${wt}; ${PLANS_HINT}`, detail: list(plans.join("\n")) });
+  if (other.length) losses.push({ what: `uncommitted changes in the code worktree ${wt}`, detail: list(other.join("\n")) });
+  const head = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: wt });
+  if (head.stdout !== branch) {
+    const keep = [`${cfg.remote}/${cfg.baseBranch}`, ...(hasRef(wt, `refs/heads/${branch}`) ? [`refs/heads/${branch}`] : [])];
+    const ahead = runGit(["rev-list", "HEAD", "--not", ...keep], { cwd: wt });
+    if (ahead.code !== 0) throw gitFail(ahead);
+    if (ahead.stdout) losses.push({ what: `code HEAD is ${head.stdout ? `on ${head.stdout}` : "detached"} with commits not on ${keep.join(" or ")}`, detail: list(ahead.stdout) });
+  }
+  return losses;
+}
+
+export function docsRepoFor(ctx, cfg, state) {
+  return [docsOf(state), join(ctx.mainRoot, cfg.worktreesDir, "_integration", state.docs_path), join(ctx.mainRoot, state.docs_path)]
+    .find((d) => existsSync(d) && isRepo(d)) ?? null;
+}
+
+export function refuseIfDocsOnMain(cfg, state, repo) {
+  const sha = state.docs_commit;
+  if (!sha) return;
+  const target = `${cfg.remote}/${cfg.mainBranch}`;
+  const cannot = (why) => new Refusal(`cannot verify whether docs merge ${sha} reached ${target}: ${why}`);
+  if (!repo) throw cannot("no docs checkout found");
+  const fetch = runGit(["fetch", cfg.remote], { cwd: repo });
+  if (fetch.code !== 0) throw cannot(`fetching ${cfg.remote} in ${repo} failed\n${fetch.stderr || fetch.stdout}`);
+  if (runGit(["cat-file", "-e", `${sha}^{commit}`], { cwd: repo }).code !== 0) return;
+  const anc = runGit(["merge-base", "--is-ancestor", sha, target], { cwd: repo });
+  if (anc.code === 1) return;
+  if (anc.code !== 0) throw gitFail(anc);
+  throw new Refusal(`${DOCS_ON_MAIN} (docs merge ${sha} is on ${target})`);
+}

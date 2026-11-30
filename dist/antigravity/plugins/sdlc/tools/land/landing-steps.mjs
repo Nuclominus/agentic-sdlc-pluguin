@@ -30,7 +30,13 @@ export function integrationOf(ctx, cfg, branch) {
   };
 }
 
-export const isAncestor = (cwd, a, b) => ok(["merge-base", "--is-ancestor", a, b], cwd);
+export function isAncestor(cwd, a, b) {
+  const r = runGit(["merge-base", "--is-ancestor", a, b], { cwd });
+  if (r.code === 0 || r.code === 1) return r.code === 0;
+  throw new StepFailed("merge-base", r.stderr || `merge-base --is-ancestor ${a} ${b} failed`);
+}
+
+export const hasCommit = (cwd, sha) => ok(["cat-file", "-e", `${sha}^{commit}`], cwd);
 
 export function fetchCode(I) {
   git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.ctx.mainRoot);
@@ -40,6 +46,10 @@ export function resetCode(I) {
   runGit(["merge", "--abort"], { cwd: I.int });
   git("integration", ["checkout", "--no-recurse-submodules", "--detach", "--force", I.base], I.int);
   git("integration", ["clean", "-fdx"], I.int);
+}
+
+export function fetchDocs(I) {
+  git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.docs);
 }
 
 function resetDocs(I) {
@@ -58,7 +68,7 @@ export function prepareIntegration(I) {
   if (isRepo(I.docs)) runGit(["merge", "--abort"], { cwd: I.docs });
   resetCode(I);
   if (!isRepo(I.docs)) git("integration", ["submodule", "update", "--init", "--", I.cfg.path], I.int);
-  git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.docs);
+  fetchDocs(I);
   resetDocs(I);
 }
 

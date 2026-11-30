@@ -1,31 +1,18 @@
-import { cpSync, existsSync, readdirSync, realpathSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { cpSync, existsSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { readState, writeState, transition, stateKey, IllegalTransition } from "./state.mjs";
 import { acquireLock } from "./lock.mjs";
+import { Refusal, LockBusy, gitFail } from "./errors.mjs";
+import {
+  isRepo, docsLosses, unpushedDocsBranch, otherDocsRefs, codeLosses, docsRepoFor, refuseIfDocsOnMain,
+} from "./guards.mjs";
 
-const HINT = "hint: run /sdlc:doctor";
-
-export class Refusal extends Error {}
-export class LockBusy extends Error {
-  constructor(holder) {
-    super(`merge lock is held${holder?.branch ? ` by ${holder.branch}` : ""}${holder?.pid ? ` (pid ${holder.pid} on ${holder.host})` : ""}`);
-    this.holder = holder ?? null;
-  }
-}
+export { Refusal, LockBusy, docsLosses, codeLosses };
 
 const refuse = (msg) => new Refusal(msg);
-const gitFail = (r) => refuse(`${r.stderr || r.stdout || "git failed"}\n${HINT}`);
-
-const real = (p) => {
-  try {
-    return realpathSync(p);
-  } catch {
-    return resolve(p);
-  }
-};
 
 function load(cwd) {
   const ctx = projectContext(cwd);
@@ -52,7 +39,6 @@ function withLock(ctx, branch, locked, fn) {
   }
 }
 
-const isRepo = (dir) => existsSync(join(dir, ".git"));
 
 function preserveRuns(ctx, state, warnings) {
   const plans = join(state.worktree, "docs", "plans");
@@ -113,57 +99,8 @@ function pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings) {
   return true;
 }
 
-const list = (out) => out.split("\n").map((l) => `  ${l}`).join("\n");
-
-export function docsLosses(cfg, state, branch) {
-  const docs = join(state.worktree, state.docs_path);
-  if (!isRepo(docs)) return [];
-  const losses = [];
-  const st = runGit(["status", "--porcelain"], { cwd: docs });
-  if (st.code !== 0) throw gitFail(st);
-  if (st.stdout) losses.push({ what: `uncommitted changes in the docs checkout ${docs}`, detail: list(st.stdout) });
-  const head = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: docs });
-  if (head.stdout !== branch) {
-    const hasLocal = runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: docs }).code === 0;
-    const extra = hasLocal ? [`refs/heads/${branch}`] : [];
-    const ahead = runGit(["rev-list", "HEAD", "--not", `--remotes=${cfg.remote}`, ...extra], { cwd: docs });
-    if (ahead.code !== 0) throw gitFail(ahead);
-    if (ahead.stdout) losses.push({ what: `docs HEAD is ${head.stdout ? `on ${head.stdout}` : "detached"} with commits not on ${branch} or ${cfg.remote}`, detail: list(ahead.stdout) });
-  }
-  return losses;
-}
-
-function unpushedDocsBranch(cfg, state, branch) {
-  const docs = join(state.worktree, state.docs_path);
-  if (!isRepo(docs) || runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: docs }).code !== 0) return [];
-  const fetch = runGit(["fetch", cfg.remote], { cwd: docs });
-  if (fetch.code !== 0) {
-    return [{ what: `cannot verify docs branch ${branch} in ${docs}: fetching ${cfg.remote} failed`, detail: list(fetch.stderr || fetch.stdout || "git fetch failed") }];
-  }
-  // The remote docs branch does not count as safe: cleanup deletes it.
-  const ahead = runGit(["rev-list", `refs/heads/${branch}`, "--not", `--exclude=${cfg.remote}/${branch}`, `--remotes=${cfg.remote}`], { cwd: docs });
-  if (ahead.code !== 0) throw gitFail(ahead);
-  return ahead.stdout ? [{ what: `docs branch ${branch} has commits that are not on ${cfg.remote}/${cfg.mainBranch} or another kept ${cfg.remote} ref`, detail: list(ahead.stdout) }] : [];
-}
-
-function codeLosses(cfg, state, branch, hasBranch) {
-  const wt = state.worktree;
-  const losses = [];
-  const st = runGit(["status", "--porcelain"], { cwd: wt });
-  if (st.code !== 0) throw gitFail(st);
-  if (st.stdout) losses.push({ what: `uncommitted changes in the code worktree ${wt}`, detail: list(st.stdout) });
-  const head = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: wt });
-  if (head.stdout !== branch) {
-    const keep = [`${cfg.remote}/${cfg.baseBranch}`, ...(hasBranch ? [`refs/heads/${branch}`] : [])];
-    const ahead = runGit(["rev-list", "HEAD", "--not", ...keep], { cwd: wt });
-    if (ahead.code !== 0) throw gitFail(ahead);
-    if (ahead.stdout) losses.push({ what: `code HEAD is ${head.stdout ? `on ${head.stdout}` : "detached"} with commits not on ${keep.join(" or ")}`, detail: list(ahead.stdout) });
-  }
-  return losses;
-}
-
-function postLandingLosses(cfg, state, branch, hasBranch) {
-  return [...docsLosses(cfg, state, branch), ...unpushedDocsBranch(cfg, state, branch), ...codeLosses(cfg, state, branch, hasBranch)];
+function postLandingLosses(cfg, state, branch) {
+  return [...docsLosses(cfg, state, branch), ...unpushedDocsBranch(cfg, state, branch), ...otherDocsRefs(cfg, state, branch), ...codeLosses(cfg, state, branch)];
 }
 
 function guardLoss(cfg, state, branch, discardDocs, warnings) {
@@ -171,10 +108,32 @@ function guardLoss(cfg, state, branch, discardDocs, warnings) {
     if (!discardDocs) throw refuse(`${what}:\n${detail}\nCommit or push it, or pass --discard-docs to throw it away.`);
     warnings.push(`${what} discarded`);
   };
-  for (const { what, detail } of docsLosses(cfg, state, branch)) lost(what, detail);
-  const code = runGit(["status", "--porcelain"], { cwd: state.worktree });
-  if (code.code !== 0) throw gitFail(code);
-  if (code.stdout) lost(`uncommitted changes in the code worktree ${state.worktree}`, list(code.stdout));
+  for (const { what, detail } of [...docsLosses(cfg, state, branch), ...otherDocsRefs(cfg, state, branch), ...codeLosses(cfg, state, branch)]) lost(what, detail);
+}
+
+function deleteLandRef(ctx, cfg, state, branch, warnings) {
+  const integ = join(ctx.mainRoot, cfg.worktreesDir, "_integration", state.docs_path);
+  if (!isRepo(integ)) return integ;
+  const ref = `refs/sdlc/land/${stateKey(branch)}`;
+  if (runGit(["update-ref", "-d", ref], { cwd: integ }).code !== 0) warnings.push(`could not delete ${ref} in ${integ}`);
+  return integ;
+}
+
+function deleteRemoteDocsBranch(cfg, from, branch, warnings) {
+  const keep = (why) => {
+    warnings.push(`remote docs branch ${cfg.remote}/${branch} kept: ${why}`);
+    return false;
+  };
+  const fetch = runGit(["fetch", cfg.remote], { cwd: from });
+  if (fetch.code !== 0) return keep(`fetching ${cfg.remote} failed: ${fetch.stderr || fetch.stdout}`);
+  const tip = runGit(["rev-parse", "--verify", "-q", `refs/remotes/${cfg.remote}/${branch}`], { cwd: from });
+  if (tip.code !== 0) return false;
+  const extra = runGit(["rev-list", tip.stdout, "--not", `${cfg.remote}/${cfg.mainBranch}`], { cwd: from });
+  if (extra.code !== 0) return keep(extra.stderr || "rev-list failed");
+  if (extra.stdout) return keep(`it holds commits not on ${cfg.remote}/${cfg.mainBranch}:\n${extra.stdout}`);
+  const r = runGit(["push", `--force-with-lease=refs/heads/${branch}:${tip.stdout}`, cfg.remote, `:refs/heads/${branch}`], { cwd: from });
+  if (r.code === 0) return true;
+  return keep(`delete failed: ${r.stderr || r.stdout}`);
 }
 
 function report(state, extra) {
@@ -187,6 +146,7 @@ export async function abandonBranch({ cwd, branch, keepWorktree = false, discard
     let state = loadState(ctx, branch);
     const warnings = [...cfg.warnings];
     transition(state, "abandoned");
+    refuseIfDocsOnMain(cfg, state, docsRepoFor(ctx, cfg, state));
     if (pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings) && !state.docs_branch_pushed) {
       state = writeState(ctx.commonDir, branch, { ...state, docs_branch_pushed: true });
     }
@@ -195,6 +155,7 @@ export async function abandonBranch({ cwd, branch, keepWorktree = false, discard
       if (!state.adopted && existsSync(state.worktree)) guardLoss(cfg, state, branch, discardDocs, warnings);
       worktreeRemoved = removeWorktree(ctx, state, warnings);
     }
+    deleteLandRef(ctx, cfg, state, branch, warnings);
     state = writeState(ctx.commonDir, branch, transition(state, "abandoned"));
     Object.assign(out, report(state, { worktreeRemoved, warnings }));
     return state;
@@ -217,7 +178,7 @@ export async function cleanupBranch({ cwd, branch }, { locked = false, report: o
       if (anc.code !== 0) throw gitFail(anc);
     }
     if (!state.adopted && existsSync(state.worktree)) {
-      const losses = postLandingLosses(cfg, state, branch, hasBranch);
+      const losses = postLandingLosses(cfg, state, branch);
       if (losses.length) {
         throw refuse(`${losses.map((l) => `${l.what}:\n${l.detail}`).join("\n")}\nnothing was removed; commit or discard this work by hand, then run cleanup ${branch} again`);
       }
@@ -231,21 +192,13 @@ export async function cleanupBranch({ cwd, branch }, { locked = false, report: o
       else if (runGit(["branch", "-D", branch], { cwd: ctx.mainRoot }).code === 0) branchDeleted = true;
       else warnings.push(`could not delete code branch ${branch}`);
     }
-    const integ = join(ctx.mainRoot, cfg.worktreesDir, "_integration", state.docs_path);
-    if (isRepo(integ)) {
-      const ref = `refs/sdlc/land/${stateKey(branch)}`;
-      if (runGit(["update-ref", "-d", ref], { cwd: integ }).code !== 0) warnings.push(`could not delete ${ref} in ${integ}`);
-    }
+    const integ = deleteLandRef(ctx, cfg, state, branch, warnings);
     let remoteDocsBranchDeleted = false;
     if (state.docs_branch_pushed) {
       const main = join(ctx.mainRoot, state.docs_path);
       const from = isRepo(integ) ? integ : isRepo(main) ? main : null;
       if (!from) warnings.push(`no docs repo found to delete ${cfg.remote}/${branch}`);
-      else {
-        const r = runGit(["push", cfg.remote, "--delete", branch], { cwd: from });
-        if (r.code === 0) remoteDocsBranchDeleted = true;
-        else warnings.push(`could not delete remote docs branch ${branch}: ${r.stderr || r.stdout}`);
-      }
+      else remoteDocsBranchDeleted = deleteRemoteDocsBranch(cfg, from, branch, warnings);
     }
     state = writeState(ctx.commonDir, branch, transition(state, "cleaned"));
     Object.assign(out, report(state, { worktreeRemoved, branchDeleted, remoteDocsBranchDeleted, warnings }));
@@ -266,7 +219,7 @@ export async function run(args, ctx) {
   }
   const [branch] = parsed.positionals;
   if (!branch || parsed.positionals.length > 1) {
-    const msg = abandonVerb ? "usage: abandon <branch> [--keep-worktree] [--discard-docs]  (--discard-docs also discards uncommitted or detached docs work and uncommitted code changes)" : "usage: cleanup <branch>";
+    const msg = abandonVerb ? "usage: abandon <branch> [--keep-worktree] [--discard-docs]  (--discard-docs also discards uncommitted, detached or other unpushed docs work, docs stashes, and uncommitted or detached code work)" : "usage: cleanup <branch>";
     return { code: 2, result: { error: msg }, text: msg };
   }
   const out = {};

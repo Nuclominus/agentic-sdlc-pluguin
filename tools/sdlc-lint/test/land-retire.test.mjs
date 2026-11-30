@@ -1,6 +1,6 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
+import { existsSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -376,7 +376,6 @@ test("abandon re-checks unpushed docs commits even when docs_branch_pushed is al
 });
 
 function sealedRun(b, slug, body) {
-  appendFileSync(join(common(), "info", "exclude"), "docs/plans/\n");
   const dir = join(wtOf(b), "docs", "plans", slug);
   mkdirSync(join(dir, ".checkpoint"), { recursive: true });
   writeFileSync(join(dir, ".checkpoint", "_sealed"), "");
@@ -468,4 +467,101 @@ test("cleanup refuses when the docs remote cannot be fetched to verify the docs 
   assert.match(r.result.error, /cannot verify/);
   assert.equal(existsSync(wtOf("nf")), true);
   assert.equal(readState(common(), "nf").stage, "landed");
+});
+
+test("abandon refuses a detached code commit unless --discard-docs", async () => {
+  await setup(["dc3"]);
+  fx.git(wtOf("dc3"), "switch", "--detach");
+  fx.git(wtOf("dc3"), "commit", "--allow-empty", "-m", "detached code");
+  const tip = fx.git(wtOf("dc3"), "rev-parse", "HEAD");
+  const r = await abandon(["dc3"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /detached/);
+  assert.match(r.result.error, new RegExp(tip));
+  assert.equal(existsSync(wtOf("dc3")), true);
+  assert.equal(readState(common(), "dc3").stage, "setup");
+  const r2 = await abandon(["dc3", "--discard-docs"]);
+  assert.equal(r2.code, 0, r2.text);
+  assert.equal(existsSync(wtOf("dc3")), false);
+});
+
+test("cleanup keeps a remote docs branch that holds commits not on docs main", async () => {
+  await landedBranch("rk", { pushDocs: true });
+  const other = join(fx.root, "docs-other");
+  fx.git(fx.root, "clone", fx.docsRemote, other);
+  fx.git(other, "checkout", "rk");
+  writeFileSync(join(other, "late.md"), "late\n");
+  fx.git(other, "add", "late.md");
+  fx.git(other, "commit", "-m", "docs: late");
+  fx.git(other, "push", "origin", "rk");
+  const late = fx.git(other, "rev-parse", "HEAD");
+  const r = await cleanup(["rk"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(remoteHas("rk"), true);
+  assert.equal(fx.git(fx.root, "--git-dir", fx.docsRemote, "rev-parse", "rk"), late);
+  assert.equal(r.result.remoteDocsBranchDeleted, false);
+  assert.ok(r.result.warnings.some((w) => /kept/.test(w)), r.result.warnings.join("\n"));
+});
+
+test("two abandon and re-setup cycles keep the docs work and docs_branch_pushed", async () => {
+  const docs = await withDocsCommit("cy");
+  const tip = fx.git(docs, "rev-parse", "HEAD");
+  for (let i = 0; i < 2; i += 1) {
+    assert.equal((await abandon(["cy"])).code, 0);
+    assert.equal(readState(common(), "cy").docs_branch_pushed, true, `cycle ${i} abandon`);
+    const r = await setup(["cy"]);
+    assert.equal(r.code, 0, r.text);
+    assert.equal(fx.git(join(wtOf("cy"), DOCS), "rev-parse", "HEAD"), tip, `cycle ${i} docs`);
+    const st = readState(common(), "cy");
+    assert.equal(st.docs_branch_pushed, true, `cycle ${i} flag`);
+    assert.equal(st.previous_attempts.at(-1).docs_branch_pushed, true, `cycle ${i} previous`);
+  }
+});
+
+test("abandon refuses another unpushed local docs branch unless --discard-docs", async () => {
+  await setup(["or"]);
+  const docs = join(wtOf("or"), DOCS);
+  fx.git(docs, "switch", "-c", "side");
+  fx.git(docs, "commit", "--allow-empty", "-m", "docs: side");
+  const side = fx.git(docs, "rev-parse", "HEAD");
+  fx.git(docs, "switch", "or");
+  const r = await abandon(["or"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, new RegExp(side));
+  assert.equal(existsSync(wtOf("or")), true);
+  const r2 = await abandon(["or", "--discard-docs"]);
+  assert.equal(r2.code, 0, r2.text);
+  assert.equal(existsSync(wtOf("or")), false);
+});
+
+test("cleanup refuses a docs stash and an unpushed local docs tag", async () => {
+  await landedBranch("sh");
+  const docs = join(wtOf("sh"), DOCS);
+  writeFileSync(join(docs, "README.md"), "stashed\n");
+  fx.git(docs, "stash");
+  const r = await cleanup(["sh"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /stash/);
+  assert.equal(readState(common(), "sh").stage, "landed");
+  fx.git(docs, "stash", "drop");
+  fx.git(docs, "switch", "--detach");
+  fx.git(docs, "commit", "--allow-empty", "-m", "tagged");
+  const tagged = fx.git(docs, "rev-parse", "HEAD");
+  fx.git(docs, "tag", "keep-me");
+  fx.git(docs, "switch", "sh");
+  const r2 = await cleanup(["sh"]);
+  assert.equal(r2.code, 1);
+  assert.match(r2.result.error, new RegExp(tagged));
+  assert.equal(existsSync(wtOf("sh")), true);
+});
+
+test("abandon deletes the land ref in the integration docs repo", async () => {
+  const integ = join(fx.clone, ".worktrees", "_integration", DOCS);
+  mkdirSync(join(fx.clone, ".worktrees", "_integration"), { recursive: true });
+  fx.git(fx.root, "clone", fx.docsRemote, integ);
+  await setup(["ar"]);
+  const ref = `refs/sdlc/land/${stateKey("ar")}`;
+  fx.git(integ, "update-ref", ref, fx.git(integ, "rev-parse", "HEAD"));
+  assert.equal((await abandon(["ar"])).code, 0);
+  assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", ref], { cwd: integ }).status, 1);
 });
