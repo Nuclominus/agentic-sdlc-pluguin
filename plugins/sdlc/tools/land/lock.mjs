@@ -96,12 +96,13 @@ export function acquireLock(
       };
     }
     const raw = readRaw(path);
-    const holder = raw === null ? null : parseHolder(raw);
+    if (raw === null) continue;
+    const holder = parseHolder(raw);
     if (holder && isStale(holder, { host, pidAlive })) {
       claimStale(path, raw);
       if (readRaw(path) === null) continue;
     }
-    if (Date.now() >= deadline) return { ok: false, holder: readHolder(path) ?? holder ?? { corrupt: true }, stale: false };
+    if (Date.now() >= deadline) return { ok: false, holder: readHolder(path) ?? holder, stale: false };
     sleep(pollMs);
   }
 }

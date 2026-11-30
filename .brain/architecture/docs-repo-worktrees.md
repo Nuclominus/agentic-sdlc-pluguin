@@ -20,12 +20,12 @@ source: ADR-0044
     _integration/               detached at <remote>/<base_branch>, used only by land (D3)
   <git-common-dir>/
     sdlc-merge.lock             global lock (D8)
-    sdlc/land/<branch>.json     machine state, SSOT (D17)
-    sdlc/land/<branch>.md       handoff render (D16)
+    sdlc/land/<encodeURIComponent(branch)>.json  machine state, SSOT (D17)
+    sdlc/land/<encodeURIComponent(branch)>.md    handoff render (D16)
 ```
 
 The tool is `plugins/sdlc/tools/land/cli.mjs` with verbs `setup | mark | land | status | abandon |
-cleanup | archive | migrate-runs`. `/sdlc:land` fronts the user-facing ones (D25).
+cleanup | doctor | archive | migrate-runs`. `/sdlc:land` fronts the user-facing ones (D25).
 
 ## Stage machine (D18, D21)
 
@@ -36,9 +36,17 @@ setup -> in-progress -> docs-committed -> pr-open -> awaiting-decision
                         -> landing:gitlink-bumped
                         -> docs-pushed -> code-pushed -> landed -> cleaned
 
+entry edges:
+  awaiting-decision          ->  landing:code-merged-local  (no docs changes: skip the docs merge)
+  in-progress                ->  awaiting-decision | pr-open (runs that commit no docs)
+
 skip edges:
   landing:docs-merged-local  ->  landing:gitlink-bumped   (docs-only: no code to merge)
   landing:code-merged-local  ->  code-pushed              (no docs changes: no bump, no docs push)
+
+abandon:
+  setup, in-progress, docs-committed, pr-open, awaiting-decision  ->  abandoned
+  failed -> abandoned only when failed_at is a local landing stage
 
 side states:
   failed      (failed_at, reason, next_action)   local failed -> awaiting-decision
@@ -47,6 +55,16 @@ side states:
 
 New runs are allowed while the stage is in `setup .. awaiting-decision`, or `failed` with a local
 `failed_at`. From `docs-pushed` on only `land` continues; after `landed` the branch is closed.
+
+Leaving `failed` is constrained by `failed_at`, which must be a known stage. Resume is allowed only
+to `failed_at` itself or to one of its successors in the machine; a local `failed_at` may also
+restart at `landing:docs-merged-local` or `landing:code-merged-local`. Anything else (for example
+`failed@landing:docs-merged-local -> code-pushed`) is rejected, so docs always push first (D9).
+`failed -> awaiting-decision` and `failed -> abandoned` are allowed only from a local `failed_at`.
+
+Project context (state directory, lock, main root) is resolved from the superproject even when a
+verb runs inside the docs submodule, and `list` of state files reports unreadable files as
+`corrupt` entries instead of failing.
 
 ## Landing sequence (D3, D7, D9, D4)
 

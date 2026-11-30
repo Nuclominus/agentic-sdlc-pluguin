@@ -14,10 +14,10 @@ export const LOCAL_LANDING = Object.freeze([
 const RESUMABLE = [...LOCAL_LANDING, "docs-pushed", "code-pushed"];
 
 export const TRANSITIONS = {
-  "setup": ["in-progress"],
-  "in-progress": ["in-progress", "docs-committed"],
-  "docs-committed": ["in-progress", "pr-open", "awaiting-decision"],
-  "pr-open": ["in-progress", "awaiting-decision"],
+  "setup": ["in-progress", "abandoned"],
+  "in-progress": ["in-progress", "docs-committed", "awaiting-decision", "pr-open", "abandoned"],
+  "docs-committed": ["in-progress", "pr-open", "awaiting-decision", "abandoned"],
+  "pr-open": ["in-progress", "awaiting-decision", "abandoned"],
   "awaiting-decision": [
     "in-progress", "landing:docs-merged-local", "landing:code-merged-local", "abandoned",
   ],
@@ -79,15 +79,23 @@ export function listStates(commonDir) {
   return readdirSync(dir)
     .filter((f) => f.endsWith(".json"))
     .sort()
-    .map((f) => parse(join(dir, f)));
+    .map((f) => {
+      try {
+        return parse(join(dir, f));
+      } catch (e) {
+        return { file: join(dir, f), corrupt: true, error: e.message };
+      }
+    });
 }
 
 function canLeaveFailed(state, to) {
-  const local = LOCAL_LANDING.includes(state.failed_at);
-  if (to === "awaiting-decision") return local;
+  const at = state.failed_at;
+  if (!STAGES.includes(at)) return false;
+  const local = LOCAL_LANDING.includes(at);
+  if (to === "awaiting-decision" || to === "abandoned") return local;
   if (!RESUMABLE.includes(to)) return true;
-  if (local && (to === "landing:docs-merged-local" || to === "landing:code-merged-local")) return true;
-  return STAGES.indexOf(to) >= STAGES.indexOf(state.failed_at);
+  if (to === at || TRANSITIONS[at].includes(to)) return true;
+  return local && (to === "landing:docs-merged-local" || to === "landing:code-merged-local");
 }
 
 export function transition(state, to, extra = {}) {
@@ -97,14 +105,17 @@ export function transition(state, to, extra = {}) {
     throw new Error(`illegal transition ${from} -> ${to}`);
   }
   const { run, failed_at, reason, next_action, ...rest } = extra;
-  if (to === "failed") Object.assign(rest, { failed_at, reason, next_action });
+  if (to === "failed") {
+    const at = failed_at ?? from;
+    if (!STAGES.includes(at)) throw new Error(`invalid failed_at ${at}`);
+    Object.assign(rest, { failed_at: at, reason, next_action });
+  }
   const next = { ...state, ...rest, stage: to };
   if (from === "failed") {
     delete next.failed_at;
     delete next.reason;
     delete next.next_action;
   }
-  if (to === "failed") next.failed_at = rest.failed_at ?? from;
   if (run !== undefined && !(state.runs ?? []).includes(run)) next.runs = [...(state.runs ?? []), run];
   next.history = [...(state.history ?? []), { from, to, at: new Date().toISOString() }];
   return next;

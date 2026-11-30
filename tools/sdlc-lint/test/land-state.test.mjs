@@ -149,12 +149,11 @@ test("failed records failed_at, defaults to the stage left; resume clears it", (
   assert.equal(f.failed_at, "docs-pushed");
   assert.equal(f.reason, "push rejected");
   assert.equal(f.next_action, "rerun land");
-  const g = transition(mk("landing:gitlink-bumped"), "failed", { failed_at: "x-explicit", reason: "r", next_action: "n" });
-  assert.equal(g.failed_at, "x-explicit");
+  const g = transition(mk("landing:gitlink-bumped"), "failed", { failed_at: "landing:code-merged-local", reason: "r", next_action: "n" });
+  assert.equal(g.failed_at, "landing:code-merged-local");
   const r = transition(f, "code-pushed");
   assert.equal(r.stage, "code-pushed");
   assert.equal(r.failed_at, undefined);
-  assert.equal(transition(mk("failed", { failed_at: "docs-pushed" }), "abandoned").stage, "abandoned");
   assert.equal(transition(mk("awaiting-decision"), "abandoned").stage, "abandoned");
   for (const s of ["landing:docs-merged-local", "landing:code-merged-local", "landing:gitlink-bumped", "docs-pushed", "code-pushed"]) {
     assert.equal(transition(mk(s), "failed").stage, "failed");
@@ -198,4 +197,58 @@ test("failure fields in extra are ignored unless going to failed", () => {
   const s = transition(mk("setup"), "in-progress", { failed_at: "x", reason: "r", next_action: "n" });
   assert.equal("failed_at" in s, false);
   assert.equal("reason" in s, false);
+});
+
+test("resume from failed cannot skip stages (D9 docs-first)", () => {
+  const f = (failed_at) => mk("failed", { failed_at });
+  assert.throws(() => transition(f("landing:docs-merged-local"), "code-pushed"), /illegal transition/);
+  assert.throws(() => transition(f("landing:docs-merged-local"), "docs-pushed"), /illegal transition/);
+  assert.equal(transition(f("landing:docs-merged-local"), "landing:code-merged-local").stage, "landing:code-merged-local");
+  assert.equal(transition(f("landing:code-merged-local"), "code-pushed").stage, "code-pushed");
+  assert.equal(transition(f("landing:code-merged-local"), "landing:docs-merged-local").stage, "landing:docs-merged-local");
+  assert.equal(transition(f("docs-pushed"), "docs-pushed").stage, "docs-pushed");
+});
+
+test("failed with missing or unknown failed_at resumes nowhere", () => {
+  for (const bad of [undefined, "bogus"]) {
+    const s = mk("failed", bad === undefined ? {} : { failed_at: bad });
+    for (const to of ["landing:docs-merged-local", "code-pushed", "docs-pushed", "awaiting-decision", "abandoned"]) {
+      assert.throws(() => transition(s, to), /illegal transition/, `${bad} -> ${to}`);
+    }
+  }
+});
+
+test("transition to failed rejects an unknown failed_at", () => {
+  assert.throws(() => transition(mk("docs-pushed"), "failed", { failed_at: "x-explicit" }), /invalid failed_at/);
+});
+
+test("failed -> abandoned only from a local failed_at (D21)", () => {
+  for (const l of LOCAL_LANDING) assert.equal(transition(mk("failed", { failed_at: l }), "abandoned").stage, "abandoned");
+  for (const p of ["docs-pushed", "code-pushed"]) {
+    assert.throws(() => transition(mk("failed", { failed_at: p }), "abandoned"), /illegal transition/);
+  }
+});
+
+test("abandon is legal from every pre-landing stage; in-progress shortcuts", () => {
+  for (const s of ["setup", "in-progress", "docs-committed", "pr-open", "awaiting-decision"]) {
+    assert.equal(transition(mk(s), "abandoned").stage, "abandoned", s);
+  }
+  for (const s of ["docs-pushed", "code-pushed", "landed", "cleaned"]) {
+    assert.throws(() => transition(mk(s), "abandoned"), /illegal transition/, s);
+  }
+  assert.equal(transition(mk("in-progress"), "awaiting-decision").stage, "awaiting-decision");
+  assert.equal(transition(mk("in-progress"), "pr-open").stage, "pr-open");
+});
+
+test("listStates reports a corrupt file instead of throwing", () => {
+  const dir = tmp();
+  writeState(dir, "a", mk("setup", { branch: "a" }));
+  const bad = join(dir, "sdlc", "land", "bad.json");
+  writeFileSync(bad, "{nope");
+  const all = listStates(dir);
+  assert.equal(all.length, 2);
+  const c = all.find((e) => e.corrupt);
+  assert.equal(c.file, bad);
+  assert.ok(c.error.includes(bad));
+  assert.equal(all.find((e) => !e.corrupt).branch, "a");
 });

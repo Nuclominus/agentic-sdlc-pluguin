@@ -100,7 +100,8 @@ numbered D1-D36 and are condensed below.
 - **D21** New runs on the branch are allowed while stage is one of `setup`, `in-progress`,
   `docs-committed`, `pr-open`, `awaiting-decision`, or `failed` with a local `failed_at`. A local
   `failed` returns to `awaiting-decision`. From `docs-pushed` on, only `land` may continue. After
-  `landed` the branch is closed.
+  `landed` the branch is closed. `abandon` is allowed from any stage before `docs-pushed`, and from
+  `failed` only when `failed_at` is local.
 - **D14** `land` cleans up after itself (worktree and branches) unless `--keep`. `abandon` pushes
   an unpushed docs branch before removing a worktree, and never deletes unmerged, unpushed docs
   work without `--discard-docs`.
