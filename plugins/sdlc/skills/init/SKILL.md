@@ -76,6 +76,32 @@ file uses only the neutral override fields.
    Pre-fill the `active_workflow` comment with the PRIMARY profile's default workflow name so it is
    discoverable.
 
+   **If `.gitmodules` exists**, also append a commented docs-repo block to the new file, with `path`
+   taken from the first submodule listed there (`git config -f .gitmodules --get-regexp
+   '^submodule\..*\.path$'`). The path must not equal, contain or sit under `docs/plans`; when the
+   first submodule does (a common `docs/` submodule), say in the scaffold comment that it cannot be
+   used as the docs repository without moving it, and do not offer it as the path:
+
+   ```yaml
+   # docs_repo:                            # docs submodule + task worktrees (docs/CONFIGURATION.md)
+   #   path: <first-submodule-path>        # must not equal, contain or sit under docs/plans
+   #   main_branch: main
+   #   remote: origin
+   # worktrees_dir: .worktrees
+   # base_branch:                          # default: the branch origin/HEAD points to
+   ```
+
+   The block stays commented: init never switches the feature on. Like the rest of the file it is
+   written only when the file is created.
+
+3b. **(`.gitmodules` exists) Offer the `.gitignore` entry.** Worktrees live in the configured `worktrees_dir`
+    (the value in `.sdlc/sdlc.local.yaml` when it already sets one, else `.worktrees/`; call it
+    `<dir>`) and `tools/land setup` refuses unless that directory is git-ignored. If
+    `git check-ignore -q <dir>/` already succeeds, say so and skip. Otherwise ask the user;
+    only on an explicit yes in an interactive session append the line `/<dir>/` to
+    `.gitignore` (create the file if absent, never duplicate the line, never touch other lines).
+    On no, or in a non-interactive session, skip the write and print the line for the user to add.
+
 4. **(optional, `--seed-claude-md`)** If the project's agent-instructions file (`CLAUDE.md` on
    Claude Code, `AGENTS.md` on hosts that use it) is absent, or present but has no SDLC section,
    append a short **managed block** documenting the pipeline and how to run it. Wrap it in
@@ -113,7 +139,7 @@ Wrote:
 
 ## Hard rules
 
-- **Idempotent.** Create-if-absent only. Never overwrite `.sdlc/sdlc.local.yaml`; never clobber the
+- **Idempotent.** Create-if-absent only. Never overwrite `.sdlc/sdlc.local.yaml`; the `.gitignore` line is appended only after approval and only once; never clobber the
   agent-instructions file's content outside the managed block.
 - **Generic only.** The scaffolded file uses the platform-neutral override fields — no
   platform-specific block. Platform specifics are detected at runtime by the platform agents.

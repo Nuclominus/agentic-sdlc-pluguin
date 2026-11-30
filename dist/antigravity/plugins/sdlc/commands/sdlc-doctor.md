@@ -11,6 +11,5 @@ Snapshot of the pipeline's runtime environment. Invoke the **`sdlc:doctor`** ski
 
 The skill: reruns the same preflight the pipeline runs, read-only; reports external dependency
 status, skill catalogs (e.g. the Android CLI's skills: missing per role, stale, untriaged — ADR-0036), active stack profiles, host toolchain capability, a stale agent-name or config-location
-finding (`.claude/` → `.sdlc/`, ADR-0030), stale plugin registrations, and the cost baseline. The
-ONE write it can make — moving/renaming this project's own SDLC config files — happens only after
+finding (`.claude/` → `.sdlc/`, ADR-0030), stale plugin registrations, the docs-repo setup (git version, ignored worktrees dir, stale lock, failed branches) and the cost baseline. Its writes — moving/renaming this project's own SDLC config files, releasing a dead merge lock, sweeping stale lock leftovers — happen only after
 you say yes.

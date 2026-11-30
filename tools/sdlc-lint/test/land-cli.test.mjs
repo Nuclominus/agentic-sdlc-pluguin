@@ -21,7 +21,7 @@ test("missing verb exits 2", () => {
 });
 
 test("stub verb --json prints exactly one JSON object and exits 1", () => {
-  for (const v of ["setup", "mark", "land", "status", "abandon", "cleanup", "doctor"]) {
+  for (const v of ["land", "status", "abandon", "cleanup"]) {
     const r = run(v, "--json");
     assert.equal(r.status, 1, v);
     assert.deepEqual(JSON.parse(r.stdout), { error: "not implemented" }, v);

@@ -27,6 +27,33 @@ source: ADR-0044
 The tool is `plugins/sdlc/tools/land/cli.mjs` with verbs `setup | mark | land | status | abandon |
 cleanup | doctor | archive | migrate-runs`. `/sdlc:land` fronts the user-facing ones (D25).
 
+## Setup and adopt
+
+- `setup` sets `extensions.worktreeConfig=true` in the repository config (persistent, shared by all
+  worktrees) so each worktree keeps its own `submodule.<name>.ignore`. Config is read from the main
+  checkout only.
+- Refused, on create and on `--adopt`: a branch equal to the docs main branch, to `base_branch`, or
+  named `_integration` (the integration worktree directory). `--from` must not start with `-`.
+- New branches are created with `--no-track`: a bare `git push` must never target the base branch.
+- Re-setup of a branch is allowed only once its state is `cleaned` or `abandoned` (R11). The new
+  state keeps the replaced one in `previous_attempts` (stage, runs, pr, history, created_at,
+  updated_at), so `status --all` history survives; no extra `.json` is written.
+- When the branch of a `cleaned`/`abandoned` state still exists locally (abandon keeps it), re-setup
+  reuses it (`worktree add <wt> <branch>`, commits kept) with a warning; `--from` then is refused.
+  A failed setup deletes only a branch that setup itself created.
+- `--adopt` unsets an upstream that is `<remote>/<base_branch>` or `<remote>/<docs main>` and warns, after the state is written (a failed unset is only a warning);
+  other upstreams are kept. `setup` fetches only for the default base or a `--from <remote>/...`,
+  so a local `--from` skips the code-repo fetch. The docs submodule is still cloned from its URL,
+  so setup still needs that remote.
+- Doctor reports a `.stale` file whose recorded holder is a live process as `parked-live-lock` (only when the parking pid in the file name is dead on this host; a live one is an in-flight claim and is left alone)
+  (error, never swept), and never offers an overlapping submodule path as `docs_repo.path`.
+- The state records `pr: null` and `docs_branch_pushed: false` up front. `docs_path` is stored
+  relative to `worktree`; the CLI prints it absolute.
+- `mark <branch> in-progress` from a local `failed` goes `failed -> awaiting-decision ->
+  in-progress` (two history entries); re-marking the current stage is a no-op success.
+- Doctor lock findings: `lock-held` (ok, live holder), `stale-lock` (dead pid on this host, with a
+  release fix), `lock-unreadable` (warn, manual removal).
+
 ## Stage machine (D18, D21)
 
 ```
@@ -97,8 +124,9 @@ next action is `land --docs-only` (D19).
 ## Lock (D8)
 
 `<git-common-dir>/sdlc-merge.lock`, created atomically, holding `{pid, host, branch, started_at}`.
-`acquireLock` returns the release function; an exported `releaseLock(commonDir)` does forced or stale
-removal. Busy means fail fast with the holder named and exit `3`; `--wait <sec>` retries. A dead
+`acquireLock` returns the release function, which removes the lock only while it is still the
+caller's; `releaseStaleLock(commonDir)` is the only other removal path and refuses a live holder.
+Busy means fail fast with the holder named and exit `3`; `--wait <sec>` retries. A dead
 pid on the same host is auto-released; any other stale case is left to a human. Non-finite or
 negative `waitSec` / `pollMs` fall back to 0 / the default, so a wait never runs forever.
 
@@ -168,6 +196,6 @@ reason, `2` usage error, `3` lock busy.
 
 - git >= 2.38.1 blocks `file://` submodule transport by default; test fixtures pass `-c
   protocol.file.allow=always`, and production `setup` surfaces the git error verbatim with the
-  doctor hint. The minimum git version is to be pinned by the probe tests (D26).
+  doctor hint. The minimum git version is 2.33.0 (lowest version the probe tests were run on, D26).
 - The legacy layout (a `docs/plans` symlink into the docs repo) is blocked by the resolver and
   migrated by `land migrate-runs` after approval via `/sdlc:doctor` (D36).

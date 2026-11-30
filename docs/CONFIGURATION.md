@@ -153,6 +153,18 @@ base_branch: develop       # default: the branch origin/HEAD points to, else mai
 The feature is active only when `docs_repo` is present and valid. Otherwise it is disabled and
 `tools/land` prints the reason as a warning; an absent key is silent.
 
+Today `tools/land` implements `setup`, `mark` and `doctor`; `land`, `status`, `abandon` and
+`cleanup` arrive in later releases. `/sdlc:init` scaffolds a commented `docs_repo:` block when
+`.gitmodules` exists, and `/sdlc:doctor` runs the doctor verb. The minimum git version is
+2.33.0, the lowest version the probe tests were run on; doctor flags anything older.
+
+Doctor finding ids: `git-version`, `worktrees-ignored`, `gitmodules-without-config`,
+`docs-plans-overlap`, `config-warnings`, `lock-held` (ok), `lock-unreadable`, `stale-lock`,
+`parked-live-lock` (error, manual fix only), `stale-leftovers`, `failed-branches`, `corrupt-state`. Its fix commands use the absolute path of
+`cli.mjs`.
+
+The configuration rules:
+
 - `docs_repo.path` must be a submodule path in `.gitmodules`.
 - `docs_repo.path` must not overlap `docs/plans`: not `docs/plans`, not inside it, and not an
   ancestor of it (`docs`, `.`). During a run `docs/plans/<slug>` is a plain git-ignored
@@ -161,6 +173,17 @@ The feature is active only when `docs_repo` is present and valid. Otherwise it i
   (add `.worktrees/` to `.gitignore`); `setup` refuses otherwise.
 - An explicit `base_branch`, `main_branch` or `remote` always wins over the derived default.
 - Unparseable YAML or a `docs_repo` that is not a mapping disables the feature with a warning.
+
+`setup` behaviour:
+
+- It sets `extensions.worktreeConfig=true` in the repository config (persistent, shared by all
+  worktrees) so each worktree can carry its own `submodule.<name>.ignore`.
+- Config is read from the main checkout only.
+- A branch equal to `docs_repo.main_branch`, to `base_branch`, or named `_integration` is refused,
+  on create and on `--adopt`.
+- New task branches are created with `--no-track`, so a bare `git push` never targets the base
+  branch. `--from` must not start with `-`.
+- Running `setup` again for a branch is allowed only after its state is `cleaned` or `abandoned`.
 
 ### Unknown keys are reported
 

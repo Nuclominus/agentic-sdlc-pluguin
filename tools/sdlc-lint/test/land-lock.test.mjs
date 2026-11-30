@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   LOCK_NAME,
   acquireLock,
-  releaseLock,
+  releaseStaleLock,
   isStale,
   defaultPidAlive,
 } from "../../../plugins/sdlc/tools/land/lock.mjs";
@@ -42,18 +42,11 @@ test("release frees the lock", () => {
 test("release does not delete a lock re-acquired by someone else", () => {
   const d = tmp();
   const a = acquireLock(d, { branch: "a", now: () => 1000 });
-  releaseLock(d);
+  rmSync(join(d, LOCK_NAME));
   const b = acquireLock(d, { branch: "b", now: () => 2000 });
   a.release();
   assert.equal(existsSync(join(d, LOCK_NAME)), true);
   assert.equal(b.ok, true);
-});
-
-test("releaseLock reports whether a lock existed", () => {
-  const d = tmp();
-  assert.equal(releaseLock(d), false);
-  acquireLock(d, { branch: "a" });
-  assert.equal(releaseLock(d), true);
 });
 
 test("dead pid on same host is reclaimed", () => {
@@ -320,4 +313,38 @@ test("a mutex rewritten with identical content but a fresh mtime is put back", (
   assert.equal(b.ok, false);
   assert.equal(readFileSync(r, "utf8"), text);
   assert.deepEqual(staleFiles(d), []);
+});
+
+test("releaseStaleLock removes a dead holder's lock", () => {
+  const d = tmp();
+  writeFileSync(join(d, LOCK_NAME), JSON.stringify({ pid: 1, host: "h", branch: "a", started_at: "x" }));
+  const r = releaseStaleLock(d, { host: "h", pidAlive: () => false });
+  assert.equal(r.released, true);
+  assert.equal(existsSync(join(d, LOCK_NAME)), false);
+  assert.deepEqual(readdirSync(d), []);
+});
+
+test("releaseStaleLock leaves a live, foreign or absent lock alone", () => {
+  const d = tmp();
+  assert.equal(releaseStaleLock(d, { host: "h", pidAlive: () => false }).released, false);
+  writeFileSync(join(d, LOCK_NAME), JSON.stringify({ pid: 1, host: "h", branch: "a", started_at: "x" }));
+  assert.equal(releaseStaleLock(d, { host: "h", pidAlive: () => true }).released, false);
+  assert.equal(releaseStaleLock(d, { host: "other", pidAlive: () => false }).released, false);
+  assert.ok(existsSync(join(d, LOCK_NAME)));
+});
+
+test("releaseStaleLock does not delete a fresh lock created after the judgment", () => {
+  const d = tmp();
+  const path = join(d, LOCK_NAME);
+  writeFileSync(path, JSON.stringify({ pid: 1, host: "h", branch: "old", started_at: "x" }));
+  const fresh = JSON.stringify({ pid: process.pid, host: "h", branch: "new", started_at: "y" });
+  const onStep = (step) => {
+    if (step === "judged") {
+      rmSync(path);
+      writeFileSync(path, fresh);
+    }
+  };
+  const r = releaseStaleLock(d, { host: "h", pidAlive: (pid) => pid !== 1, onStep });
+  assert.equal(r.released, false);
+  assert.equal(readFileSync(path, "utf8"), fresh);
 });

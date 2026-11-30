@@ -152,7 +152,7 @@ numbered D1-D36 and are condensed below.
 ### Delivery and process
 
 - **D26** Real-git probe tests come first and stay in CI as regression tests. They pin the minimum
-  git version that doctor checks (to be pinned by the probe tests).
+  git version that doctor checks (2.33.0, the lowest version the probe tests were run on).
 - **D27** Six PRs into `develop`; PR-2 to PR-4 are parallelisable after PR-1.
 - **D28** Decisions live here; mechanics live in [[architecture/docs-repo-worktrees]]. Both are
   listed in their MOCs in the same commit.
@@ -177,7 +177,7 @@ numbered D1-D36 and are condensed below.
 - `/sdlc:batch` stays untouched; its repair is a backlog item.
 - Legacy layouts (a `docs/plans` symlink into the docs repo) are blocked until migrated through
   `/sdlc:doctor`, by design never silently.
-- Minimum git version: to be pinned by the probe tests.
+- Minimum git version: 2.33.0 (lowest version the probe tests were run on).
 
 ## Related
 - Implemented by: (none yet)

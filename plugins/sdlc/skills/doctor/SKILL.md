@@ -166,6 +166,35 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
    Never write the host's own plugin registry yourself — that file is harness-owned, not this
    repo's.
 
+3d. **Check the docs repository setup (read-only).** Run:
+
+   ```
+   node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs doctor --json
+   ```
+
+   It prints `{findings[], actions[], warnings[]}`, each finding `{id, level: ok|warn|error, message,
+   fix}`, and exits 0 even when a finding is an error. Render the findings under a "Docs repository"
+   section; with only the `git-version` finding, say that nothing else applies (no `.gitmodules`, no
+   `docs_repo`). The ids are `git-version`, `worktrees-ignored`, `gitmodules-without-config`,
+   `docs-plans-overlap`, `config-warnings`, `lock-held`, `lock-unreadable`, `stale-lock`,
+   `parked-live-lock`, `stale-leftovers`, `failed-branches` and `corrupt-state`; print each `fix`
+   verbatim.
+
+   Two findings have a write-capable fix. In an interactive session, and only after an explicit
+   yes, run them:
+
+   - `stale-lock` with a release fix:
+     `node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs doctor --release-lock`
+     (it refuses unless the holder is a dead process on this host; a live, foreign or unreadable
+     holder is reported, never released; `lock-held` is informational and `lock-unreadable` has a
+     manual-removal fix that this skill never runs; `parked-live-lock` likewise has a manual fix
+     only, never run by this skill).
+   - `stale-leftovers`:
+     `node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs doctor --sweep-stale`.
+
+   On no, or in a non-interactive session, print the command instead. Never pass either flag with
+   `--json` from this skill's own `--json` mode.
+
 4. **Read cost baseline (if present).** Try `<repo>/docs/cost-baseline.md`. If it has a fenced JSON
    block tagged `summary` parse and extract `avg_cost_per_medium_run_usd`,
    `p90_cost_per_medium_run_usd`, `cache_hit_ratio`, `runs_aggregated`. Otherwise show the raw "not
@@ -225,6 +254,12 @@ Agent names / skill ids in this project's config:
      .sdlc/model.local.json agents: android-ba → business-analyst
      .sdlc/sdlc.local.yaml extensions.skills[1].skill: retrofit-plugin:retrofit-conventions → android-foundation:retrofit-conventions
   Fix available: this skill will rewrite them in place if you approve.
+
+Docs repository:
+  ✅ git-version: git 2.45.0
+  ⚠️ gitmodules-without-config: .gitmodules lists a submodule but docs_repo is not configured
+     fix: docs_repo:
+            path: docs-site
 
 Cost baseline (docs/cost-baseline.md, last updated 2026-05-04, 22 runs):
   avg medium-run: $1.62
@@ -330,6 +365,11 @@ never silently omit a section.
       ]
     }
   ],
+  "docs_repo": {
+    "findings": [{ "id": "git-version", "level": "ok", "message": "git 2.45.0", "fix": null }],
+    "actions": [],
+    "warnings": []
+  },
   "cost_baseline": {
     "available": true,
     "runs_aggregated": 22,
@@ -348,9 +388,10 @@ run even when a section above it is empty (e.g. `legacy_location: []`, `findings
 
 ## Hard rules
 
-- **Diagnosis is read-only.** Do NOT install plugins, run pipelines, or write files. The ONE
-  exception is step 3c's `migrate apply`, which touches only this project's own SDLC files, only
-  moves them out of the pre-rename `.claude/` location and renames agent-name and `plugin:skill`-id
+- **Diagnosis is read-only.** Do NOT install plugins, run pipelines, or write files. The exceptions
+  are step 3d's `doctor --release-lock` / `--sweep-stale` (each only after an explicit yes, and
+  `--release-lock` only on a dead holder) and step 3c's `migrate apply`, which touches only this
+  project's own SDLC files, only moves them out of the pre-rename `.claude/` location and renames agent-name and `plugin:skill`-id
   tokens, and only after an explicit yes. Never run it as part of a plain diagnosis, never in a
   non-interactive session, and never with `--json` (a machine caller gets the findings and decides
   for itself). The stale-plugin-install advisory is print-only — it never uninstalls or installs a
