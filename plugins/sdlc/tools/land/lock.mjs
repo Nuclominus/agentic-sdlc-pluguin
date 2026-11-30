@@ -1,4 +1,4 @@
-import { closeSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, linkSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
@@ -66,22 +66,27 @@ function removeIfUnchanged(path, judgedRaw, onStep = () => {}) {
   return same;
 }
 
-function clearAbandonedReclaim(rpath, now) {
+function clearAbandonedReclaim(rpath) {
+  let age;
+  try {
+    age = Date.now() - statSync(rpath).mtimeMs;
+  } catch (e) {
+    if (e.code === "ENOENT") return;
+    throw e;
+  }
+  if (age <= RECLAIM_ABANDONED_MS) return;
   const raw = readRaw(rpath);
-  if (raw === null) return;
-  const t = Date.parse(parseHolder(raw).started_at);
-  if (Number.isFinite(t) && now() - t <= RECLAIM_ABANDONED_MS) return;
-  removeIfUnchanged(rpath, raw);
+  if (raw !== null) removeIfUnchanged(rpath, raw);
 }
 
 // Only the reclaim-mutex holder may judge and remove a stale lock; a taken mutex means busy for this attempt.
-function reclaimStale(path, { mine, now, host, pidAlive, onStep }) {
+function reclaimStale(path, { mine, host, pidAlive, onStep }) {
   const rpath = `${path}.reclaim`;
-  if (!tryCreate(rpath, { pid: mine.pid, host, started_at: mine.started_at })) {
-    clearAbandonedReclaim(rpath, now);
+  const myRaw = tryCreate(rpath, { pid: mine.pid, host, started_at: new Date().toISOString() });
+  if (myRaw === null) {
+    clearAbandonedReclaim(rpath);
     return;
   }
-  const myRaw = readRaw(rpath);
   try {
     const raw = readRaw(path);
     if (raw === null || !isStale(parseHolder(raw), { host, pidAlive })) return;
@@ -97,15 +102,16 @@ function tryCreate(path, holder) {
   try {
     fd = openSync(path, "wx");
   } catch (e) {
-    if (e.code === "EEXIST") return false;
+    if (e.code === "EEXIST") return null;
     throw e;
   }
+  const text = JSON.stringify(holder);
   try {
-    writeSync(fd, JSON.stringify(holder));
+    writeSync(fd, text);
   } finally {
     closeSync(fd);
   }
-  return true;
+  return text;
 }
 
 export function acquireLock(
@@ -118,7 +124,7 @@ export function acquireLock(
   const poll = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : 500;
   const deadline = Date.now() + wait * 1000;
   for (;;) {
-    if (tryCreate(path, mine)) {
+    if (tryCreate(path, mine) !== null) {
       return {
         ok: true,
         release() {
@@ -131,7 +137,7 @@ export function acquireLock(
     if (raw === null) continue;
     const holder = parseHolder(raw);
     if (isStale(holder, { host, pidAlive })) {
-      reclaimStale(path, { mine, now, host, pidAlive, onStep });
+      reclaimStale(path, { mine, host, pidAlive, onStep });
       if (readRaw(path) === null) continue;
     }
     if (Date.now() >= deadline) return { ok: false, holder: readHolder(path) ?? holder, stale: false };

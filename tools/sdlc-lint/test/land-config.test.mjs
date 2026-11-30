@@ -154,7 +154,7 @@ test("base_branch derived from origin/HEAD gives no warning; the main fallback w
     assert.equal(fallback.enabled, true);
     assert.equal(fallback.baseBranch, "main");
     assert.match(fallback.warnings.join("\n"), /base_branch/);
-    assert.match(fallback.warnings.join("\n"), /defaulted to 'main'/);
+    assert.match(fallback.warnings.join("\n"), /defaulted to main/);
   } finally { fx.cleanup(); }
 });
 

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -65,7 +65,8 @@ test("render fails closed without a numeric code and prints {} for no result", a
 test("a large piped --json result is flushed completely before exit", () => {
   const dir = mkdtempSync(join(tmpdir(), "land-verbs-"));
   writeFileSync(join(dir, "status.mjs"), 'export async function run() { return { code: 0, result: { blob: "x".repeat(300000) } }; }\n');
-  const r = spawnSync("sh", ["-c", `node "$0" status --json | cat`, CLI], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, SDLC_LAND_VERB_DIR: dir } });
+  copyFileSync(CLI, join(dir, "cli.mjs"));
+  const r = spawnSync("sh", ["-c", `node "$0" status --json | cat`, join(dir, "cli.mjs")], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   assert.equal(JSON.parse(r.stdout).blob.length, 300000);
 });
 

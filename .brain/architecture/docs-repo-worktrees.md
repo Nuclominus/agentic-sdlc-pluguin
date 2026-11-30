@@ -67,7 +67,7 @@ restart at `landing:docs-merged-local` or `landing:code-merged-local`. Anything 
 
 Project context (state directory, lock, main root) climbs from the cwd's toplevel through
 superprojects and stops at the first toplevel whose own or main-worktree root contains `.sdlc/`; with
-none found it uses the cwd's own toplevel. It therefore resolves from the superproject when a verb
+none found it uses the cwd's own toplevel. A docs repo that commits its own `.sdlc/` therefore stops the climb at the submodule. It therefore resolves from the superproject when a verb
 runs inside the docs submodule, but never escapes into an outer repo that merely embeds the project, and `list` of state files reports unreadable files as
 `corrupt` entries instead of failing.
 
@@ -106,8 +106,8 @@ Stale reclaim is serialised by a reclaim mutex, `sdlc-merge.lock.reclaim`, creat
 holding `{pid, host, started_at}`. Only its holder may judge a lock stale, rename-claim it and remove
 it; a process that finds the mutex taken treats the lock as busy for that attempt and retries within
 `waitSec`. The mutex is always removed in `finally`, and `release` still checks ownership. A reclaim
-takes milliseconds, so a mutex older than 10 s is abandoned and is cleared by rename-claim plus a
-content check. The one remaining theoretical window is that clearing: several processes racing over
+takes milliseconds, so a mutex whose file mtime (real clock, not the JSON `started_at`) is older than
+10 s is abandoned, whatever its content, and is cleared by rename-claim plus a content check. The one remaining theoretical window is that clearing: several processes racing over
 the same abandoned reclaim file can still interleave.
 
 ## State and handoff (D16, D17, D20)

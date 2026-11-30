@@ -35,13 +35,13 @@ async function main() {
   };
 
   if (!verb || !Object.hasOwn(VERBS, verb)) {
-    const usage = `usage: cli.mjs <${Object.keys(VERBS).join("|")}> [args…] [--json]`;
+    const usage = `usage: cli.mjs <${Object.keys(VERBS).join("|")}> [args…] [--json]  (flags that take a value must come after the verb)`;
     console.error(usage);
     if (json) console.log(JSON.stringify({ error: "usage", usage }));
     return 2;
   }
   try {
-    const mod = await import(pathToFileURL(join(process.env.SDLC_LAND_VERB_DIR || here, VERBS[verb])).href);
+    const mod = await import(pathToFileURL(join(here, VERBS[verb])).href);
     const rest = args.filter((_, i) => i !== vi);
     const r = render(await mod.run(rest, { cwd: process.cwd(), json, verb }), json);
     if (r.stdout) console.log(r.stdout);

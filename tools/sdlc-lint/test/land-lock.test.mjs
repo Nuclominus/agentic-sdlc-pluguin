@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, existsSync, readFileSync, readdirSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -169,7 +169,10 @@ test("a fresh reclaim mutex makes the stale lock busy for that attempt", () => {
 test("a reclaim mutex older than 10 s is abandoned and cleared", () => {
   const d = tmp();
   writeFileSync(join(d, LOCK_NAME), JSON.stringify(DEAD));
-  writeFileSync(join(d, `${LOCK_NAME}.reclaim`), JSON.stringify({ pid: 5, host: "h", started_at: new Date(Date.now() - 20000).toISOString() }));
+  const r = join(d, `${LOCK_NAME}.reclaim`);
+  writeFileSync(r, JSON.stringify({ pid: 5, host: "h", started_at: new Date().toISOString() }));
+  const old = new Date(Date.now() - 20000);
+  utimesSync(r, old, old);
   const b = acquireLock(d, { branch: "b", host: "h", pidAlive: aliveSelf, waitSec: 2, pollMs: 20 });
   assert.equal(b.ok, true);
   assert.deepEqual(readdirSync(d), [LOCK_NAME]);
@@ -192,5 +195,48 @@ test("non-finite or negative waitSec and pollMs do not wait forever", () => {
     const r = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 4000 });
     assert.equal(r.error, undefined, `waitSec=${waitSec} pollMs=${pollMs} hung`);
     assert.deepEqual(JSON.parse(r.stdout), { ok: false });
+  }
+});
+
+test("a racer whose acquire started long ago keeps its reclaim mutex", () => {
+  const d = tmp();
+  const p = join(d, LOCK_NAME);
+  writeFileSync(p, JSON.stringify(DEAD));
+  const opts = { host: "h", pidAlive: aliveSelf };
+  const r = {};
+  const t0 = Date.now() - 15000;
+  const onStep = (step) => {
+    if (step === "judged") r.A = acquireLock(d, { ...opts, branch: "A", waitSec: 0.2, pollMs: 10 });
+    if (step === "claimed") r.C = acquireLock(d, { ...opts, branch: "C" });
+  };
+  r.B = acquireLock(d, { ...opts, branch: "B", now: () => t0, onStep });
+  const winners = Object.entries(r).filter(([, v]) => v.ok).map(([k]) => k);
+  assert.equal(winners.length, 1, `holders: ${winners}`);
+  assert.deepEqual(readdirSync(d), [LOCK_NAME]);
+});
+
+test("an empty or unparseable fresh reclaim mutex is not cleared", () => {
+  for (const content of ["", "{nope"]) {
+    const d = tmp();
+    writeFileSync(join(d, LOCK_NAME), JSON.stringify(DEAD));
+    const r = join(d, `${LOCK_NAME}.reclaim`);
+    writeFileSync(r, content);
+    const b = acquireLock(d, { branch: "b", host: "h", pidAlive: aliveSelf });
+    assert.equal(b.ok, false, JSON.stringify(content));
+    assert.equal(readFileSync(r, "utf8"), content);
+  }
+});
+
+test("an empty or unparseable reclaim mutex older than 10 s is cleared", () => {
+  for (const content of ["", "{nope"]) {
+    const d = tmp();
+    writeFileSync(join(d, LOCK_NAME), JSON.stringify(DEAD));
+    const r = join(d, `${LOCK_NAME}.reclaim`);
+    writeFileSync(r, content);
+    const old = new Date(Date.now() - 20000);
+    utimesSync(r, old, old);
+    const b = acquireLock(d, { branch: "b", host: "h", pidAlive: aliveSelf, waitSec: 2, pollMs: 20 });
+    assert.equal(b.ok, true, JSON.stringify(content));
+    assert.deepEqual(readdirSync(d), [LOCK_NAME]);
   }
 });

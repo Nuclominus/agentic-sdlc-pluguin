@@ -86,7 +86,7 @@ export function loadDocsRepoConfig(repoRoot) {
     if (derived !== null && refSafe(derived)) baseBranch = derived;
     else {
       baseBranch = "main";
-      warnings.push(`base_branch was not set and refs/remotes/${remote}/HEAD is unavailable, so it defaulted to 'main'; set base_branch in .sdlc/sdlc.local.yaml (or run 'git remote set-head ${remote} -a')`);
+      warnings.push(`could not derive a usable base branch from refs/remotes/${remote}/HEAD; defaulted to main — set base_branch in .sdlc/sdlc.local.yaml`);
     }
   } else if (!refSafe(baseBranch)) {
     warnings.push("base_branch must be a non-empty ref-safe string without a leading '-' — docs_repo disabled");
