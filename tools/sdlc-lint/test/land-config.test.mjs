@@ -95,3 +95,33 @@ test("unparseable YAML -> disabled with warning naming the file", () => {
   assert.equal(c.enabled, false);
   assert.match(c.warnings.join("\n"), /sdlc\.local\.yaml/);
 });
+
+const bad = [
+  ["non-string", "[a, b]"],
+  ["empty", '""'],
+  ["leading dash", "--upload-pack=x"],
+];
+for (const [label, v] of bad) {
+  test(`docs_repo.main_branch ${label} -> disabled naming the key`, () => {
+    const c = load(`docs_repo:\n  path: docs-site\n  main_branch: ${v}\n`);
+    assert.equal(c.enabled, false);
+    assert.match(c.warnings.join("\n"), /main_branch/);
+  });
+  test(`docs_repo.remote ${label} -> disabled naming the key`, () => {
+    const c = load(`docs_repo:\n  path: docs-site\n  remote: ${v}\n`);
+    assert.equal(c.enabled, false);
+    assert.match(c.warnings.join("\n"), /remote/);
+  });
+  test(`base_branch ${label} -> disabled naming the key`, () => {
+    const c = load(`docs_repo:\n  path: docs-site\nbase_branch: ${v}\n`);
+    assert.equal(c.enabled, false);
+    assert.match(c.warnings.join("\n"), /base_branch/);
+  });
+}
+
+test("ref-unsafe shapes rejected", () => {
+  for (const v of ["a..b", "a/", "x.lock", "a b"]) {
+    const c = load(`docs_repo:\n  path: docs-site\nbase_branch: "${v}"\n`);
+    assert.equal(c.enabled, false, v);
+  }
+});

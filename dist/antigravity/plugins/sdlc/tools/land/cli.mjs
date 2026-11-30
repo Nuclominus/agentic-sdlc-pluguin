@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { realpathSync } from "node:fs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const VERBS = {
@@ -13,31 +14,42 @@ export const VERBS = {
   doctor: "doctor.mjs",
 };
 
-const args = process.argv.slice(2);
-const json = args.includes("--json");
-const verb = args[0];
-
-function fail(msg) {
-  if (json) console.log(JSON.stringify({ error: msg }));
-  else console.error(msg);
-  return 1;
+export function render(out, json) {
+  const o = out ?? {};
+  const code = Number.isInteger(o.code) ? o.code : 1;
+  if (json) return { code, stdout: JSON.stringify(o.result ?? {}), stderr: "" };
+  if (o.text) return { code, stdout: o.text, stderr: "" };
+  return { code, stdout: "", stderr: o.result?.error ?? "" };
 }
 
-let code;
-if (!verb || verb.startsWith("--") || !Object.hasOwn(VERBS, verb)) {
-  console.error(`usage: cli.mjs <${Object.keys(VERBS).join("|")}> [args…] [--json]`);
-  code = 2;
-} else {
+async function main() {
+  const args = process.argv.slice(2);
+  const json = args.includes("--json");
+  const verb = args[0];
+  const fail = (msg) => {
+    if (json) console.log(JSON.stringify({ error: msg }));
+    else console.error(msg);
+    return 1;
+  };
+
+  if (!verb || verb.startsWith("--") || !Object.hasOwn(VERBS, verb)) {
+    const usage = `usage: cli.mjs <${Object.keys(VERBS).join("|")}> [args…] [--json]`;
+    console.error(usage);
+    if (json) console.log(JSON.stringify({ error: "usage", usage }));
+    return 2;
+  }
   try {
     const mod = await import(pathToFileURL(join(here, VERBS[verb])).href);
     const rest = args.slice(1).filter((a) => a !== "--json");
-    const out = await mod.run(verb === "abandon" || verb === "cleanup" ? [verb, ...rest] : rest, { cwd: process.cwd(), json });
-    if (json) console.log(JSON.stringify(out.result));
-    else if (out.text) console.log(out.text);
-    else if (out.result?.error) console.error(out.result.error);
-    code = out.code;
+    const r = render(await mod.run(rest, { cwd: process.cwd(), json, verb }), json);
+    if (r.stdout) console.log(r.stdout);
+    if (r.stderr) console.error(r.stderr);
+    return r.code;
   } catch (e) {
-    code = fail(e?.message ?? String(e));
+    return fail(e?.message ?? String(e));
   }
 }
-process.exit(code);
+
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  process.exit(await main());
+}

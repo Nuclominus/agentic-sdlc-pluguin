@@ -20,6 +20,9 @@ function submoduleNameFor(repoRoot, path) {
   return null;
 }
 
+const REF_SAFE = /^(?!-)[A-Za-z0-9._/-]+$/;
+const refSafe = (v) => typeof v === "string" && REF_SAFE.test(v) && !v.includes("..") && !v.endsWith("/") && !v.endsWith(".lock");
+
 export function loadDocsRepoConfig(repoRoot) {
   const warnings = [];
   const off = () => ({ enabled: false, warnings });
@@ -58,12 +61,22 @@ export function loadDocsRepoConfig(repoRoot) {
     warnings.push(`docs_repo.path '${path}' is not a submodule path in .gitmodules — docs_repo disabled`);
     return off();
   }
-  const mainBranch = d.main_branch ?? "main";
-  const remote = d.remote ?? "origin";
+  const mainBranch = "main_branch" in d ? d.main_branch : "main";
+  const remote = "remote" in d ? d.remote : "origin";
+  for (const [key, v] of [["docs_repo.main_branch", mainBranch], ["docs_repo.remote", remote]]) {
+    if (!refSafe(v)) {
+      warnings.push(`${key} must be a non-empty ref-safe string without a leading '-' — docs_repo disabled`);
+      return off();
+    }
+  }
   let baseBranch = doc.base_branch;
-  if (!baseBranch) {
+  if (baseBranch === undefined || baseBranch === null) {
     const r = runGit(["symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`], { cwd: repoRoot });
-    baseBranch = r.code === 0 && r.stdout.startsWith(`${remote}/`) ? r.stdout.slice(remote.length + 1) : "main";
+    const derived = r.code === 0 && r.stdout.startsWith(`${remote}/`) ? r.stdout.slice(remote.length + 1) : "main";
+    baseBranch = refSafe(derived) ? derived : "main";
+  } else if (!refSafe(baseBranch)) {
+    warnings.push("base_branch must be a non-empty ref-safe string without a leading '-' — docs_repo disabled");
+    return off();
   }
   return { enabled: true, path, mainBranch, remote, worktreesDir, baseBranch, submoduleName, warnings };
 }

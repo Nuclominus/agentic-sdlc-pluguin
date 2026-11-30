@@ -30,3 +30,31 @@ test("stub verb without --json prints the text", () => {
   assert.equal(r.status, 1);
   assert.match(r.stdout + r.stderr, /not implemented/);
 });
+
+test("usage error with --json prints one JSON object on stdout and usage on stderr", () => {
+  for (const a of [["--json"], ["bogus", "--json"]]) {
+    const r = run(...a);
+    assert.equal(r.status, 2);
+    const o = JSON.parse(r.stdout);
+    assert.equal(o.error, "usage");
+    assert.match(o.usage, /usage/);
+    assert.match(r.stderr, /usage/);
+  }
+});
+
+test("importing cli.mjs does not exit and exposes VERBS", async () => {
+  const { VERBS } = await import("../../../plugins/sdlc/tools/land/cli.mjs");
+  assert.deepEqual(VERBS, {
+    setup: "setup.mjs", mark: "mark.mjs", land: "land.mjs", status: "status.mjs",
+    abandon: "retire.mjs", cleanup: "retire.mjs", doctor: "doctor.mjs",
+  });
+});
+
+test("render fails closed without a numeric code and prints {} for no result", async () => {
+  const { render } = await import("../../../plugins/sdlc/tools/land/cli.mjs");
+  assert.deepEqual(render({ result: { ok: true } }, true), { code: 1, stdout: '{"ok":true}', stderr: "" });
+  assert.deepEqual(render({ code: "0" }, true), { code: 1, stdout: "{}", stderr: "" });
+  assert.deepEqual(render(undefined, true), { code: 1, stdout: "{}", stderr: "" });
+  assert.deepEqual(render({ code: 0, result: {}, text: "ok" }, false), { code: 0, stdout: "ok", stderr: "" });
+  assert.equal(render({ code: 3, result: { error: "busy" } }, false).stderr, "busy");
+});
