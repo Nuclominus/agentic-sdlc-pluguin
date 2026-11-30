@@ -1,3 +1,231 @@
-export async function run() {
-  return { code: 1, result: { error: "not implemented" }, text: "not implemented" };
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { runGit, projectContext } from "./git.mjs";
+import { loadDocsRepoConfig } from "./config.mjs";
+import { readState, writeState, transition, LOCAL_LANDING, IllegalTransition } from "./state.mjs";
+import { acquireLock, stillHeld } from "./lock.mjs";
+import { Refusal, LockBusy, cleanupBranch } from "./retire.mjs";
+import {
+  StepFailed, integrationOf, isAncestor, prepareIntegration, resetIntegration, fetchCode, resetCode,
+  deliverDocs, mergeDocs, mergeCode, bump, pushDocs, pushCode,
+} from "./landing-steps.mjs";
+
+const LANDABLE = ["awaiting-decision", "failed", ...LOCAL_LANDING, "docs-pushed", "code-pushed"];
+const LOCK_LOST = "merge lock lost before push";
+
+export class LandFailed extends Refusal {
+  constructor(message, report) {
+    super(message);
+    this.report = report;
+  }
+}
+
+const refuse = (msg) => new Refusal(msg);
+const isRepo = (dir) => existsSync(join(dir, ".git"));
+const hasRef = (cwd, ref) => runGit(["show-ref", "--verify", "--quiet", ref], { cwd }).code === 0;
+
+function unsealedRuns(wt) {
+  const plans = join(wt, "docs", "plans");
+  if (!existsSync(plans)) return [];
+  return readdirSync(plans, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && existsSync(join(plans, d.name, ".checkpoint")) && !existsSync(join(plans, d.name, ".checkpoint", "_sealed")))
+    .map((d) => d.name)
+    .sort();
+}
+
+function docsSource(cfg, state, branch) {
+  const local = join(state.worktree, state.docs_path);
+  if (isRepo(local) && hasRef(local, `refs/heads/${branch}`)) return local;
+  return state.docs_branch_pushed ? cfg.remote : null;
+}
+
+const resumeAt = (state) => (state.stage === "failed" ? state.failed_at : state.stage);
+
+function check(ctx, cfg, state, branch) {
+  if (!state) throw refuse(`no state for ${branch}; run setup`);
+  if (!LANDABLE.includes(state.stage)) throw refuse(`cannot land ${branch} at stage ${state.stage}; land needs awaiting-decision or a landing stage`);
+  if (state.stage === "failed" && !LANDABLE.includes(state.failed_at)) throw refuse(`cannot resume ${branch} from failed_at ${state.failed_at}`);
+  const at = resumeAt(state);
+  const wt = state.worktree;
+  if (existsSync(wt)) {
+    const open = unsealedRuns(wt);
+    if (open.length) throw refuse(`unsealed run(s) in ${join(wt, "docs", "plans")}: ${open.join(", ")}; finish or seal them before land`);
+    const st = runGit(["status", "--porcelain"], { cwd: wt });
+    if (st.code !== 0) throw refuse(st.stderr || "git status failed");
+    if (st.stdout) throw refuse(`uncommitted changes in the code worktree ${wt} would be left out of the merge:\n${st.stdout.split("\n").map((l) => `  ${l}`).join("\n")}\nCommit or discard them, then land again.`);
+  }
+  if (at === "code-pushed") return;
+  if (!hasRef(ctx.mainRoot, `refs/heads/${branch}`)) throw refuse(`code branch ${branch} does not exist`);
+  if (at === "docs-pushed" && !state.docs_commit) throw refuse(`state of ${branch} is at docs-pushed without docs_commit; cannot resume safely`);
+  const docsDone = at === "docs-pushed" || (at === "landing:gitlink-bumped" && state.docs_commit);
+  if (!docsDone && !docsSource(cfg, state, branch)) {
+    throw refuse(`docs branch ${branch} is not available: no docs checkout at ${join(wt, state.docs_path)} and it was never pushed to ${cfg.remote}`);
+  }
+}
+
+export async function landBranch({ cwd, branch, docsOnly = false, keep = false, waitSec = 0 }, seams = {}) {
+  const ctx = projectContext(cwd);
+  if (!ctx.mainRoot) throw refuse("not inside a git repository");
+  const cfg = loadDocsRepoConfig(ctx.mainRoot);
+  if (!cfg.enabled) throw refuse(`docs_repo is not configured in .sdlc/sdlc.local.yaml${cfg.warnings.length ? ` (${cfg.warnings.join("; ")})` : ""}`);
+  check(ctx, cfg, readState(ctx.commonDir, branch), branch);
+  const lock = acquireLock(ctx.commonDir, { branch, waitSec });
+  if (!lock.ok) throw new LockBusy(lock.holder);
+  try {
+    return landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams);
+  } finally {
+    lock.release();
+  }
+}
+
+async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams) {
+  let state = readState(ctx.commonDir, branch);
+  check(ctx, cfg, state, branch);
+  const report = { branch, stage: state.stage, pushed: { docs: false, code: false }, steps: [], warnings: [...cfg.warnings] };
+  const step = (s) => report.steps.push(s);
+  const persist = (to, extra = {}) => {
+    state = writeState(ctx.commonDir, branch, transition(state, to, extra));
+    report.stage = state.stage;
+  };
+  const I = integrationOf(ctx, cfg, branch);
+  const again = `land ${branch}`;
+
+  const fail = (failure, nextAction) => {
+    resetIntegration(I);
+    const last_error = { at: new Date().toISOString(), step: failure.step, reason: failure.message, next_action: nextAction };
+    if (state.stage === "awaiting-decision" || state.stage === "failed") {
+      state = writeState(ctx.commonDir, branch, { ...state, last_error });
+    } else {
+      persist("failed", { reason: failure.message, next_action: nextAction, last_error });
+    }
+    report.stage = state.stage;
+    return new LandFailed(`${failure.message}\nstage: ${state.stage}\nnext: ${nextAction}`, report);
+  };
+  const nextFor = (s) => ({
+    "docs-merge": `resolve the conflict on docs branch ${branch} in ${join(state.worktree, state.docs_path)} (rerun the pipeline or fix by hand), then ${again}`,
+    "code-merge": `merge ${I.base} into ${branch} in ${state.worktree} and resolve the conflict, then ${again}`,
+  })[s] ?? again;
+  const fence = (stepName) => {
+    if (!stillHeld(ctx.commonDir, lock.raw)) throw new StepFailed(stepName, LOCK_LOST);
+  };
+
+  try {
+    let at = resumeAt(state);
+    if (at !== "code-pushed") {
+      prepareIntegration(I);
+      step(`integration worktree ${I.int} at ${I.base}`);
+      if (docsOnly && !isAncestor(I.int, branch, I.base)) throw refuse(`--docs-only needs ${branch} merged into ${I.base}; it is not merged`);
+      if (at === "landing:gitlink-bumped" && state.docs_commit && isAncestor(I.docs, state.docs_commit, I.docsMain)) {
+        persist("docs-pushed");
+        step(`docs merge ${state.docs_commit.slice(0, 12)} is already on ${I.docsMain}`);
+        at = "docs-pushed";
+      }
+      let docsCommit = null;
+      if (at === "docs-pushed") {
+        if (state.stage === "failed") persist("docs-pushed");
+        docsCommit = state.docs_commit;
+        step(`resuming after the docs push (${docsCommit.slice(0, 12)})`);
+        if (!docsOnly) mergeCode(I);
+        if (bump(I, docsCommit)) step("bumped the docs gitlink");
+      } else {
+        const source = docsSource(cfg, state, branch);
+        if (!source) throw refuse(`docs branch ${branch} is not available locally or on ${cfg.remote}`);
+        const ahead = deliverDocs(I, source);
+        if (ahead > 0) {
+          docsCommit = mergeDocs(I);
+          persist("landing:docs-merged-local", { docs_commit: docsCommit });
+          step(`merged docs branch ${branch} into ${cfg.mainBranch} locally (${ahead} commit(s))`);
+        } else {
+          step(`docs branch ${branch} adds nothing to ${cfg.mainBranch}; docs merge and bump skipped`);
+        }
+        if (!docsOnly || ahead === 0) {
+          if (!docsOnly) mergeCode(I);
+          persist("landing:code-merged-local", ahead > 0 ? {} : { docs_commit: null });
+          step(docsOnly ? `${branch} is already in ${I.base}` : `merged ${branch} into ${cfg.baseBranch} locally`);
+        }
+        if (ahead > 0) {
+          bump(I, docsCommit);
+          persist("landing:gitlink-bumped");
+          step("bumped the docs gitlink");
+          seams.beforeDocsPush?.();
+          fence("docs-push");
+          if (isAncestor(I.docs, docsCommit, I.docsMain)) {
+            step(`docs merge is already on ${I.docsMain}`);
+          } else {
+            pushDocs(I);
+            report.pushed.docs = true;
+            step(`pushed docs to ${I.docsMain}`);
+          }
+          persist("docs-pushed");
+        }
+      }
+      for (let attempt = 1; ; attempt += 1) {
+        seams.beforeCodePush?.();
+        fence("code-push");
+        const r = pushCode(I);
+        if (r.code === 0) break;
+        if (attempt === 2) throw new StepFailed("code-push", `code push rejected twice: ${r.stderr || r.stdout}`);
+        step(`code push rejected; retrying on the moved ${I.base}`);
+        fetchCode(I);
+        resetCode(I);
+        if (!docsOnly) mergeCode(I);
+        if (docsCommit) bump(I, docsCommit);
+      }
+      persist("code-pushed");
+      report.pushed.code = true;
+      step(`pushed code to ${I.base}`);
+    } else if (state.stage === "failed") {
+      persist("code-pushed");
+    }
+  } catch (e) {
+    if (e instanceof StepFailed) throw fail(e, nextFor(e.step));
+    throw e;
+  }
+
+  persist("landed", { last_error: undefined });
+  step(`${branch} landed`);
+  if (!keep) {
+    const out = {};
+    try {
+      state = await cleanupBranch({ cwd, branch }, { locked: true, report: out });
+      report.stage = state.stage;
+      report.warnings.push(...out.warnings.filter((w) => !cfg.warnings.includes(w)));
+      step("cleaned up the worktree and branches");
+    } catch (e) {
+      if (!(e instanceof Refusal)) throw e;
+      report.warnings.push(`cleanup failed, run cleanup ${branch}: ${e.message}`);
+    }
+  }
+  return report;
+}
+
+export async function run(args, ctx) {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args, allowPositionals: true, strict: true,
+      options: { "docs-only": { type: "boolean" }, keep: { type: "boolean" }, wait: { type: "string" } },
+    });
+  } catch (e) {
+    return { code: 2, result: { error: e.message }, text: e.message };
+  }
+  const usage = "usage: land <branch> [--docs-only] [--keep] [--wait <sec>]";
+  const { positionals, values } = parsed;
+  const waitSec = values.wait === undefined ? 0 : Number(values.wait);
+  if (positionals.length !== 1 || !Number.isFinite(waitSec) || waitSec < 0) return { code: 2, result: { error: usage }, text: usage };
+  const branch = positionals[0];
+  try {
+    const r = await landBranch({ cwd: ctx.cwd, branch, docsOnly: values["docs-only"] === true, keep: values.keep === true, waitSec });
+    const text = [...r.warnings.map((w) => `warning: ${w}`), ...r.steps, `${branch}: ${r.stage}`].join("\n");
+    return { code: 0, result: r, text };
+  } catch (e) {
+    if (e instanceof LockBusy) return { code: 3, result: { error: e.message, holder: e.holder }, text: e.message };
+    if (e instanceof LandFailed) {
+      const text = [...e.report.steps, e.message].join("\n");
+      return { code: 1, result: { error: e.message, ...e.report }, text };
+    }
+    if (!(e instanceof Refusal) && !(e instanceof IllegalTransition)) throw e;
+    return { code: 1, result: { error: e.message }, text: e.message };
+  }
 }

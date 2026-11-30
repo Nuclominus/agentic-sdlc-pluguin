@@ -21,7 +21,7 @@ test("missing verb exits 2", () => {
 });
 
 test("stub verb --json prints exactly one JSON object and exits 1", () => {
-  for (const v of ["land", "status"]) {
+  for (const v of ["status"]) {
     const r = run(v, "--json");
     assert.equal(r.status, 1, v);
     assert.deepEqual(JSON.parse(r.stdout), { error: "not implemented" }, v);
@@ -68,6 +68,12 @@ test("a large piped --json result is flushed completely before exit", () => {
   copyFileSync(CLI, join(dir, "cli.mjs"));
   const r = spawnSync("sh", ["-c", `node "$0" status --json | cat`, join(dir, "cli.mjs")], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   assert.equal(JSON.parse(r.stdout).blob.length, 300000);
+});
+
+test("land without a branch is a usage error with one JSON object", () => {
+  const r = run("land", "--json");
+  assert.equal(r.status, 2);
+  assert.match(JSON.parse(r.stdout).error, /usage: land <branch>/);
 });
 
 test("--json may precede the verb", () => {

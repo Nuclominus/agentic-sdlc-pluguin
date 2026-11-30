@@ -1,0 +1,128 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { runGit } from "./git.mjs";
+import { stateKey } from "./state.mjs";
+
+export class StepFailed extends Error {
+  constructor(step, message) {
+    super(message);
+    this.step = step;
+  }
+}
+
+const isRepo = (dir) => existsSync(join(dir, ".git"));
+const ok = (args, cwd) => runGit(args, { cwd }).code === 0;
+
+function git(step, args, cwd) {
+  const r = runGit(args, { cwd });
+  if (r.code !== 0) throw new StepFailed(step, r.stderr || r.stdout || `git ${args[0]} failed`);
+  return r.stdout;
+}
+
+export function integrationOf(ctx, cfg, branch) {
+  const int = join(ctx.mainRoot, cfg.worktreesDir, "_integration");
+  return {
+    ctx, cfg, branch, int,
+    docs: join(int, cfg.path),
+    ref: `refs/sdlc/land/${stateKey(branch)}`,
+    base: `${cfg.remote}/${cfg.baseBranch}`,
+    docsMain: `${cfg.remote}/${cfg.mainBranch}`,
+  };
+}
+
+export const isAncestor = (cwd, a, b) => ok(["merge-base", "--is-ancestor", a, b], cwd);
+
+export function fetchCode(I) {
+  git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.ctx.mainRoot);
+}
+
+export function resetCode(I) {
+  runGit(["merge", "--abort"], { cwd: I.int });
+  git("integration", ["checkout", "--detach", "--force", I.base], I.int);
+  git("integration", ["clean", "-fdx"], I.int);
+}
+
+function resetDocs(I) {
+  runGit(["merge", "--abort"], { cwd: I.docs });
+  git("integration", ["checkout", "--detach", "--force", I.docsMain], I.docs);
+  git("integration", ["clean", "-fdx"], I.docs);
+}
+
+export function prepareIntegration(I) {
+  fetchCode(I);
+  if (!existsSync(I.int)) {
+    git("integration", ["worktree", "add", "--force", "--detach", I.int, I.base], I.ctx.mainRoot);
+  } else if (!isRepo(I.int)) {
+    throw new StepFailed("integration", `${I.int} exists but is not a git worktree; move it away`);
+  }
+  if (isRepo(I.docs)) runGit(["merge", "--abort"], { cwd: I.docs });
+  resetCode(I);
+  if (!isRepo(I.docs)) git("integration", ["submodule", "update", "--init", "--", I.cfg.path], I.int);
+  git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.docs);
+  resetDocs(I);
+}
+
+export function resetIntegration(I) {
+  if (!isRepo(I.int)) return;
+  runGit(["merge", "--abort"], { cwd: I.int });
+  if (isRepo(I.docs)) {
+    runGit(["merge", "--abort"], { cwd: I.docs });
+    runGit(["checkout", "--detach", "--force", I.docsMain], { cwd: I.docs });
+  }
+  runGit(["checkout", "--detach", "--force", I.base], { cwd: I.int });
+}
+
+export function deliverDocs(I, source) {
+  const spec = `+refs/heads/${I.branch}:${I.ref}`;
+  git("docs-fetch", ["fetch", "--no-recurse-submodules", source, spec], I.docs);
+  return Number(git("docs-fetch", ["rev-list", "--count", `${I.docsMain}..${I.ref}`], I.docs));
+}
+
+export function mergeDocs(I) {
+  const r = runGit(["merge", "--no-ff", "-m", `Merge docs branch '${I.branch}'`, I.ref], { cwd: I.docs });
+  if (r.code !== 0) {
+    runGit(["merge", "--abort"], { cwd: I.docs });
+    throw new StepFailed("docs-merge", `docs merge conflict for ${I.branch}: ${r.stdout || r.stderr}`);
+  }
+  return git("docs-merge", ["rev-parse", "HEAD"], I.docs);
+}
+
+const unmerged = (cwd) => runGit(["diff", "--name-only", "--diff-filter=U"], { cwd }).stdout.split("\n").filter(Boolean);
+
+function codeConflict(I, r) {
+  runGit(["merge", "--abort"], { cwd: I.int });
+  return new StepFailed("code-merge", `code merge conflict for ${I.branch}: ${r.stdout || r.stderr}`);
+}
+
+export function mergeCode(I) {
+  const { int, branch } = I;
+  const path = I.cfg.path;
+  const message = `Merge branch '${branch}'`;
+  const touchesLink = runGit(["diff", "--quiet", "--ignore-submodules=none", `HEAD...${branch}`, "--", path], { cwd: int }).code === 1;
+  if (!touchesLink) {
+    const r = runGit(["merge", "--no-ff", "-m", message, branch], { cwd: int });
+    if (r.code !== 0) throw codeConflict(I, r);
+    return;
+  }
+  const baseLink = git("code-merge", ["rev-parse", `HEAD:${path}`], int);
+  const r = runGit(["merge", "--no-ff", "--no-commit", branch], { cwd: int });
+  if (r.code !== 0 && unmerged(int).some((p) => p !== path)) throw codeConflict(I, r);
+  git("code-merge", ["update-index", "--cacheinfo", `160000,${baseLink},${path}`], int);
+  if (unmerged(int).length > 0) throw codeConflict(I, r);
+  git("code-merge", ["commit", "--no-edit", "-m", message], int);
+}
+
+export function bump(I, docsCommit) {
+  const path = I.cfg.path;
+  const current = git("bump", ["rev-parse", `HEAD:${path}`], I.int);
+  if (current === docsCommit || isAncestor(I.docs, docsCommit, current)) return false;
+  git("bump", ["update-index", "--cacheinfo", `160000,${docsCommit},${path}`], I.int);
+  git("bump", ["commit", "-m", `chore: bump docs submodule for ${I.branch}`], I.int);
+  return true;
+}
+
+export function pushDocs(I) {
+  git("docs-push", ["push", I.cfg.remote, `HEAD:refs/heads/${I.cfg.mainBranch}`], I.docs);
+}
+
+export const pushCode = (I) => runGit(["push", I.cfg.remote, `HEAD:refs/heads/${I.cfg.baseBranch}`], { cwd: I.int });

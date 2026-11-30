@@ -120,25 +120,67 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
 - Re-setup (R33): a reused kept code branch loses an upstream that points at base or docs main; when
   the replaced state had `docs_branch_pushed`, the docs branch is recreated from `<remote>/<branch>`.
 
-## Landing sequence (D3, D7, D9, D4)
+## Landing sequence (D3, D7, D9, D4, R32, R34)
 
-1. **Preconditions.** No unsealed run in the worktree (D23). Take the lock (D8).
-2. **Docs merge, local.** In `_integration`, fetch the docs branch from `<wt>/<docs path>` (D7) and
-   merge it into the docs `main_branch` of the integration worktree's submodule. Stage
-   `landing:docs-merged-local`. Zero commits ahead means skip this and the bump.
-3. **Code merge, local.** Merge the code branch into the detached integration HEAD. Before the
-   merge, **neutralise the gitlink** (D4): any gitlink change the branch carries is discarded, so
-   the branch can never move the pointer. Stage `landing:code-merged-local`.
-4. **Gitlink bump.** The integration worktree records the new docs commit as the gitlink. Stage
-   `landing:gitlink-bumped`.
-5. **Push, only when 2-4 are clean.** Docs `main` first (`docs-pushed`), then code with
-   `HEAD:<branch>` (`code-pushed`). A rejected code push gets one retry: fetch, re-merge, re-bump,
-   push. If that also fails the state is `failed` with `failed_at: docs-pushed`; a rerun of `land`
-   resumes there without re-merging docs.
-6. **Finish.** `landed`; update the archived `run.md` status (D33); clean up the worktree and
-   branches unless `--keep` (D14), reaching `cleaned`. Release the lock.
+`land <branch> [--docs-only] [--keep] [--wait <sec>]`. Every stage is persisted before the next step.
 
-`land` is idempotent and resumes from the last completed stage. There are no revert commits.
+1. **Preconditions** (checked before the lock and again under it). The stage is `awaiting-decision`,
+   `failed`, a `landing:*` stage (a crashed run), `docs-pushed` or `code-pushed`. No unsealed run in
+   `<wt>/docs/plans/*` (D23), no uncommitted or untracked changes in the code worktree (they would be
+   left out of the merge, and cleanup would remove them), the local code branch exists, and the docs
+   branch is available: the docs checkout in the worktree, or `<remote>/<branch>` when
+   `docs_branch_pushed` (an adopted worktree that was removed). Then take the lock (D8); busy exits 3.
+2. **Integration worktree.** `<worktrees_dir>/_integration` is created once with
+   `worktree add --detach` (never a branch) and its docs submodule initialised, then reused. Each land
+   fetches both repos, detaches the code side at `<remote>/<base>` and the docs side at
+   `<remote>/<main_branch>`, and runs `clean -fdx` in those two checkouts only. `--docs-only` is
+   refused here unless the branch is already an ancestor of `<remote>/<base>`.
+3. **Docs merge, local.** The docs branch is fetched into `refs/sdlc/land/<key>` (D7) and merged
+   with `--no-ff` (`Merge docs branch '<branch>'`); the merge sha is kept as `docs_commit`. Stage
+   `landing:docs-merged-local`. Zero commits ahead skips this, the bump and the docs push.
+4. **Code merge, local** (skipped by `--docs-only`). `Merge branch '<branch>'`. When the branch
+   touches the gitlink, the merge runs with `--no-commit` and the gitlink index entry is reset to the
+   base commit's before committing (D4), so the branch can never move the pointer. Stage
+   `landing:code-merged-local`.
+5. **Gitlink bump** (only when docs merged): `chore: bump docs submodule for <branch>`, written with
+   `update-index --cacheinfo`. Stage `landing:gitlink-bumped`. The bump is skipped when the base's
+   gitlink already contains `docs_commit`, so the pointer never moves backwards.
+6. **Push docs** `HEAD:<main_branch>` (`docs-pushed`), skipped if `docs_commit` is already there.
+7. **Push code** `HEAD:<base>` (`code-pushed`). A rejected push gets one retry: fetch, detach at the
+   new base, redo the code merge and bump with the already-pushed `docs_commit`, push. A second
+   rejection is `failed` at the stage being left (`docs-pushed` when docs were pushed).
+8. **Finish.** `landed` (clears `last_error`), then `cleanupBranch` under the same lock unless
+   `--keep`, reaching `cleaned`. A failed cleanup is a warning; the branch stays `landed`.
+
+Stage paths: docs and code `awaiting-decision -> docs-merged-local -> code-merged-local ->
+gitlink-bumped -> docs-pushed -> code-pushed -> landed -> cleaned`; no docs changes
+`awaiting-decision -> code-merged-local -> code-pushed -> landed`; `--docs-only`
+`docs-merged-local -> gitlink-bumped -> docs-pushed -> code-pushed (the bump) -> landed`.
+
+**Failures (R34).** A failure before any `landing:*` stage is persisted (state still
+`awaiting-decision` or a local `failed`) never attempts a transition: the integration worktree is
+reset and `last_error: {at, step, reason, next_action}` is recorded with the stage unchanged. Once a
+`landing:*` stage is persisted, a failure transitions to `failed` (`failed_at` = the stage being
+left) with the same `last_error`. A docs conflict is therefore exit 1 with the stage unchanged; a
+code conflict after the docs merge is `failed@landing:docs-merged-local`. Nothing is pushed in
+either case.
+
+**Fencing (R32).** `acquireLock` returns the exact string it wrote (`raw`); `stillHeld(commonDir,
+raw)` is true only while the lock file still holds it. `land` checks it immediately before the docs
+push and before every code push attempt; a lost lock pushes nothing and fails with
+`merge lock lost before push`, next action `land <branch>`. This closes the residual two-holder
+window described under Lock for the push steps.
+
+**Resume.** The state machine decides. A local `failed_at` or a crashed `landing:*` stage restarts
+the local landing from step 2. If the stage is `landing:gitlink-bumped` but `docs_commit` is already
+on `<remote>/<main_branch>` (the docs push landed but its stage was never persisted), it moves to
+`docs-pushed` instead. From `docs-pushed` (or `failed@docs-pushed`) the docs merge and push are
+skipped: the code merge and bump are redone on top of `docs_commit` and the code is pushed, so the
+docs merge commit appears on docs main exactly once. From `code-pushed` only `landed` (and cleanup)
+remain. There are no revert commits.
+
+Seams for tests: `beforeDocsPush`, `beforeCodePush` (called before every code push attempt). The
+JSON result is `{branch, stage, pushed: {docs, code}, steps, warnings}`; a failure adds `error`.
 
 A PR `MERGED` outside `land` while the stage is below `landed` derives `pr-merged-externally`; the
 next action is `land --docs-only` (D19).
@@ -171,9 +213,8 @@ mutex re-check and the rename-claim of the lock. The first can at worst leave a 
 second is not harmless: a holder stalled more than 10 s there, combined with a racer that creates a
 lock in the microsecond put-back gap, can leave two processes that both believe they hold the lock.
 The parked holder's file is kept as `<lock>.<pid>.stale`, never deleted, and its `release` will not
-remove the other holder's lock (it checks pid and `started_at`). The land verbs are meant to bound
-this by re-reading the lock (pid + `started_at`) before each push step; that fencing check is
-planned for the `land` task and is not implemented yet (backlog K3-e).
+remove the other holder's lock (it checks pid and `started_at`). `land` bounds
+this by fencing each push with `stillHeld` (see the landing sequence, R32).
 
 ## State and handoff (D16, D17, D20)
 
