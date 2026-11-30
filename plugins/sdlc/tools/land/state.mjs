@@ -22,13 +22,13 @@ export const TRANSITIONS = {
     "in-progress", "landing:docs-merged-local", "landing:code-merged-local", "abandoned",
   ],
   "landing:docs-merged-local": [
-    "landing:code-merged-local", "landing:gitlink-bumped", "landing:docs-merged-local", "failed",
+    "landing:code-merged-local", "landing:gitlink-bumped", "landing:docs-merged-local", "failed", "abandoned",
   ],
   "landing:code-merged-local": [
-    "landing:gitlink-bumped", "code-pushed", "landing:docs-merged-local", "landing:code-merged-local", "failed",
+    "landing:gitlink-bumped", "code-pushed", "landing:docs-merged-local", "landing:code-merged-local", "failed", "abandoned",
   ],
   "landing:gitlink-bumped": [
-    "docs-pushed", "landing:docs-merged-local", "landing:code-merged-local", "failed",
+    "docs-pushed", "landing:docs-merged-local", "landing:code-merged-local", "failed", "abandoned",
   ],
   "docs-pushed": ["code-pushed", "failed"],
   "code-pushed": ["landed", "failed"],
@@ -90,7 +90,7 @@ export function listStates(commonDir) {
 
 function canLeaveFailed(state, to) {
   const at = state.failed_at;
-  if (!STAGES.includes(at)) return false;
+  if (!STAGES.includes(at) || !TRANSITIONS[at].includes("failed")) return false;
   const local = LOCAL_LANDING.includes(at);
   if (to === "awaiting-decision" || to === "abandoned") return local;
   if (!RESUMABLE.includes(to)) return true;
@@ -107,7 +107,7 @@ export function transition(state, to, extra = {}) {
   const { run, failed_at, reason, next_action, ...rest } = extra;
   if (to === "failed") {
     const at = failed_at ?? from;
-    if (!STAGES.includes(at)) throw new Error(`invalid failed_at ${at}`);
+    if (at !== from) throw new Error(`invalid failed_at ${at}: must equal the stage being left (${from})`);
     Object.assign(rest, { failed_at: at, reason, next_action });
   }
   const next = { ...state, ...rest, stage: to };

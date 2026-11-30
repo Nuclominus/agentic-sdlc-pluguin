@@ -149,8 +149,8 @@ test("failed records failed_at, defaults to the stage left; resume clears it", (
   assert.equal(f.failed_at, "docs-pushed");
   assert.equal(f.reason, "push rejected");
   assert.equal(f.next_action, "rerun land");
-  const g = transition(mk("landing:gitlink-bumped"), "failed", { failed_at: "landing:code-merged-local", reason: "r", next_action: "n" });
-  assert.equal(g.failed_at, "landing:code-merged-local");
+  const g = transition(mk("landing:gitlink-bumped"), "failed", { failed_at: "landing:gitlink-bumped", reason: "r", next_action: "n" });
+  assert.equal(g.failed_at, "landing:gitlink-bumped");
   const r = transition(f, "code-pushed");
   assert.equal(r.stage, "code-pushed");
   assert.equal(r.failed_at, undefined);
@@ -251,4 +251,25 @@ test("listStates reports a corrupt file instead of throwing", () => {
   assert.equal(c.file, bad);
   assert.ok(c.error.includes(bad));
   assert.equal(all.find((e) => !e.corrupt).branch, "a");
+});
+
+test("failed_at must equal the stage being left", () => {
+  const bad = ["failed", "docs-pushed", "setup", "landing:code-merged-local"];
+  for (const at of bad) {
+    assert.throws(
+      () => transition(mk("landing:docs-merged-local"), "failed", { failed_at: at }),
+      /invalid failed_at/,
+      at,
+    );
+  }
+  assert.equal(transition(mk("landing:docs-merged-local"), "failed", { failed_at: "landing:docs-merged-local" }).failed_at, "landing:docs-merged-local");
+});
+
+test("failed@failed can never resume to code-pushed", () => {
+  assert.throws(() => transition(mk("landing:docs-merged-local"), "failed", { failed_at: "failed" }), /invalid failed_at/);
+  assert.throws(() => transition(mk("failed", { failed_at: "failed" }), "code-pushed"), /illegal transition/);
+});
+
+test("abandon is legal from every local landing stage (nothing pushed yet)", () => {
+  for (const l of LOCAL_LANDING) assert.equal(transition(mk(l), "abandoned").stage, "abandoned", l);
 });
