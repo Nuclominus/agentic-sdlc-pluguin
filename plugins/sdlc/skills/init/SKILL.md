@@ -81,7 +81,7 @@ file uses only the neutral override fields.
    '^submodule\..*\.path$'`):
 
    ```yaml
-   # docs_repo:                            # docs submodule + per-task worktrees (see docs/CONFIGURATION.md)
+   # docs_repo:                            # docs submodule + task worktrees (docs/CONFIGURATION.md)
    #   path: <first-submodule-path>
    #   main_branch: main
    #   remote: origin
@@ -95,9 +95,9 @@ file uses only the neutral override fields.
 3b. **(`.gitmodules` exists) Offer the `.gitignore` entry.** Worktrees live in `.worktrees/` and
     `tools/land setup` refuses unless that directory is git-ignored. If
     `git check-ignore -q .worktrees/` already succeeds, say so and skip. Otherwise ask the user;
-    only on an explicit yes append the line `/.worktrees/` to `.gitignore` (create the file if
-    absent, never duplicate the line, never touch other lines). On no, print the line for them to
-    add.
+    only on an explicit yes in an interactive session append the line `/.worktrees/` to
+    `.gitignore` (create the file if absent, never duplicate the line, never touch other lines).
+    On no, or in a non-interactive session, skip the write and print the line for the user to add.
 
 4. **(optional, `--seed-claude-md`)** If the project's agent-instructions file (`CLAUDE.md` on
    Claude Code, `AGENTS.md` on hosts that use it) is absent, or present but has no SDLC section,

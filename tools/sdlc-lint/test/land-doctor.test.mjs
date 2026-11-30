@@ -128,11 +128,11 @@ test("stale-lock: live, foreign-host and corrupt holders never offer a release",
 
 test("stale-leftovers: parked .stale file and an old .reclaim are warned, a fresh .reclaim is not", () => {
   assert.equal(find(doctorChecks(fx.clone), "stale-leftovers").length, 0);
-  writeFileSync(join(common(), "sdlc-merge.lock.99999.stale"), "{}");
+  const stalePath = parked(`sdlc-merge.lock.${deadPid()}.stale`, 60000);
   const [f] = find(doctorChecks(fx.clone), "stale-leftovers");
   assert.equal(f.level, "warn");
   assert.match(f.fix, /doctor --sweep-stale/);
-  rmSync(join(common(), "sdlc-merge.lock.99999.stale"));
+  rmSync(stalePath);
   writeFileSync(join(common(), "sdlc-merge.lock.reclaim"), "{}");
   assert.equal(find(doctorChecks(fx.clone), "stale-leftovers").length, 0);
   const old = new Date(Date.now() - 60000);
@@ -190,7 +190,7 @@ test("--release-lock: refuses a live, foreign or corrupt holder and an absent lo
 
 test("--sweep-stale: removes .stale files and an old .reclaim, never the live lock", async () => {
   writeFileSync(lockPath(), holder(process.pid));
-  writeFileSync(join(common(), "sdlc-merge.lock.1.stale"), "{}");
+  const stalePath = parked(`sdlc-merge.lock.${deadPid()}.stale`, 60000);
   writeFileSync(join(common(), "sdlc-merge.lock.reclaim"), "{}");
   const old = new Date(Date.now() - 60000);
   utimesSync(join(common(), "sdlc-merge.lock.reclaim"), old, old);
@@ -198,7 +198,7 @@ test("--sweep-stale: removes .stale files and an old .reclaim, never the live lo
   assert.equal(r.code, 0, r.text);
   assert.equal(r.result.actions.length, 2);
   assert.ok(existsSync(lockPath()));
-  assert.equal(existsSync(join(common(), "sdlc-merge.lock.1.stale")), false);
+  assert.equal(existsSync(stalePath), false);
   assert.equal(existsSync(join(common(), "sdlc-merge.lock.reclaim")), false);
 });
 
@@ -213,4 +213,51 @@ test("--sweep-stale: keeps a fresh .reclaim", async () => {
 test("run: unknown flag is a usage error", async () => {
   const r = await doctorRun(["--bogus"], { cwd: fx.clone, json: false, verb: "doctor" });
   assert.equal(r.code, 2);
+});
+
+const parked = (name, ageMs) => {
+  const p = join(common(), name);
+  writeFileSync(p, "{}");
+  const t = new Date(Date.now() - ageMs);
+  utimesSync(p, t, t);
+  return p;
+};
+
+test("stale-leftovers and sweep: a .stale whose pid is alive is in use, never reported or removed", async () => {
+  const p = parked(`sdlc-merge.lock.${process.pid}.stale`, 60000);
+  assert.equal(find(doctorChecks(fx.clone), "stale-leftovers").length, 0);
+  const r = await doctorRun(["--sweep-stale"], { cwd: fx.clone, json: false, verb: "doctor" });
+  assert.deepEqual(r.result.actions, []);
+  assert.ok(existsSync(p));
+});
+
+test("stale-leftovers and sweep: a fresh .stale is neither reported nor swept", async () => {
+  const p = parked(`sdlc-merge.lock.${deadPid()}.stale`, 0);
+  assert.equal(find(doctorChecks(fx.clone), "stale-leftovers").length, 0);
+  await doctorRun(["--sweep-stale"], { cwd: fx.clone, json: false, verb: "doctor" });
+  assert.ok(existsSync(p));
+});
+
+test("stale-leftovers and sweep: an old .stale with a dead pid is reported and swept", async () => {
+  const p = parked(`sdlc-merge.lock.${deadPid()}.stale`, 60000);
+  assert.equal(find(doctorChecks(fx.clone), "stale-leftovers").length, 1);
+  const r = await doctorRun(["--sweep-stale"], { cwd: fx.clone, json: false, verb: "doctor" });
+  assert.equal(r.result.actions.length, 1);
+  assert.equal(existsSync(p), false);
+});
+
+test("--release-lock: a fresh lock created after the staleness judgment survives", async () => {
+  const { releaseStaleLock } = await import("../../../plugins/sdlc/tools/land/lock.mjs");
+  writeFileSync(lockPath(), holder(deadPid()));
+  const fresh = holder(process.pid);
+  const r = releaseStaleLock(common(), {
+    onStep: (s) => {
+      if (s === "judged") {
+        rmSync(lockPath());
+        writeFileSync(lockPath(), fresh);
+      }
+    },
+  });
+  assert.equal(r.released, false);
+  assert.equal((await import("node:fs")).readFileSync(lockPath(), "utf8"), fresh);
 });

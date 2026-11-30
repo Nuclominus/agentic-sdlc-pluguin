@@ -182,10 +182,12 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
    Two findings have a write-capable fix. In an interactive session, and only after an explicit
    yes, run them:
 
-   - `stale-lock` with a release fix: `node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs doctor --release-lock`
+   - `stale-lock` with a release fix:
+     `node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs doctor --release-lock`
      (it refuses unless the holder is a dead process on this host; a live, foreign or unreadable
      holder is reported, never released).
-   - `stale-leftovers`: `node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs doctor --sweep-stale`.
+   - `stale-leftovers`:
+     `node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs doctor --sweep-stale`.
 
    On no, or in a non-interactive session, print the command instead. Never pass either flag with
    `--json` from this skill's own `--json` mode.
@@ -385,8 +387,8 @@ run even when a section above it is empty (e.g. `legacy_location: []`, `findings
 
 - **Diagnosis is read-only.** Do NOT install plugins, run pipelines, or write files. The exceptions
   are step 3d's `doctor --release-lock` / `--sweep-stale` (each only after an explicit yes, and
-  `--release-lock` only on a dead holder) and step 3c's `migrate apply`, which touches only this project's own SDLC files, only
-  moves them out of the pre-rename `.claude/` location and renames agent-name and `plugin:skill`-id
+  `--release-lock` only on a dead holder) and step 3c's `migrate apply`, which touches only this
+  project's own SDLC files, only moves them out of the pre-rename `.claude/` location and renames agent-name and `plugin:skill`-id
   tokens, and only after an explicit yes. Never run it as part of a plain diagnosis, never in a
   non-interactive session, and never with `--json` (a machine caller gets the findings and decides
   for itself). The stale-plugin-install advisory is print-only — it never uninstalls or installs a

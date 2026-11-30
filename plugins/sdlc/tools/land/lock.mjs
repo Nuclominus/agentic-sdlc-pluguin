@@ -95,14 +95,14 @@ function reclaimStale(path, { mine, host, pidAlive, onStep }) {
   const myRaw = tryCreate(rpath, { pid: mine.pid, host, started_at: new Date().toISOString() });
   if (myRaw === null) {
     clearAbandonedReclaim(rpath, onStep);
-    return;
+    return false;
   }
   try {
     const raw = readRaw(path);
-    if (raw === null || !isStale(parseHolder(raw), { host, pidAlive })) return;
+    if (raw === null || !isStale(parseHolder(raw), { host, pidAlive })) return false;
     onStep("judged");
-    if (readRaw(rpath) !== myRaw) return;
-    removeIfUnchanged(path, raw, { onStep });
+    if (readRaw(rpath) !== myRaw) return false;
+    return removeIfUnchanged(path, raw, { onStep });
   } finally {
     if (readRaw(rpath) === myRaw) rmSync(rpath, { force: true });
   }
@@ -161,4 +161,12 @@ export function releaseLock(commonDir) {
   const existed = readHolder(path) !== null;
   rmSync(path, { force: true });
   return existed;
+}
+
+export function releaseStaleLock(commonDir, { host = hostname(), pidAlive = defaultPidAlive, onStep = () => {} } = {}) {
+  const path = join(commonDir, LOCK_NAME);
+  const holder = readHolder(path);
+  if (holder === null || !isStale(holder, { host, pidAlive })) return { released: false, holder };
+  const released = reclaimStale(path, { mine: { pid: process.pid }, host, pidAlive, onStep });
+  return { released, holder };
 }

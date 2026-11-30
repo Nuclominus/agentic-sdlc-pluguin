@@ -1,10 +1,10 @@
-import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, linkSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext, isDirIgnored, gitVersion as realGitVersion } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { listStates } from "./state.mjs";
-import { LOCK_NAME, isStale, releaseLock } from "./lock.mjs";
+import { LOCK_NAME, defaultPidAlive, isStale, releaseStaleLock as releaseStale } from "./lock.mjs";
 
 export const MIN_GIT = [2, 33, 0];
 
@@ -26,17 +26,44 @@ function readHolder(commonDir) {
   }
 }
 
+const ageOf = (p) => {
+  try {
+    return Date.now() - statSync(p).mtimeMs;
+  } catch {
+    return null;
+  }
+};
+
 function leftovers(commonDir) {
   const out = { stale: [], reclaim: null };
   if (!existsSync(commonDir)) return out;
   for (const f of readdirSync(commonDir)) {
-    if (f.startsWith(`${LOCK_NAME}.`) && f.endsWith(".stale")) out.stale.push(join(commonDir, f));
+    const m = new RegExp(`^${LOCK_NAME.replaceAll(".", "\\.")}\\.(\\d+)\\.stale$`).exec(f);
+    if (!m || defaultPidAlive(Number(m[1]))) continue;
+    const p = join(commonDir, f);
+    if ((ageOf(p) ?? 0) > RECLAIM_MAX_AGE_MS) out.stale.push(p);
   }
   const rpath = join(commonDir, `${LOCK_NAME}.reclaim`);
-  try {
-    if (Date.now() - statSync(rpath).mtimeMs > RECLAIM_MAX_AGE_MS) out.reclaim = rpath;
-  } catch {}
+  if ((ageOf(rpath) ?? 0) > RECLAIM_MAX_AGE_MS) out.reclaim = rpath;
   return out;
+}
+
+function sweepReclaim(rpath) {
+  const claimed = `${rpath}.${process.pid}.stale`;
+  try {
+    renameSync(rpath, claimed);
+  } catch {
+    return false;
+  }
+  if ((ageOf(claimed) ?? 0) > RECLAIM_MAX_AGE_MS) {
+    rmSync(claimed, { force: true });
+    return true;
+  }
+  try {
+    linkSync(claimed, rpath);
+  } catch {}
+  rmSync(claimed, { force: true });
+  return false;
 }
 
 function firstSubmodulePath(mainRoot) {
@@ -48,7 +75,7 @@ function firstSubmodulePath(mainRoot) {
 
 const describe = (h) => (h.corrupt ? "an unreadable holder" : `pid ${h.pid} on ${h.host}${h.branch ? ` (${h.branch})` : ""}`);
 
-export function doctorChecks(cwd, { gitVersion = realGitVersion } = {}) {
+function inspect(cwd, { gitVersion = realGitVersion } = {}) {
   const findings = [];
   const v = gitVersion();
   const vs = v.join(".");
@@ -59,7 +86,7 @@ export function doctorChecks(cwd, { gitVersion = realGitVersion } = {}) {
   );
 
   const ctx = projectContext(cwd);
-  if (!ctx.mainRoot) return findings;
+  if (!ctx.mainRoot) return { findings, warnings: [] };
   const cfg = loadDocsRepoConfig(ctx.mainRoot);
 
   const sub = firstSubmodulePath(ctx.mainRoot);
@@ -101,8 +128,10 @@ export function doctorChecks(cwd, { gitVersion = realGitVersion } = {}) {
       }
     }
   }
-  return findings;
+  return { findings, warnings: cfg.warnings };
 }
+
+export const doctorChecks = (cwd, opts) => inspect(cwd, opts).findings;
 
 class Refusal extends Error {}
 
@@ -110,17 +139,18 @@ function releaseStaleLock(commonDir) {
   const h = readHolder(commonDir);
   if (!h) throw new Refusal("no lock is held");
   if (!isStale(h)) throw new Refusal(`lock held by ${describe(h)}; not stale, refusing to release it`);
-  releaseLock(commonDir);
+  if (!releaseStale(commonDir).released) throw new Refusal("lock changed while releasing; left in place");
   return `released stale lock held by ${describe(h)}`;
 }
 
 function sweepStale(commonDir) {
   const left = leftovers(commonDir);
   const actions = [];
-  for (const p of [...left.stale, ...(left.reclaim ? [left.reclaim] : [])]) {
+  for (const p of left.stale) {
     rmSync(p, { force: true });
     actions.push(`removed ${p.slice(commonDir.length + 1)}`);
   }
+  if (left.reclaim && sweepReclaim(left.reclaim)) actions.push(`removed ${left.reclaim.slice(commonDir.length + 1)}`);
   return actions;
 }
 
@@ -146,9 +176,7 @@ export async function run(args, ctx) {
       return { code: 1, result: { error: e.message }, text: e.message };
     }
   }
-  const findings = doctorChecks(ctx.cwd);
-  const mc = projectContext(ctx.cwd).mainRoot;
-  const warnings = mc ? loadDocsRepoConfig(mc).warnings : [];
+  const { findings, warnings } = inspect(ctx.cwd);
   const lines = findings.map((f) => `${f.level.padEnd(5)} ${f.id}: ${f.message}${f.fix ? `\n      fix: ${f.fix.replaceAll("\n", "\n           ")}` : ""}`);
   return { code: 0, result: { findings, actions, warnings }, text: [...actions.map((a) => `done: ${a}`), ...lines].join("\n") };
 }
