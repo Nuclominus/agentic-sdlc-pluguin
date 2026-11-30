@@ -98,6 +98,24 @@ none found it uses the cwd's own toplevel. A docs repo that commits its own `.sd
 runs inside the docs submodule, but never escapes into an outer repo that merely embeds the project, and `list` of state files reports unreadable files as
 `corrupt` entries instead of failing.
 
+## Abandon and cleanup (D7, D14, R33, R35-R37)
+
+- `abandon` is allowed wherever the stage machine permits `-> abandoned` (R35); the transition
+  check runs before any side effect. Both verbs hold the merge lock for their whole run (busy exits
+  3 with the holder); `land` calls the lock-free forms (`cleanupBranch(..., {locked: true})`).
+- Before removing the worktree, `abandon` fetches the docs remote in `<wt>/<docs path>` and, if the
+  docs branch has commits on no `<remote>/*` ref, runs `push -u` and sets `docs_branch_pushed`.
+  A failed push refuses with worktree and state untouched unless `--discard-docs` (warning). A
+  missing worktree or docs checkout skips the push with a warning. The code branch is never deleted.
+- An adopted worktree is never removed by either verb (R36): a warning names it, and `cleanup`
+  keeps the code branch while it is still checked out there.
+- `cleanup` needs `landed`, fetches, and refuses unless the branch is an ancestor of
+  `<remote>/<base>` (nothing removed). It then removes the worktree and branch, deletes
+  `refs/sdlc/land/<key>` in the integration docs repo if present, and deletes the remote docs
+  branch only when `docs_branch_pushed` (failure is a warning), ending in `cleaned`.
+- Re-setup (R33): a reused kept code branch loses an upstream that points at base or docs main; when
+  the replaced state had `docs_branch_pushed`, the docs branch is recreated from `<remote>/<branch>`.
+
 ## Landing sequence (D3, D7, D9, D4)
 
 1. **Preconditions.** No unsealed run in the worktree (D23). Take the lock (D8).

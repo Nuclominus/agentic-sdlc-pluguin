@@ -1,0 +1,302 @@
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { makeFixture } from "./helpers/git-fixture.mjs";
+import { run as setupRun } from "../../../plugins/sdlc/tools/land/setup.mjs";
+import { run as retireRun, abandonBranch, cleanupBranch } from "../../../plugins/sdlc/tools/land/retire.mjs";
+import { readState, writeState, stateKey } from "../../../plugins/sdlc/tools/land/state.mjs";
+import { acquireLock } from "../../../plugins/sdlc/tools/land/lock.mjs";
+
+const CLI = fileURLToPath(new URL("../../../plugins/sdlc/tools/land/cli.mjs", import.meta.url));
+const DOCS = "docs-site";
+let fx;
+const saved = {};
+
+function isolate(root) {
+  const env = {
+    HOME: join(root, "home"), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.file.allow", GIT_CONFIG_VALUE_0: "always",
+    GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.com",
+    GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.com",
+  };
+  for (const [k, v] of Object.entries(env)) {
+    saved[k] = process.env[k];
+    process.env[k] = v;
+  }
+}
+
+beforeEach(() => {
+  fx = makeFixture({ docsPath: DOCS });
+  isolate(fx.root);
+  mkdirSync(join(fx.clone, ".sdlc"), { recursive: true });
+  writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), `docs_repo:\n  path: ${DOCS}\n`);
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  fx.cleanup();
+});
+
+const common = () => join(fx.clone, ".git");
+const setup = (args) => setupRun(args, { cwd: fx.clone, json: false, verb: "setup" });
+const abandon = (args) => retireRun(args, { cwd: fx.clone, json: false, verb: "abandon" });
+const cleanup = (args) => retireRun(args, { cwd: fx.clone, json: false, verb: "cleanup" });
+const wtOf = (b) => join(fx.clone, ".worktrees", b);
+const remoteHas = (b) => spawnSync("git", ["--git-dir", fx.docsRemote, "show-ref", "--verify", "--quiet", `refs/heads/${b}`]).status === 0;
+const hasBranch = (b) => spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${b}`], { cwd: fx.clone }).status === 0;
+
+async function withDocsCommit(b) {
+  assert.equal((await setup([b])).code, 0);
+  const docs = join(wtOf(b), DOCS);
+  writeFileSync(join(docs, "note.md"), `${b}\n`);
+  fx.git(docs, "add", "note.md");
+  fx.git(docs, "commit", "-m", "docs: note");
+  return docs;
+}
+
+async function landedBranch(b, { pushDocs = false } = {}) {
+  assert.equal((await setup([b])).code, 0);
+  fx.git(wtOf(b), "commit", "--allow-empty", "-m", "work");
+  fx.git(fx.clone, "push", "origin", `${b}:main`);
+  let st = { ...readState(common(), b), stage: "landed" };
+  if (pushDocs) {
+    fx.git(join(wtOf(b), DOCS), "push", "origin", b);
+    st = { ...st, docs_branch_pushed: true };
+  }
+  writeState(common(), b, st);
+}
+
+test("abandon pushes an unpushed docs branch then removes the worktree", async () => {
+  await withDocsCommit("ab1");
+  const r = await abandon(["ab1"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(remoteHas("ab1"), true);
+  assert.equal(existsSync(wtOf("ab1")), false);
+  const st = readState(common(), "ab1");
+  assert.equal(st.stage, "abandoned");
+  assert.equal(st.docs_branch_pushed, true);
+  assert.equal(hasBranch("ab1"), true);
+  assert.deepEqual(Object.keys(r.result).sort(), ["branch", "branchDeleted", "docsBranchPushed", "remoteDocsBranchDeleted", "stage", "warnings", "worktreeRemoved"]);
+  assert.equal(r.result.worktreeRemoved, true);
+  assert.equal(r.result.branchDeleted, false);
+  assert.equal(r.result.docsBranchPushed, true);
+});
+
+test("abandon does not push a docs branch that adds nothing", async () => {
+  await setup(["ab2"]);
+  const r = await abandon(["ab2"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(remoteHas("ab2"), false);
+  assert.equal(readState(common(), "ab2").docs_branch_pushed, false);
+  assert.equal(existsSync(wtOf("ab2")), false);
+});
+
+test("abandon refuses when the push fails and keeps everything", async () => {
+  const docs = await withDocsCommit("ab3");
+  fx.git(docs, "remote", "set-url", "origin", join(fx.root, "gone.git"));
+  const r = await abandon(["ab3"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /hint: run \/sdlc:doctor$/);
+  assert.equal(existsSync(wtOf("ab3")), true);
+  assert.equal(readState(common(), "ab3").stage, "setup");
+});
+
+test("--discard-docs removes the worktree anyway and warns", async () => {
+  const docs = await withDocsCommit("ab4");
+  fx.git(docs, "remote", "set-url", "origin", join(fx.root, "gone.git"));
+  const r = await abandon(["ab4", "--discard-docs"]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.result.warnings.length > 0);
+  assert.match(r.text, /^warning: /m);
+  assert.equal(existsSync(wtOf("ab4")), false);
+  assert.equal(readState(common(), "ab4").stage, "abandoned");
+});
+
+test("abandon is refused from docs-pushed and changes nothing", async () => {
+  await setup(["ab5"]);
+  writeState(common(), "ab5", { ...readState(common(), "ab5"), stage: "docs-pushed" });
+  const r = await abandon(["ab5"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /illegal transition docs-pushed -> abandoned/);
+  assert.equal(existsSync(wtOf("ab5")), true);
+});
+
+test("abandon works from pr-open, awaiting-decision and a local landing stage", async () => {
+  for (const [b, stage] of [["s1", "pr-open"], ["s2", "awaiting-decision"], ["s3", "landing:code-merged-local"]]) {
+    await setup([b]);
+    writeState(common(), b, { ...readState(common(), b), stage });
+    const r = await abandon([b]);
+    assert.equal(r.code, 0, `${stage}: ${r.text}`);
+    assert.equal(readState(common(), b).stage, "abandoned");
+  }
+});
+
+test("abandon from a local failure works; unknown branch is refused", async () => {
+  await setup(["lf"]);
+  writeState(common(), "lf", { ...readState(common(), "lf"), stage: "failed", failed_at: "landing:docs-merged-local", reason: "x", next_action: "y" });
+  assert.equal((await abandon(["lf"])).code, 0);
+  const r = await abandon(["nope"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /no state for nope/);
+});
+
+test("--keep-worktree leaves the worktree", async () => {
+  await setup(["kw"]);
+  const r = await abandon(["kw", "--keep-worktree"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(existsSync(wtOf("kw")), true);
+  assert.equal(r.result.worktreeRemoved, false);
+  assert.equal(readState(common(), "kw").stage, "abandoned");
+});
+
+test("an adopted worktree is never removed", async () => {
+  const outside = join(fx.root, "adopted-wt");
+  fx.git(fx.clone, "worktree", "add", outside, "-b", "ad", "origin/main");
+  assert.equal((await setup(["--adopt", outside])).code, 0);
+  const r = await abandon(["ad"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(existsSync(outside), true);
+  assert.equal(r.result.worktreeRemoved, false);
+  assert.ok(r.result.warnings.some((w) => w === `adopted worktree left in place: ${outside}`));
+});
+
+test("a vanished worktree is tolerated by abandon", async () => {
+  await setup(["gone"]);
+  fx.git(fx.clone, "worktree", "remove", "--force", wtOf("gone"));
+  const r = await abandon(["gone"]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.result.warnings.some((w) => /nothing local/.test(w)));
+  assert.equal(readState(common(), "gone").stage, "abandoned");
+});
+
+test("both verbs exit 3 with the holder when the merge lock is busy", async () => {
+  await setup(["lk"]);
+  const held = acquireLock(common(), { branch: "other" });
+  assert.equal(held.ok, true);
+  try {
+    for (const run of [abandon, cleanup]) {
+      const r = await run(["lk"]);
+      assert.equal(r.code, 3);
+      assert.equal(r.result.holder.branch, "other");
+    }
+    assert.equal(readState(common(), "lk").stage, "setup");
+  } finally {
+    held.release();
+  }
+  assert.equal((await abandon(["lk"])).code, 0);
+  assert.equal(existsSync(join(common(), "sdlc-merge.lock")), false);
+});
+
+test("locked:true does not take the lock again", async () => {
+  await setup(["lk2"]);
+  const held = acquireLock(common(), { branch: "lk2" });
+  try {
+    const st = await abandonBranch({ cwd: fx.clone, branch: "lk2" }, { locked: true });
+    assert.equal(st.stage, "abandoned");
+  } finally {
+    held.release();
+  }
+});
+
+test("cleanup is refused before landed", async () => {
+  await setup(["c0"]);
+  const r = await cleanup(["c0"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /landed/);
+  assert.equal(existsSync(wtOf("c0")), true);
+});
+
+test("cleanup removes the worktree and the merged code branch", async () => {
+  await landedBranch("c1");
+  const r = await cleanup(["c1"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(existsSync(wtOf("c1")), false);
+  assert.equal(hasBranch("c1"), false);
+  assert.equal(readState(common(), "c1").stage, "cleaned");
+  assert.equal(r.result.worktreeRemoved, true);
+  assert.equal(r.result.branchDeleted, true);
+  assert.equal(r.result.remoteDocsBranchDeleted, false);
+});
+
+test("cleanup refuses and removes nothing when the branch is not merged", async () => {
+  await setup(["c2"]);
+  fx.git(wtOf("c2"), "commit", "--allow-empty", "-m", "unmerged");
+  writeState(common(), "c2", { ...readState(common(), "c2"), stage: "landed" });
+  const r = await cleanup(["c2"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /not merged/);
+  assert.equal(existsSync(wtOf("c2")), true);
+  assert.equal(hasBranch("c2"), true);
+  assert.equal(readState(common(), "c2").stage, "landed");
+});
+
+test("cleanup deletes the remote docs branch only when it was pushed", async () => {
+  await landedBranch("c3", { pushDocs: true });
+  assert.equal(remoteHas("c3"), true);
+  const r = await cleanup(["c3"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(remoteHas("c3"), false);
+  assert.equal(r.result.remoteDocsBranchDeleted, true);
+
+  await landedBranch("c4");
+  fx.git(join(wtOf("c4"), DOCS), "push", "origin", "c4");
+  const r2 = await cleanup(["c4"]);
+  assert.equal(r2.code, 0, r2.text);
+  assert.equal(remoteHas("c4"), true);
+  assert.equal(r2.result.remoteDocsBranchDeleted, false);
+});
+
+test("cleanup deletes the land ref in an existing integration docs repo and tolerates a missing one", async () => {
+  const integ = join(fx.clone, ".worktrees", "_integration", DOCS);
+  mkdirSync(join(fx.clone, ".worktrees", "_integration"), { recursive: true });
+  fx.git(fx.root, "clone", fx.docsRemote, integ);
+  await landedBranch("c5", { pushDocs: true });
+  const sha = fx.git(integ, "rev-parse", "HEAD");
+  fx.git(integ, "update-ref", `refs/sdlc/land/${stateKey("c5")}`, sha);
+  const r = await cleanup(["c5"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/sdlc/land/${stateKey("c5")}`], { cwd: integ }).status, 1);
+  assert.equal(remoteHas("c5"), false);
+  await landedBranch("c6");
+  fx.git(fx.clone, "worktree", "list");
+  const r2 = await cleanup(["c6"]);
+  assert.equal(r2.code, 0, r2.text);
+});
+
+test("cleanup leaves an adopted worktree and its branch", async () => {
+  const outside = join(fx.root, "adopted-c");
+  fx.git(fx.clone, "worktree", "add", outside, "-b", "adc", "origin/main");
+  assert.equal((await setup(["--adopt", outside])).code, 0);
+  fx.git(fx.clone, "push", "origin", "adc:main");
+  writeState(common(), "adc", { ...readState(common(), "adc"), stage: "landed" });
+  const r = await cleanup(["adc"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(existsSync(outside), true);
+  assert.equal(hasBranch("adc"), true);
+  assert.equal(r.result.branchDeleted, false);
+  assert.ok(r.result.warnings.some((w) => w === `adopted worktree left in place: ${outside}`));
+  assert.equal(readState(common(), "adc").stage, "cleaned");
+});
+
+test("cleanupBranch returns the cleaned state", async () => {
+  await landedBranch("c7");
+  const st = await cleanupBranch({ cwd: fx.clone, branch: "c7" });
+  assert.equal(st.stage, "cleaned");
+});
+
+test("usage errors and cli --json", async () => {
+  assert.equal((await abandon([])).code, 2);
+  assert.equal((await abandon(["a", "--bogus"])).code, 2);
+  assert.equal((await cleanup(["a", "--discard-docs"])).code, 2);
+  await setup(["j"]);
+  const r = spawnSync("node", [CLI, "abandon", "j", "--json"], { cwd: fx.clone, encoding: "utf8", env: process.env });
+  assert.equal(r.status, 0, r.stderr);
+  const o = JSON.parse(r.stdout);
+  assert.equal(o.stage, "abandoned");
+});

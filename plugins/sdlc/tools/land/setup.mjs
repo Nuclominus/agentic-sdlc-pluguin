@@ -38,14 +38,23 @@ function step(args, cwd) {
   return r;
 }
 
-function wireDocs(wt, cfg, branch, mainRoot) {
+function wireDocs(wt, cfg, branch, mainRoot, restore = false) {
   step(["config", "extensions.worktreeConfig", "true"], mainRoot);
   step(["submodule", "update", "--init", "--", cfg.path], wt);
   const docs = join(wt, cfg.path);
   const exists = runGit(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: docs }).code === 0;
-  step(["switch", ...(exists ? [] : ["-c"]), branch], docs);
+  let restored = false;
+  if (restore && !exists) {
+    const remoteRef = `refs/remotes/${cfg.remote}/${branch}`;
+    const has = () => runGit(["show-ref", "--verify", "--quiet", remoteRef], { cwd: docs }).code === 0;
+    if (runGit(["fetch", cfg.remote], { cwd: docs }).code === 0 && has()) {
+      step(["switch", "--no-track", "-c", branch, `${cfg.remote}/${branch}`], docs);
+      restored = true;
+    }
+  }
+  if (!restored) step(["switch", ...(exists ? [] : ["-c"]), branch], docs);
   step(["config", "--worktree", `submodule.${cfg.submoduleName}.ignore`, "all"], wt);
-  return docs;
+  return { docs, restored };
 }
 
 export async function setupWorktree({ cwd, branch = null, from = null, adopt = null }) {
@@ -117,7 +126,9 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
   let docs;
   let state;
   try {
-    docs = wireDocs(wt, cfg, branch, ctx.mainRoot);
+    const wired = wireDocs(wt, cfg, branch, ctx.mainRoot, prior?.docs_branch_pushed === true);
+    docs = wired.docs;
+    if (wired.restored) warnings.push(`restored docs branch ${branch} from ${cfg.remote}`);
     const previous = prior
       ? [...(prior.previous_attempts ?? []), { stage: prior.stage, runs: prior.runs, pr: prior.pr, history: prior.history, created_at: prior.created_at, updated_at: prior.updated_at }]
       : [];
@@ -132,7 +143,7 @@ export async function setupWorktree({ cwd, branch = null, from = null, adopt = n
     if (e instanceof Refusal) throw refuse([e.message.replace(`\n${HINT}`, ""), ...notes, HINT].join("\n"));
     throw refuse([e.message, ...notes, HINT].join("\n"));
   }
-  if (adopted) {
+  if (adopted || reuse) {
     const up = runGit(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], { cwd: ctx.mainRoot });
     if (up.code === 0 && [cfg.baseBranch, cfg.mainBranch].some((b) => up.stdout === `${cfg.remote}/${b}`)) {
       if (runGit(["branch", "--unset-upstream", branch], { cwd: ctx.mainRoot }).code === 0) {

@@ -452,3 +452,28 @@ test("adopt leaves the upstream alone when the state write fails", async () => {
   assert.equal(r.code, 1);
   assert.equal(fx.git(fx.clone, "config", "branch.up-fail.merge"), "refs/heads/main");
 });
+
+test("re-setup reusing a kept branch unsets an upstream pointing at base, warns", async () => {
+  await abandonKeepingBranch("ku");
+  fx.git(fx.clone, "branch", "--set-upstream-to=origin/main", "ku");
+  const r = await setup(["ku"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(spawnSync("git", ["config", "branch.ku.merge"], { cwd: fx.clone }).status, 1);
+  assert.ok(r.result.warnings.some((w) => /upstream/.test(w)));
+});
+
+test("re-setup after a docs push restores the docs branch from the remote", async () => {
+  await setup(["rd"]);
+  const docs = join(fx.clone, ".worktrees", "rd", DOCS);
+  writeFileSync(join(docs, "n.md"), "n\n");
+  fx.git(docs, "add", "n.md");
+  fx.git(docs, "commit", "-m", "docs: n");
+  fx.git(docs, "push", "origin", "rd");
+  const tip = fx.git(docs, "rev-parse", "HEAD");
+  writeState(common(), "rd", { ...readState(common(), "rd"), stage: "abandoned", docs_branch_pushed: true });
+  fx.git(fx.clone, "worktree", "remove", "--force", join(fx.clone, ".worktrees", "rd"));
+  const r = await setup(["rd"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(fx.git(join(fx.clone, ".worktrees", "rd", DOCS), "rev-parse", "HEAD"), tip);
+  assert.ok(r.result.warnings.some((w) => /restored docs branch rd from origin/.test(w)));
+});
