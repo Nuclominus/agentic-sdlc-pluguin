@@ -5,7 +5,8 @@
 // Paths resolve against the CONSUMER's project cwd (where docs/plans/<slug>/ lives);
 // only the script itself is loaded from the plugin root. Imports node builtins +
 // the sibling renderer only — no ajv/yaml, so no node_modules on a consumer install.
-import { resolve, join } from "node:path";
+import { resolve, join, sep } from "node:path";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { listArchivedRuns, materializeArchivedRun } from "../land/archive-read.mjs";
@@ -34,7 +35,9 @@ if (cmd !== "report") {
     if (!existsSync(join(dir, "_telemetry.json"))) {
       const archived = listArchivedRuns(root).filter((a) => a.slug === target).at(-1);
       if (archived) {
-        dir = join(tmpdir(), "sdlc-archived-run", archived.slug.replace(/[^A-Za-z0-9._-]/g, "_"));
+        const base = resolve(tmpdir(), "sdlc-archived-run");
+        dir = join(base, createHash("sha256").update(archived.name).digest("hex").slice(0, 16));
+        if (!resolve(dir).startsWith(base + sep)) throw new Error("refusing to render outside the archived-run temp dir");
         rmSync(dir, { recursive: true, force: true });
         mkdirSync(dir, { recursive: true });
         materializeArchivedRun(archived, dir);

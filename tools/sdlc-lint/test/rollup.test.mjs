@@ -348,6 +348,32 @@ describe("archived runs from the docs repo", () => {
     }
   });
 
+  test("a local run lacking started_at is not double counted with its archived copy", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, { "2026-11-30-nd": { slug: "nd", started: "2026-11-30T10:00:00Z" } });
+    const dir = join(fx.clone, "docs", "plans", "nd");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "_telemetry.json"), JSON.stringify({ task_slug: "nd", phases: [{ phase: "a" }] }));
+    assert.equal(rollupWorkspace(fx.clone).agg.run_count, 1);
+  });
+
+  test("a failed submodule init leaves no half-initialised docs dir in the integration worktree", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "r1");
+    const bin = join(fx.root, "kill-bin");
+    mkdirSync(bin);
+    const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" submodule update "*) mkdir -p "${DOCS}" && echo "gitdir: /nowhere" > "${DOCS}/.git"; exit 1;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:${saved}`;
+    try {
+      await archive("r1", "feat/a");
+    } finally {
+      process.env.PATH = saved;
+    }
+    assert.equal(existsSync(join(fx.clone, ".worktrees", "_integration", DOCS, ".git")), false);
+  });
+
   test("missing archive is not an error", async () => {
     localRun("only-local", 1);
     const { agg, warnings } = rollupWorkspace(fx.clone);

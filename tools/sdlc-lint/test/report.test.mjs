@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { realpathSync, readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { mkdirSync, realpathSync, readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { landHarness } from "./helpers/land-harness.mjs";
 import { writeSealedRun } from "./helpers/archived-runs.mjs";
 import { run as archiveVerb } from "../../../plugins/sdlc/tools/land/archive.mjs";
+import { publishArchiveDirs } from "./helpers/archived-runs.mjs";
 import { renderReport, renderReportFile } from "../lib/report.mjs";
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "report-basic");
@@ -415,6 +416,23 @@ describe("archived runs", () => {
     assert.equal(a, b);
     assert.ok(a.startsWith(tmpdir()) || a.startsWith(realpathSync(tmpdir())));
   });
+
+  for (const evil of ["..", ".", "a/../..", "../../x"]) {
+    test(`a hostile archived slug ${JSON.stringify(evil)} cannot escape the render dir`, async () => {
+      await setup(["feat/a"]);
+      publishArchiveDirs(fx, { "2026-11-30-evil": { slug: evil, started: "2026-11-30T10:00:00Z" } });
+      const tmp = join(fx.root, "scratch-tmp");
+      mkdirSync(tmp, { recursive: true });
+      const sentinel = join(tmp, "sentinel");
+      writeFileSync(sentinel, "x");
+      const r = spawnSync("node", [CLI, "report", evil, "--json"], { cwd: fx.clone, encoding: "utf8", env: { ...process.env, TMPDIR: tmp } });
+      const out = JSON.parse(r.stdout);
+      assert.equal(out.ok, true, r.stdout + r.stderr);
+      assert.ok(existsSync(sentinel));
+      assert.ok(existsSync(tmp));
+      assert.ok(out.html_path.startsWith(join(realpathSync(tmp), "sdlc-archived-run") + "/"), out.html_path);
+    });
+  }
 
   test("an unknown slug still fails with the usual error", async () => {
     await setup(["feat/a"]);

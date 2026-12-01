@@ -1,7 +1,7 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { runGit, projectContext, NON_INTERACTIVE } from "./git.mjs";
+import { runGit, projectContext, NON_INTERACTIVE, NON_INTERACTIVE_CLONE } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { readState, stateKey } from "./state.mjs";
 import { acquireLock, stillHeld } from "./lock.mjs";
@@ -356,7 +356,7 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC }, sea
   if (!lock.ok) return defer(new LockBusy(lock.holder).message);
   const I = integrationOf(ctx, cfg, own?.branch ?? "archive");
   try {
-    prepareIntegration(I, NON_INTERACTIVE);
+    prepareIntegration(I, NON_INTERACTIVE_CLONE);
     const items = [...interimItems(ctx.commonDir), ...(own ? [own] : [])];
     let placed = [];
     let flips = [];
@@ -444,7 +444,7 @@ export function setRunStatus({ cwd, slug, slugs, status, branch = null, lock = n
   if (!held.ok) throw new LockBusy(held.holder);
   const I = integrationOf(ctx, cfg, branch ?? "archive");
   try {
-    prepareIntegration(I, NON_INTERACTIVE);
+    prepareIntegration(I, NON_INTERACTIVE_CLONE);
     let marked = [];
     const write = () => {
       marked = [];

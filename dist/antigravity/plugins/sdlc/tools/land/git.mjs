@@ -2,10 +2,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
-export const NON_INTERACTIVE = {
-  env: { GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes", GIT_ASKPASS: "" },
-  timeout: 20000,
-};
+const UNATTENDED_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes", GIT_ASKPASS: "" };
+export const NON_INTERACTIVE = { env: UNATTENDED_ENV, timeout: 20000 };
+// A kill mid-clone leaves a half-initialised submodule, so clone-like calls get a long leash.
+export const NON_INTERACTIVE_CLONE = { env: UNATTENDED_ENV, timeout: 300000 };
 
 export function runGit(args, { cwd, env, timeout } = {}) {
   const r = spawnSync("git", args, { cwd, env: env ? { ...process.env, ...env } : process.env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...(timeout ? { timeout, killSignal: "SIGKILL" } : {}) });

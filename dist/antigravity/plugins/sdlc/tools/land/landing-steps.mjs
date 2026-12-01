@@ -1,5 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, realpathSync, rmSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { runGit } from "./git.mjs";
 import { stateKey } from "./state.mjs";
 import { Refusal } from "./errors.mjs";
@@ -87,7 +87,14 @@ export function prepareIntegration(I, opts) {
   }
   if (isRepo(I.docs)) runGit(["merge", "--abort"], { cwd: I.docs });
   resetCode(I);
-  if (!isRepo(I.docs)) git("integration", ["submodule", "update", "--init", "--", I.cfg.path], I.int, opts);
+  if (!isRepo(I.docs)) {
+    try {
+      git("integration", ["submodule", "update", "--init", "--", I.cfg.path], I.int, opts);
+    } catch (e) {
+      if (isOurDetachedWorktree(I) && real(I.docs).startsWith(real(I.int) + sep)) rmSync(I.docs, { recursive: true, force: true });
+      throw e;
+    }
+  }
   fetchDocs(I, opts);
   resetDocs(I);
 }

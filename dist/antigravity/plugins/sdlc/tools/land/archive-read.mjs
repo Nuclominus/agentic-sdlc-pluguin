@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { NON_INTERACTIVE, runGit } from "./git.mjs";
 
@@ -95,11 +95,13 @@ export function listArchivedRuns(cwd, { warn = () => {} } = {}) {
 }
 
 export function materializeArchivedRun(entry, destDir) {
+  const base = resolve(destDir);
+  const inside = (p) => resolve(p).startsWith(base + sep);
   const ls = runGit(["ls-tree", "--name-only", entry.ref, `${entry.dir}/`], { cwd: entry.docs });
   for (const p of ls.stdout.split("\n").filter(Boolean)) {
     const name = posix.basename(p);
     if (!/^(_telemetry\.json|\d\d-.*\.md|run\.md)$/.test(name)) continue;
     const r = runGit(["show", `${entry.ref}:${p}`], { cwd: entry.docs });
-    if (r.code === 0) writeFileSync(join(destDir, name), r.stdout + "\n");
+    if (r.code === 0 && inside(join(destDir, name))) writeFileSync(join(destDir, name), r.stdout + "\n");
   }
 }
