@@ -6,7 +6,9 @@ argument-hint: "[setup <branch>|status [<branch>]|abandon <branch>|cleanup <bran
 # /sdlc:land
 
 Thin wrapper over the deterministic land CLI (ADR-0044). Run from the project root. Every verb
-takes `--json` (one object); relay the script output, do not paraphrase it away.
+takes `--json` (one object). Run `land`, `abandon`, `cleanup` and `setup` with `--json` so the
+`error` and `holder` fields can be read; run `status` (list form and `--handoff`) in text mode and
+show its output as-is.
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" <verb> …
@@ -46,9 +48,11 @@ flags the user typed; never invent flags.
 ## Exit codes
 
 - `0` ok: show the output.
-- `1` refused or failed: show `error`, and `next_action` when present.
-- `2` usage error: show the usage line the script printed.
-- `3` lock busy: show the holder (branch, pid, host, started_at) and suggest `--wait <sec>`.
+- `1` refused or failed: show `error` (its `next:` line is the next step); the handoff shown
+  afterwards repeats it.
+- `2` usage error: show the usage line (under `--json` it comes back in `error`).
+- `3` lock busy: read `holder.branch`, `holder.pid`, `holder.host`, `holder.started_at` from the
+  JSON, show them, and suggest `--wait <sec>`.
 
 ## Non-interactive sessions
 
