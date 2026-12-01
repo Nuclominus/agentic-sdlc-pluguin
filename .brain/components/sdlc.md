@@ -113,8 +113,8 @@ control neither, a constraint stated in Step 0a-1 and enforced doc-wide by sdlc-
 - `plugins/sdlc/skills/ask/SKILL.md` + `plugins/sdlc/agents/project-researcher.md` (project Q&A) and
   `plugins/sdlc/hooks/researcher-readonly-guard.sh` (its read-only guard)
 - `plugins/sdlc/tools/land/` (docs-repo mode: per-branch state machine, global merge lock,
-  `docs_repo` config, verb dispatcher; `setup`, `mark` and `doctor` are implemented, `land`,
-  `status`, `abandon` and `cleanup` arrive with the rest of the K3 series, see
+  `docs_repo` config, verb dispatcher; `setup`, `mark`, `doctor`, `land`, `abandon` and
+  `cleanup` are implemented, `status` arrives with the rest of the K3 series, see
   [[architecture/docs-repo-worktrees]])
 - `tools/sdlc-lint/lib/read-discipline.mjs`
 - `tools/sdlc-lint/lib/plugin-paths.mjs`
