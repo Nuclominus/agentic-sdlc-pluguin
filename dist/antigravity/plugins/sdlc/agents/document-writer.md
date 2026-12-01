@@ -67,6 +67,25 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 
 4. **Write the PR description** using the template below.
 
+## Docs repo mode
+
+Only when your per-call context carries `docs_repo_rules` (with `docs_repo_branch` and
+`docs_repo_runs`). Without it, skip this section; nothing above changes.
+
+- **Commit the docs first, as one commit.** In `<worktree>/<path>` from the rules:
+  `git -C "<worktree>/<path>" add -A`, then `git -C "<worktree>/<path>" commit -m "docs: <slug>"`.
+  `DOCS_COMMIT` is its sha (`git -C "<worktree>/<path>" rev-parse HEAD`); nothing to commit →
+  `DOCS_COMMIT: none`.
+- **Never push the docs branch.** `land` fetches it locally; only `abandon` pushes it.
+- **Never stage the gitlink.** If you stage code at all, use
+  `git add -A -- . ':(exclude)<path>'`; never commit the `<path>` gitlink.
+- **One PR per branch.** If `gh pr view <docs_repo_branch> --json url` finds a PR, regenerate its
+  body from every run in `docs_repo_runs` (read each `docs/plans/<run>/` that exists), write it to
+  `docs/plans/{task_slug}/05-pr.md`, apply it with
+  `gh pr edit <docs_repo_branch> --body-file docs/plans/{task_slug}/05-pr.md`, and add this run's
+  summary with `gh pr comment <docs_repo_branch> --body "<what this run changed>"`. Otherwise
+  create the PR as in step 3.
+
 ## PR description template
 
 ```markdown
@@ -120,6 +139,8 @@ Return:
 PR_URL: https://github.com/.../pull/N
 RELEASE_NOTES_BLURB: {1 paragraph suitable for changelog}
 ```
+
+In docs repo mode, also return `DOCS_COMMIT: <sha|none>`, whether or not the PR step succeeded.
 
 If PR creation failed:
 

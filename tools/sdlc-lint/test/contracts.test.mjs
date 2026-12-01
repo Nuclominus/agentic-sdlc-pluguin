@@ -185,3 +185,24 @@ test("every-dispatch is rejected on a requires it cannot evaluate", () => {
   assert.equal(contracts.some((c) => c.id === "wrong-requires"), false);
   assert.ok(errors.some((e) => /wrong-requires/.test(e) && /agent_prompt/.test(e)), errors.join("; "));
 });
+
+test("the orchestrator drives the docs-repo land CLI at each stage it owns (ADR-0044)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  for (const re of [
+    /land\/cli\.mjs"?\s+setup --adopt/,
+    /land\/cli\.mjs"?\s+mark <branch> in-progress --run/,
+    /mark <branch> docs-committed/,
+    /mark <branch> pr-open --pr/,
+    /mark <branch> awaiting-decision/,
+    /land\/cli\.mjs"?\s+status <branch> --handoff/,
+    /land\/cli\.mjs"?\s+land <branch>/,
+  ]) assert.match(text, re);
+  assert.match(text, /\| `docs_repo` \| `CONTEXT\.docs_repo`/);
+});
+
+test("document-writer regenerates an existing PR and comments per run in docs-repo mode (ADR-0044 D24)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/agents/document-writer.md"), "utf8");
+  assert.match(text, /gh pr edit/);
+  assert.match(text, /gh pr comment/);
+  assert.match(text, /DOCS_COMMIT: <sha\|none>/);
+});
