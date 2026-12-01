@@ -32,7 +32,7 @@ const isPlainObject = (x) => x != null && typeof x === "object" && !Array.isArra
  * not. An override REPLACES the recipe's number; it is never combined with it, because a
  * "safest of the two" rule would silently ignore half of what the project asked for.
  */
-export function resolveCostCap({ recipe, workflowName, costCaps = {} } = {}) {
+export function resolveCostCap({ recipe, workflowName, costCaps = {}, multiplier = 1 } = {}) {
   let value = recipe?.caps?.max_total_cost_usd;
   if (typeof value !== "number") value = null;
   let source = "recipe";
@@ -44,7 +44,14 @@ export function resolveCostCap({ recipe, workflowName, costCaps = {} } = {}) {
     value = costCaps["*"];
     source = "project:*";
   }
-  return { cost_cap: value ?? null, cost_cap_source: source };
+  value = value ?? null;
+  if (multiplier === 1 || value == null) return { cost_cap: value, cost_cap_source: source };
+  return { cost_cap: Number((value * multiplier).toFixed(2)), cost_cap_source: source, cost_cap_unscaled: value, cost_cap_multiplier: multiplier };
+}
+
+export function renderCapMultiplierPrint({ cost_cap, cost_cap_unscaled, cost_cap_multiplier }, policyName) {
+  if (cost_cap_multiplier === undefined) return null;
+  return `🔧 Cost cap scaled ×${cost_cap_multiplier} by policy '${policyName}': ${cost_cap} (was ${cost_cap_unscaled})`;
 }
 
 /** The verbatim 1d-0 line — printed only when the project, not the recipe, decided the cap. */
@@ -235,7 +242,7 @@ const money = (n) => `$${(n ?? 0).toFixed(2)}`;
 const moneyOrDash = (n, known) => (known ? money(n) : "$—");
 
 /** 1d-2 — the human dry-run block. Segments concatenate; only `‖ parallel` is exclusive. */
-export function renderDryRun({ estimate: est, slots, stack, workflow, autoselected, skipRules = [], skipWithheld = [], cap, healEnabled, healBlocks = 0, resume = null }) {
+export function renderDryRun({ estimate: est, slots, stack, workflow, policy = null, autoselected, skipRules = [], skipWithheld = [], cap, healEnabled, healBlocks = 0, resume = null }) {
   // `slots` counts RECIPE entries; the rows below count DISPATCHES, and a
   // parallel group is one of the former and several of the latter. Printing
   // `Phases (7):` over eight numbered rows made the header contradict the list
@@ -244,7 +251,7 @@ export function renderDryRun({ estimate: est, slots, stack, workflow, autoselect
   const dispatches = est.rows.length;
   const lines = [
     "🔎 DRY RUN — no agents dispatched, no code written.",
-    `Stack: ${stack} | Workflow: ${workflow}${autoselected ? " (auto-selected)" : ""}`,
+    `Stack: ${stack} | Workflow: ${workflow}${autoselected ? " (auto-selected)" : ""}${policy ? ` | Policy: ${policy}` : ""}`,
   ];
   // Gated on what was actually resumed, not on the flag being present. A `--resume` whose slug
   // found no checkpoints prices a full run, and announcing that as `⏭ Resume: … 0 of 6 complete`
@@ -299,7 +306,7 @@ export function renderDryRun({ estimate: est, slots, stack, workflow, autoselect
  * ESTIMATE, while `cap_status` in _telemetry.json records what enforcement actually did. One
  * key carrying two vocabularies would force every CI consumer to disambiguate them.
  */
-export function renderHeadlessDryRun({ estimate: est, slots, workflow, cap, resumed = false, reenterAt = null }) {
+export function renderHeadlessDryRun({ estimate: est, slots, workflow, cap, resumed = false, reenterAt = null, policy = null }) {
   const v = capVerdict(est.expected_total, cap, { unpriced: est.unpriced, priced: est.priced_rows });
   // `null`, never `0`. A machine consumer cannot tell a genuinely free run from
   // one nothing could price, and this line is what CI gates on — the same rule
@@ -308,6 +315,7 @@ export function renderHeadlessDryRun({ estimate: est, slots, workflow, cap, resu
   const payload = {
     dry_run: true,
     workflow,
+    ...(policy ? { policy } : {}),
     phases: slots,
     estimated_cost_usd: anyPriced ? Number(est.expected_total.toFixed(2)) : null,
     worst_case_usd: anyPriced ? Number(est.worst_total.toFixed(2)) : null,

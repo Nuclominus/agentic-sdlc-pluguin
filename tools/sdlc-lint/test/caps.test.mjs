@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  resolveCostCap, renderCapOverridePrint, priceBaseline, resolveTier, expandRows,
+  resolveCostCap, renderCapOverridePrint, renderCapMultiplierPrint, priceBaseline, resolveTier, expandRows,
   estimate, capVerdict, renderDryRun, renderHeadlessDryRun,
 } from "../../../plugins/sdlc/tools/resolve/caps.mjs";
 import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
@@ -58,6 +58,27 @@ test("a missing key is NOT an override", () => {
 
 test("a recipe with no cap at all resolves to uncapped", () => {
   assert.equal(resolveCostCap({ recipe: { name: "x" }, workflowName: "x" }).cost_cap, null);
+});
+
+test("a policy multiplier scales the resolved cap after the project override", () => {
+  const recipe = { caps: { max_total_cost_usd: 19.75 } };
+  const plain = resolveCostCap({ recipe, workflowName: "android-feature", multiplier: 2 });
+  assert.equal(plain.cost_cap, 39.5);
+  assert.equal(plain.cost_cap_source, "recipe");
+  assert.equal(plain.cost_cap_unscaled, 19.75);
+  assert.equal(renderCapMultiplierPrint(plain, "goal"), "🔧 Cost cap scaled ×2 by policy 'goal': 39.5 (was 19.75)");
+
+  const overridden = resolveCostCap({ recipe, workflowName: "android-feature", costCaps: { "android-feature": 8 }, multiplier: 1.5 });
+  assert.equal(overridden.cost_cap, 12, "the project's number is what gets scaled");
+  assert.equal(overridden.cost_cap_source, "project:android-feature");
+});
+
+test("a multiplier of 1, or an uncapped run, leaves the cap and its shape untouched", () => {
+  const recipe = { caps: { max_total_cost_usd: 4.25 } };
+  assert.deepEqual(resolveCostCap({ recipe, workflowName: "x", multiplier: 1 }), { cost_cap: 4.25, cost_cap_source: "recipe" });
+  const uncapped = resolveCostCap({ recipe: {}, workflowName: "x", multiplier: 2 });
+  assert.deepEqual(uncapped, { cost_cap: null, cost_cap_source: "recipe" });
+  assert.equal(renderCapMultiplierPrint(uncapped, "goal"), null);
 });
 
 test("pricing uses the registry's own rates and the cache-write multiplier", () => {

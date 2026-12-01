@@ -27,6 +27,22 @@ The resolved tier is reported as `workflow.tier` in the plan JSON (`--workflow`,
 `active_workflow`, `auto`, `profile_default`, `fallback`), alongside `workflow.available` — the
 sorted, deduped set of recipe names this consumer could name.
 
+### Orchestration policy (ADR-0045)
+
+After the phases resolve, the policy resolves (`plugins/sdlc/tools/resolve/policy.mjs`):
+
+1. **Name.** `--policy=NAME`, then `active_policy` in sdlc.local.yaml, then `standard`. A bare
+   `--policy` or `--policy NAME` halts and asks for `--policy=NAME`.
+2. **File.** `<project>/.sdlc/sdlc-policies/NAME.yaml` shadows `{plugin}/policies/NAME.yaml`. Two
+   plugins shipping the same name halt as ambiguous. `standard` resolves with no file at all.
+3. **Validate** against `schemas/policy.schema.json`.
+4. **`requires_phases`** is checked against the resolved phases (after extras and skips). If one
+   is missing, the run halts and names the recipes that run them.
+5. **Merge** each knob policy → recipe → built-in default. `review.max_rounds` overrides the
+   review phase's `loop.max_rounds`, and `security.min_severity` overrides the `gate` that follows
+   `security`, in `workflow.resolved_phases` itself. The full result is `plan.policy`, with
+   `sources`.
+
 Search path — workflow recipes are discovered from **two sources**: project-local recipes in the
 current project, and recipes shipped across **all installed plugins** (the same aggregation pattern
 used for `manifest.yaml` and `runtime-dependencies.json`). Glob both:

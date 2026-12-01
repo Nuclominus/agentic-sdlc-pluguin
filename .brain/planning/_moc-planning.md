@@ -13,3 +13,4 @@
 - [[planning/h6-hook-deterministic-tail]] — H6 implementation spec: a Stop hook seals a finished run
 - [[planning/i1-agents-in-core]] — I1 track note: agents move to the core, foundations carry `role_expertise`; PR ledger + expertise-coverage table
 - [[planning/j1-multi-host]] — J1 track note: one SSOT, emitted host packages for Antigravity and Codex; measured host facts + the open dispatch risk
+- [[planning/l1-orchestration-policies]] — L1 track note: orchestration policies (recipe × policy), `goal` values + PR ledger (ADR-0045)

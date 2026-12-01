@@ -37,7 +37,7 @@ const rest = argv.slice(1).join(" ");
 const jsonOut = argv.includes("--json");
 
 function usage() {
-  console.error("usage: cli.mjs plan [--json [--digest]] [--dry-run] [--workflow=NAME] [--no-auto-workflow]");
+  console.error("usage: cli.mjs plan [--json [--digest]] [--dry-run] [--workflow=NAME] [--policy=NAME] [--no-auto-workflow]");
   console.error("                    [--brief=<path>] [--force-preflight] [--skills <csv>] [--no-skip-rules] [--force-ba]");
   console.error("                    [--base-ref <ref>] [--mode tree|installed]");
   console.error("       cli.mjs expertise --role <name> [--json] [--stack=NAME] [--mode tree|installed]");

@@ -52,6 +52,37 @@ extensions:                       # Project Extension Manifest — per-agent Ski
       policy: mandatory             # mandatory | recommended (default)
 ```
 
+## Orchestration policy (`active_policy:`)
+
+A recipe decides *which* phases run. A **policy** decides *how control passes between them*:
+review threshold and rounds, the test phase's exit condition, whether security loops back to
+development, what QA does on a finding, and what happens on a cap or a stall (ADR-0045).
+
+```yaml
+active_policy: goal     # default for this project; --policy=NAME on the command line wins
+```
+
+Precedence: `--policy=NAME` → `active_policy` → `standard`. `standard` sets nothing and is exactly
+the pre-policy behaviour. Policies are discovered from `plugins/*/policies/*.yaml` and from
+`.sdlc/sdlc-policies/*.yaml`; a project file shadows a plugin one of the same name. Each knob
+resolves **policy → recipe → built-in default**:
+
+```yaml
+# .sdlc/sdlc-policies/strict.yaml — every key optional; schema: schemas/policy.schema.json
+name: strict
+requires_phases: [review, test]     # refuse a recipe that does not run them
+review:   { max_rounds: 5, min_severity: low }        # Critical→critical, Important→high, Suggestion→low
+test:     { max_rounds: 3, require: { failing: 0, uncovered: 0, skipped: 0 }, allow_waived: true }
+security: { mode: loop, max_rounds: 3, min_severity: low }   # gate (default) | loop
+qa:       { on_findings: ask }                         # record (default) | ask | loop
+global:   { on_cap: ask, stall_detection: true, cost_cap_multiplier: 2 }
+```
+
+The resolved values are in `plan --json` under `policy`, with a `sources` map saying which layer
+each one came from. `review.max_rounds` and `security.min_severity` are also written into the
+recipe's own `loop` and `gate` fields in `workflow.resolved_phases`, so the dry run prices them.
+`cost_cap_multiplier` scales the cap after any `cost_caps` override.
+
 ## Project Extension Manifest (`extensions:`)
 
 Extend the SDLC process **without editing any plugin**. The `extensions.skills` array maps
@@ -196,7 +227,7 @@ WARN: .sdlc/sdlc.local.yaml: unknown key 'skip_phase' — ignored. Supported: ac
 ```
 
 A typo used to be ignored in complete silence, which is how a dead `frameworks:` block read as
-honoured for seven releases. The supported set is exactly: `active_workflow`,
+honoured for seven releases. The supported set is exactly: `active_policy`, `active_workflow`,
 `base_branch`, `convention_skills_extra`, `cost_caps`, `default_variant`, `docs_repo`,
 `extensions`, `extra_phase_prompts`, `frameworks`, `heal_checks`, `phase_command_overrides`,
 `post_pipeline_checks`, `skip_phases`, `worktrees_dir`.
