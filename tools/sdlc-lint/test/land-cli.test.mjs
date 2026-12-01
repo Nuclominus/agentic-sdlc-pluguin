@@ -48,6 +48,7 @@ test("importing cli.mjs does not exit and exposes VERBS", async () => {
   assert.deepEqual(VERBS, {
     setup: "setup.mjs", mark: "mark.mjs", land: "land.mjs", status: "status.mjs",
     abandon: "retire.mjs", cleanup: "retire.mjs", doctor: "doctor.mjs", archive: "archive.mjs",
+    "migrate-runs": "migrate-runs.mjs",
   });
 });
 

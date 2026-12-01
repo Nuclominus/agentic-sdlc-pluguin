@@ -1,6 +1,6 @@
 ---
 description: Land, abandon or clean up a feature branch that keeps its docs in the docs repo submodule worktree; show per-branch status and handoff. Deterministic script, no LLM tokens.
-argument-hint: "[setup <branch>|status [<branch>]|abandon <branch>|cleanup <branch>|<branch>] [--json]"
+argument-hint: "[setup <branch>|status [<branch>]|abandon <branch>|cleanup <branch>|migrate-runs [--from <dir>] [--apply]|<branch>] [--json]"
 ---
 
 # /sdlc:land
@@ -23,6 +23,7 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" <verb> …
 | `/sdlc:land status [<branch>] [--all] [--handoff]` | `status …` |
 | `/sdlc:land abandon <branch> [--keep-worktree] [--discard-docs] [--discard-changes]` | `abandon …`, then `status <branch> --handoff` |
 | `/sdlc:land cleanup <branch>` | `cleanup <branch>` after confirmation |
+| `/sdlc:land migrate-runs [--from <dir>] [--apply]` | `migrate-runs [--from <dir>]` (dry run), then `migrate-runs [--from <dir>] --apply --json` only after confirmation |
 | `/sdlc:land` (no arguments) | `status` (list form), then ask which branch |
 
 `mark` and `doctor` are not exposed as verbs (the orchestrator and `/sdlc:doctor` own them); the
@@ -60,11 +61,22 @@ names it.
 - After `abandon`, success or failure, show `status <branch> --handoff` again.
 - `cleanup` deletes branches: in an interactive session, confirm before running it.
 
+## Migrating the legacy run layout
+
+`migrate-runs` moves run records kept inside the docs repo behind a committed `docs/plans` symlink
+into the run archive (ADR-0044 D36). Without `--apply` it is a dry run that lists every move and
+changes nothing: always run it first and show its output as-is. Then ask for confirmation, naming
+the three changes `--apply` makes: one pushed commit on the docs main branch (copies plus removals),
+a local unpushed commit on the main checkout's current branch removing the `docs/plans` symlink, and
+a submodule checkout in place of each symlinked submodule in clean worktrees. Run `--apply` only on
+a yes; add `--apply` yourself only then, and pass `--from` only when the user typed it.
+
 ## Exit codes
 
 - `0` ok: for `land`, `abandon`, `cleanup` and `setup`, summarise the JSON for the user (`land`:
   its `steps` and final `stage`; `setup`: `worktree`, `docsPath`, `stage`; `abandon` and `cleanup`:
-  `stage`) and list every entry of `warnings` verbatim (a `cleanup refused:` warning from `land`
+  `stage`; `migrate-runs --apply`: `moves`, `commit`, `code_commit`, `worktrees.replaced` and
+  `worktrees.skipped`, plus every `errors` entry) and list every entry of `warnings` verbatim (a `cleanup refused:` warning from `land`
   appears only there). For `status`, show the output.
 - `1` refused or failed: show `error`. A land failure ends `error` with a `next:` line (if present,
   it is the next step); a refusal has none. The handoff shown afterwards carries the last failure
@@ -76,4 +88,4 @@ names it.
 ## Non-interactive sessions
 
 In a headless run or a subagent never block on a question. Print the exact commands this command
-would run, in order, and stop. Never pass `--discard-docs` or `--discard-changes`.
+would run, in order, and stop. Never pass `--discard-docs`, `--discard-changes` or `migrate-runs --apply`.

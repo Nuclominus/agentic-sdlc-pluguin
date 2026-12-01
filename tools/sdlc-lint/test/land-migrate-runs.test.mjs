@@ -1,0 +1,279 @@
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, lstatSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { makeFixture } from "./helpers/git-fixture.mjs";
+import { seedLegacyLayout, publishLegacyRuns } from "./helpers/legacy-layout.mjs";
+import { run as migrateVerb } from "../../../plugins/sdlc/tools/land/migrate-runs.mjs";
+import { VERBS } from "../../../plugins/sdlc/tools/land/cli.mjs";
+import { acquireLock } from "../../../plugins/sdlc/tools/land/lock.mjs";
+import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
+
+const VAULT = ".obsidian-vault";
+let fx;
+let L;
+const saved = {};
+
+beforeEach(() => {
+  fx = makeFixture({ docsPath: VAULT });
+  const env = {
+    HOME: join(fx.root, "home"), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.file.allow", GIT_CONFIG_VALUE_0: "always",
+    GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.com",
+    GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.com",
+  };
+  for (const [k, v] of Object.entries(env)) {
+    saved[k] = process.env[k];
+    process.env[k] = v;
+  }
+  mkdirSync(join(fx.clone, ".sdlc"), { recursive: true });
+  writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), `docs_repo:\n  path: ${VAULT}\n`);
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  fx.cleanup();
+});
+
+const migrate = (args, cwd = fx.clone) => migrateVerb(args, { cwd, json: false, verb: "migrate-runs" });
+const docsR = (...a) => fx.git(fx.root, "--git-dir", fx.docsRemote, ...a);
+const codeR = (...a) => fx.git(fx.root, "--git-dir", fx.codeRemote, ...a);
+const onMain = (p) => docsR("show", `main:${p}`);
+const hasOnMain = (p) => {
+  try {
+    docsR("cat-file", "-e", `main:${p}`);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const isLink = (p) => {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+const frontmatter = (md) => parseYaml(/^---\n([\s\S]*?)\n---\n/.exec(`${md}\n`)[1]);
+const integration = () => join(fx.clone, ".worktrees", "_integration");
+const snapshot = () => ({
+  docs: docsR("rev-parse", "main"),
+  code: codeR("rev-parse", "main"),
+  head: fx.git(fx.clone, "rev-parse", "HEAD"),
+  status: fx.git(fx.clone, "status", "--porcelain"),
+});
+
+test("migrate-runs is a registered verb", () => {
+  assert.equal(VERBS["migrate-runs"], "migrate-runs.mjs");
+});
+
+test("--dry-run changes nothing and lists every move", async () => {
+  L = seedLegacyLayout(fx, VAULT);
+  const before = snapshot();
+  for (const args of [["--dry-run"], []]) {
+    const r = await migrate(args);
+    assert.equal(r.code, 0, r.text);
+    assert.equal(r.result.apply, false);
+    assert.equal(r.result.source, "pipeline");
+    assert.deepEqual(r.result.moves.map((m) => [m.from, m.to]), [
+      ["pipeline/add-billing", "sdlc/runs/2026-10-05-add-billing"],
+      ["pipeline/fix-crash", "sdlc/runs/2026-09-12-fix-crash"],
+    ]);
+    assert.deepEqual(r.result.moves.map((m) => m.date_source), ["telemetry", "commit"]);
+    assert.deepEqual(r.result.moves.map((m) => m.journal_entries), [1, 1]);
+    assert.equal(r.result.journal.action, "remove");
+    assert.equal(r.result.code_repo.action, "remove-symlink");
+    assert.deepEqual(r.result.worktrees.replace.map((w) => w.worktree), [L.wtLegacy]);
+    assert.deepEqual(r.result.worktrees.skipped.map((w) => w.worktree), [L.wtDirty]);
+    assert.match(r.text, /move pipeline\/add-billing -> sdlc\/runs\/2026-10-05-add-billing/);
+    assert.match(r.text, /move pipeline\/fix-crash -> sdlc\/runs\/2026-09-12-fix-crash/);
+    assert.match(r.text, /docs\/plans symlink/);
+    assert.match(r.text, /--apply/);
+  }
+  assert.deepEqual(snapshot(), before);
+  assert.ok(isLink(join(fx.clone, "docs", "plans")));
+  assert.ok(isLink(join(L.wtLegacy, VAULT)));
+  assert.equal(existsSync(integration()), false);
+});
+
+test("--dry-run and --apply together is a usage error", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  assert.equal((await migrate(["--dry-run", "--apply"])).code, 2);
+  assert.equal((await migrate(["extra"])).code, 2);
+});
+
+test("runs moved to sdlc/runs/<date>-<slug> with run.md", async () => {
+  seedLegacyLayout(fx, VAULT);
+  const before = docsR("rev-parse", "main");
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.pushed, true);
+  assert.equal(docsR("rev-parse", "main^"), before, "exactly one docs commit");
+  assert.equal(r.result.commit, docsR("rev-parse", "main"));
+  const status = docsR("show", "--no-renames", "--name-status", "--format=", "main").split("\n");
+  assert.ok(status.includes("A\tsdlc/runs/2026-10-05-add-billing/01-analysis.md"), "copy is added");
+  assert.ok(status.includes("D\tpipeline/add-billing/01-analysis.md"), "source is removed in the same commit");
+  const fm = frontmatter(onMain("sdlc/runs/2026-10-05-add-billing/run.md"));
+  assert.equal(fm.slug, "add-billing");
+  assert.equal(String(fm.date), "2026-10-05");
+  assert.equal(fm.status, "sealed");
+  assert.equal(fm.phases, 2);
+  assert.equal(String(frontmatter(onMain("sdlc/runs/2026-09-12-fix-crash/run.md")).date), "2026-09-12");
+  assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/01-analysis.md"), "facts of add-billing");
+  assert.ok(hasOnMain("sdlc/runs/2026-10-05-add-billing/_telemetry.json"));
+  assert.ok(hasOnMain("sdlc/runs/2026-09-12-fix-crash/02-dev.md"));
+  assert.equal(hasOnMain("sdlc/runs/2026-10-05-add-billing/.checkpoint/_sealed"), false);
+  assert.equal(hasOnMain("pipeline/add-billing"), false);
+  assert.equal(hasOnMain("pipeline/fix-crash"), false);
+  assert.match(docsR("log", "-1", "--format=%s", "main"), /^docs\(runs\): migrate 2 legacy runs from pipeline$/);
+});
+
+test("journal entries folded into run.md", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  const billing = onMain("sdlc/runs/2026-10-05-add-billing/run.md");
+  assert.match(billing, /Added billing: repository and paywall screen\./);
+  assert.match(billing, /3m 07s/);
+  assert.doesNotMatch(billing, /Fixed the crash/);
+  assert.match(onMain("sdlc/runs/2026-09-12-fix-crash/run.md"), /Fixed the crash on launch\./);
+  assert.equal(hasOnMain("pipeline/_journal.md"), false, "a fully folded journal is removed");
+  assert.match(onMain("sdlc/_journal.md"), /```dataview/);
+});
+
+test("a journal entry without a run keeps the legacy journal", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  publishLegacyRuns(fx, { "pipeline/_journal.md": "## 2026-08-01 · gone-run\nA run whose dir was deleted.\n\n---\n" });
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.journal.action, "keep");
+  assert.deepEqual(r.result.journal.unmatched, ["gone-run"]);
+  assert.ok(hasOnMain("pipeline/_journal.md"));
+});
+
+test("symlink docs/plans removed from code repo", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  const before = snapshot();
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(fx.git(fx.clone, "ls-files", "--", "docs/plans"), "");
+  assert.equal(isLink(join(fx.clone, "docs", "plans")), false);
+  assert.equal(fx.git(fx.clone, "rev-parse", "HEAD^"), before.head, "one local commit");
+  assert.equal(r.result.code_commit, fx.git(fx.clone, "rev-parse", "HEAD"));
+  assert.equal(fx.git(fx.clone, "symbolic-ref", "--short", "HEAD"), "main");
+  assert.equal(codeR("rev-parse", "main"), before.code, "never pushed");
+  fx.git(fx.clone, "check-ignore", "-q", "docs/plans/");
+  assert.equal(fx.git(fx.clone, "status", "--porcelain", "--untracked-files=no"), "");
+  assert.match(r.text, /not pushed/);
+});
+
+test("--apply refuses a dirty main checkout before any change", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  writeFileSync(join(fx.clone, "app.txt"), "dirty\n");
+  const before = snapshot();
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /uncommitted changes/);
+  assert.deepEqual(snapshot(), before);
+  assert.equal(existsSync(integration()), false);
+  const dry = await migrate([]);
+  assert.equal(dry.code, 0, dry.text);
+  assert.equal(dry.result.code_repo.action, "blocked");
+});
+
+test("worktree symlinked submodule replaced by a real checkout", async () => {
+  L = seedLegacyLayout(fx, VAULT);
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  const vault = join(L.wtLegacy, VAULT);
+  assert.equal(isLink(vault), false);
+  assert.ok(lstatSync(vault).isDirectory());
+  assert.equal(fx.git(vault, "rev-parse", "--show-toplevel"), vault);
+  assert.ok(existsSync(join(vault, "README.md")));
+  assert.deepEqual(r.result.worktrees.replaced.map((w) => w.worktree), [L.wtLegacy]);
+  assert.ok(isLink(join(L.wtDirty, VAULT)), "a dirty worktree is left alone");
+  assert.deepEqual(r.result.worktrees.skipped.map((w) => [w.worktree, w.reason]), [[L.wtDirty, "uncommitted changes"]]);
+  assert.equal(readFileSync(join(L.wtDirty, "app.txt"), "utf8"), "uncommitted change\n");
+  assert.match(r.text, /skipped .*feat-dirty.*uncommitted changes/);
+});
+
+test("idempotent second run", async () => {
+  L = seedLegacyLayout(fx, VAULT);
+  const first = await migrate(["--apply"]);
+  assert.equal(first.code, 0, first.text);
+  const after = snapshot();
+  for (const args of [["--apply"], ["--apply", "--from", "pipeline"]]) {
+    const again = await migrate(args);
+    assert.equal(again.code, 0, again.text);
+    assert.deepEqual(again.result.moves ?? [], []);
+    assert.equal(again.result.pushed ?? false, false);
+    assert.deepEqual(snapshot(), after);
+  }
+});
+
+test("--from overrides detection", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  publishLegacyRuns(fx, {
+    "old-plans/old-run": { telemetry: { task_slug: "old-run", started_at: "2025-03-01T00:00:00Z" }, files: { "01-analysis.md": "old\n" } },
+  });
+  const dry = await migrate(["--from", "old-plans"]);
+  assert.equal(dry.code, 0, dry.text);
+  assert.equal(dry.result.source, "old-plans");
+  assert.deepEqual(dry.result.moves.map((m) => m.to), ["sdlc/runs/2025-03-01-old-run"]);
+  const r = await migrate(["--from", "old-plans", "--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(hasOnMain("sdlc/runs/2025-03-01-old-run/run.md"));
+  assert.equal(hasOnMain("old-plans/old-run"), false);
+  assert.ok(hasOnMain("pipeline/add-billing/01-analysis.md"), "the detected source is untouched");
+});
+
+test("--from must stay inside the docs repo and outside the run archive", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  for (const bad of ["../x", "/abs", "a/../../x", "sdlc/runs", "sdlc/runs/x", "-x", "."]) {
+    const r = await migrate([`--from=${bad}`]);
+    assert.equal(r.code, 1, `--from ${bad}`);
+  }
+});
+
+test("no symlink and no --from → no-op", async () => {
+  seedLegacyLayout(fx, VAULT, { symlink: false, worktrees: false });
+  const before = snapshot();
+  for (const args of [[], ["--apply"]]) {
+    const r = await migrate(args);
+    assert.equal(r.code, 0, r.text);
+    assert.equal(r.result.noop, true);
+    assert.match(r.text, /nothing to migrate/);
+  }
+  assert.deepEqual(snapshot(), before);
+  assert.equal(existsSync(integration()), false);
+});
+
+test("a docs/plans symlink that leaves the docs repo is refused", async () => {
+  seedLegacyLayout(fx, VAULT, { symlink: false, worktrees: false });
+  mkdirSync(join(fx.clone, "elsewhere"));
+  mkdirSync(join(fx.clone, "docs"), { recursive: true });
+  fx.git(fx.clone, "config", "core.symlinks", "true");
+  const { symlinkSync } = await import("node:fs");
+  symlinkSync("../elsewhere", join(fx.clone, "docs", "plans"));
+  const r = await migrate([]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /outside the docs repo/);
+});
+
+test("--apply with the merge lock held exits 3 and changes nothing", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  const before = snapshot();
+  const lock = acquireLock(join(fx.clone, ".git"), { branch: "feat/busy", waitSec: 0 });
+  assert.ok(lock.ok);
+  try {
+    const r = await migrate(["--apply", "--wait", "0"]);
+    assert.equal(r.code, 3);
+    assert.equal(r.result.holder.branch, "feat/busy");
+  } finally {
+    lock.release();
+  }
+  assert.deepEqual(snapshot(), before);
+});

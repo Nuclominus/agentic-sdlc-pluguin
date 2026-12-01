@@ -8,6 +8,7 @@ import { loadDocsRepoConfig, overlapsPlans } from "./config.mjs";
 import { listStates } from "./state.mjs";
 import { LOCK_NAME, defaultPidAlive, isStale, releaseStaleLock as releaseStale } from "./lock.mjs";
 import { isRepo, docsRepoFor, stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
+import { legacyRunLayout, MIGRATE_CLI } from "./migrate-runs.mjs";
 
 export const MIN_GIT = [2, 33, 0];
 
@@ -122,6 +123,8 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
     if (!isDirIgnored(ctx.mainRoot, "docs/plans")) {
       findings.push(finding("plans-not-ignored", "error", "docs/plans is not git-ignored; run records must never be committed in docs_repo mode (D31) and setup refuses", "/docs/plans/"));
     }
+    const legacy = legacyRunLayout(cwd);
+    if (legacy) findings.push(finding("legacy-run-layout", "error", legacy.message, `${MIGRATE_CLI} --apply`));
   }
 
   for (const w of cfg.warnings) {

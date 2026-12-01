@@ -5,6 +5,7 @@ import { join, isAbsolute } from "node:path";
 import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { makeFixture } from "./helpers/git-fixture.mjs";
+import { seedLegacyLayout } from "./helpers/legacy-layout.mjs";
 import { doctorChecks, run as doctorRun, MIN_GIT } from "../../../plugins/sdlc/tools/land/doctor.mjs";
 import { writeState } from "../../../plugins/sdlc/tools/land/state.mjs";
 
@@ -423,4 +424,18 @@ test("docs-without-code: error for an earlier stage whose recorded docs merge is
   const fs = find(doctorChecks(fx.clone), "docs-without-code");
   assert.deepEqual(fs.map((f) => f.fix).sort(), ["land ad", "land cb"]);
   assert.ok(fs.some((f) => f.message.includes("stage awaiting-decision")));
+});
+
+test("symlinked docs/plans into the submodule → finding with dry-run summary", () => {
+  writeConfig();
+  assert.deepEqual(find(doctorChecks(fx.clone), "legacy-run-layout"), []);
+  seedLegacyLayout(fx, DOCS, { worktrees: false });
+  const [f] = find(doctorChecks(fx.clone), "legacy-run-layout");
+  assert.equal(f.level, "error");
+  assert.match(f.message, /docs\/plans/);
+  assert.match(f.message, /2 runs/);
+  assert.match(f.message, /pipeline\/add-billing -> sdlc\/runs\/2026-10-05-add-billing/);
+  assert.match(f.message, /pipeline\/fix-crash -> sdlc\/runs\/2026-09-12-fix-crash/);
+  assert.match(f.fix, /migrate-runs --apply$/);
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "_integration")), false, "doctor stays read-only");
 });

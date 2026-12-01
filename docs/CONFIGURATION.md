@@ -200,6 +200,20 @@ Run archive (`archive [<slug>] [--wait <sec>]`):
   slug) archives it and removes the copy. `abandon`, `cleanup` and `land` copy runs there too
   before removing a worktree.
 
+Legacy layout migration (`migrate-runs [--from <dir>] [--dry-run | --apply]`):
+
+- A project that kept run records inside the docs repo behind a committed `docs/plans` symlink is
+  halted by the resolver and flagged by `/sdlc:doctor` (`legacy-run-layout`). The default is a dry
+  run that lists every move and changes nothing; `--from <dir>` names the source directory in the
+  docs repo instead of following the symlink.
+- `--apply` moves each run directory to `<runs_archive>/<YYYY-MM-DD>-<slug>/` with a `run.md`
+  (date from `_telemetry.json`, else the directory's first commit date) and folds the legacy
+  `_journal.md` entries into it, in one pushed commit on the docs main branch. It then removes the
+  committed `docs/plans` symlink in a local commit on the main checkout's current branch (never
+  pushed: push it or open a PR yourself; a dirty main checkout is refused before anything changes),
+  and replaces a symlinked submodule (for example `.obsidian-vault`) in each clean worktree with a
+  real submodule checkout. Run it through `/sdlc:doctor` or `/sdlc:land migrate-runs`.
+
 `setup` behaviour:
 
 - It sets `extensions.worktreeConfig=true` in the repository config (persistent, shared by all

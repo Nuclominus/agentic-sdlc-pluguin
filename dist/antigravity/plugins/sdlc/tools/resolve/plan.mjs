@@ -109,7 +109,7 @@ function docsRepoStartHalt(docsRepo, guard, slug) {
   if (outside) {
     const head = "⛔ docs_repo: docs/plans must be a plain git-ignored directory in the task worktree (D31)";
     return docsRepo.plans_tracked
-      ? `${head}; here it is tracked by git and resolves to ${outside} (the legacy committed layout).\n   Run /sdlc:doctor to migrate it, then re-run.`
+      ? `${head}; here it is tracked by git and resolves to ${outside} (the legacy committed layout).\n   Run /sdlc:doctor: it shows the /sdlc:land migrate-runs dry run and migrates after your approval; then re-run.`
       : `${head}; here it resolves to ${outside}.\n   Replace the docs/plans link with a plain directory, then re-run.`;
   }
   if (docsRepo.plans_tracked) {

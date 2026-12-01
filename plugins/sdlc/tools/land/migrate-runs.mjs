@@ -1,0 +1,478 @@
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { runGit, isDirIgnored, NON_INTERACTIVE, NON_INTERACTIVE_CLONE } from "./git.mjs";
+import { acquireLock } from "./lock.mjs";
+import { Refusal, LockBusy } from "./errors.mjs";
+import { integrationOf, prepareIntegration } from "./landing-steps.mjs";
+import { ARCHIVE_WAIT_SEC, ARTIFACT, ISO_DATE, SLUG_SAFE, commitAndPush, ensureJournal, load, renderRunMd, safeReset } from "./archive.mjs";
+
+const JOURNAL = "_journal.md";
+const ENTRY = /^## (\d{4}-\d{2}-\d{2}) (?:·|-) (\S+)\s*$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const SEGMENT = /^(?!-)[A-Za-z0-9._-]+$/;
+const LOCK_BRANCH = "migrate-runs";
+const SYMLINK_MESSAGE = "chore: replace the committed docs/plans symlink with a git-ignored directory";
+export const MIGRATE_CLI = `node "${fileURLToPath(new URL("./cli.mjs", import.meta.url))}" migrate-runs`;
+
+const refuse = (msg) => new Refusal(msg);
+const today = () => new Date().toISOString().slice(0, 10);
+
+const real = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+const inside = (base, p) => resolve(p).startsWith(resolve(base) + sep);
+function contained(base, rel) {
+  const p = join(base, rel);
+  if (!inside(base, p)) throw refuse(`refusing a path outside ${base}: ${rel}`);
+  return p;
+}
+const isLink = (p) => {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+
+function docsDir(raw, cfg, label) {
+  const s = String(raw ?? "").trim().replaceAll("\\", "/");
+  const bad = (why) => refuse(`${label} '${raw}' ${why}`);
+  if (!s || s.startsWith("/") || /^[A-Za-z]:/.test(s) || s.split("/").includes("..")) throw bad("must be a relative directory inside the docs repo, without '..'");
+  const n = posix.normalize(s).replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+  if (!n || n === "." || !n.split("/").every((seg) => SEGMENT.test(seg) && seg !== "." && seg !== "..")) {
+    throw bad("must name a directory inside the docs repo (letters, digits, '.', '_', '-'; no segment starting with '-')");
+  }
+  const archive = cfg.runsArchive;
+  if (n === archive || n.startsWith(`${archive}/`)) throw bad(`is the run archive (${archive}) or inside it`);
+  return n;
+}
+
+const trackedLink = (ctx) => /^120000 /.test(runGit(["ls-files", "-s", "--", "docs/plans"], { cwd: ctx.mainRoot }).stdout);
+
+function detect(ctx, cfg) {
+  const link = join(ctx.mainRoot, "docs", "plans");
+  if (!isLink(link)) return null;
+  const docsRoot = real(join(ctx.mainRoot, cfg.path));
+  let target;
+  try {
+    target = realpathSync(link);
+  } catch {
+    target = resolve(dirname(link), readlinkSync(link));
+  }
+  if (!inside(docsRoot, target)) {
+    throw refuse(`docs/plans resolves to ${target}, outside the docs repo at ${cfg.path}; pass --from <dir in the docs repo>`);
+  }
+  return docsDir(relative(docsRoot, target).split(sep).join("/"), cfg, "docs/plans target");
+}
+
+function treeReader(repo, ref) {
+  const list = (dir) => {
+    const r = runGit(["ls-tree", "-z", ref, "--", `${dir}/`], { cwd: repo });
+    if (r.code !== 0) return [];
+    return r.stdout.split("\0").filter(Boolean).map((line) => {
+      const [meta, path] = line.split("\t");
+      const [mode, type] = meta.split(" ");
+      return { mode, type, name: posix.basename(path) };
+    });
+  };
+  const read = (path) => {
+    const r = runGit(["show", `${ref}:${path}`], { cwd: repo });
+    return r.code === 0 ? r.stdout : null;
+  };
+  const date = (path) => {
+    const r = runGit(["log", "--format=%cs", ref, "--", path], { cwd: repo });
+    const oldest = r.code === 0 ? r.stdout.split("\n").filter(Boolean).at(-1) : null;
+    return oldest && DAY.test(oldest) ? oldest : null;
+  };
+  return { list, read, date };
+}
+
+function parseJournal(text) {
+  const out = new Map();
+  let cur = null;
+  const close = () => {
+    if (!cur) return;
+    if (!out.has(cur.slug)) out.set(cur.slug, []);
+    out.get(cur.slug).push({ date: cur.date, body: cur.lines.join("\n").trim() });
+    cur = null;
+  };
+  for (const line of String(text ?? "").split("\n")) {
+    const m = ENTRY.exec(line);
+    if (m) {
+      close();
+      cur = { date: m[1], slug: m[2], lines: [] };
+    } else if (cur && (line.trim() === "---" || /^#{1,2} /.test(line))) close();
+    else if (cur) cur.lines.push(line);
+  }
+  close();
+  return out;
+}
+
+const foldNote = (note, entries) =>
+  [String(note ?? "").trim(), ...entries.map((e) => `## Journal ${e.date}\n\n${e.body}`)].filter(Boolean).join("\n\n");
+
+const isArtifact = (f) => f.type === "blob" && f.mode !== "120000" && ARTIFACT.test(f.name);
+
+function planMoves(reader, cfg, source) {
+  const archive = cfg.runsArchive;
+  const entries = reader.list(source);
+  const taken = new Set(reader.list(archive).map((e) => e.name));
+  const jText = entries.some((e) => e.type === "blob" && e.name === JOURNAL) ? reader.read(`${source}/${JOURNAL}`) : null;
+  const journal = parseJournal(jText);
+  const moves = [];
+  const skipped = [];
+  const leftovers = [];
+  for (const e of entries) {
+    const rel = posix.join(source, e.name);
+    if (e.type !== "tree") {
+      if (e.name !== JOURNAL) leftovers.push(rel);
+      continue;
+    }
+    if (rel === archive || archive.startsWith(`${rel}/`)) continue;
+    if (!SLUG_SAFE.test(e.name)) {
+      skipped.push({ path: rel, reason: "directory name is not a run slug" });
+      continue;
+    }
+    const files = reader.list(rel);
+    const artifacts = files.filter(isArtifact).map((f) => f.name);
+    if (!artifacts.length) {
+      skipped.push({ path: rel, reason: "no run records (*.md, *.json)" });
+      continue;
+    }
+    let telemetry = null;
+    if (artifacts.includes("_telemetry.json")) {
+      try {
+        const v = JSON.parse(reader.read(`${rel}/_telemetry.json`));
+        if (v && typeof v === "object" && !Array.isArray(v)) telemetry = v;
+      } catch {}
+    }
+    let date = null;
+    let dateSource = "telemetry";
+    if (typeof telemetry?.started_at === "string" && ISO_DATE.test(telemetry.started_at)) date = telemetry.started_at.slice(0, 10);
+    else {
+      date = reader.date(rel);
+      dateSource = date ? "commit" : "today";
+      date ??= today();
+    }
+    const base = `${date}-${e.name}`;
+    let name = base;
+    for (let n = 2; taken.has(name); n += 1) name = `${base}.${n}`;
+    taken.add(name);
+    const found = journal.get(e.name) ?? [];
+    const note = artifacts.includes("_note.md") ? reader.read(`${rel}/_note.md`) : null;
+    moves.push({
+      from: rel, to: posix.join(archive, name), slug: e.name, date, date_source: dateSource,
+      journal_entries: found.length, artifacts, dropped: files.filter((f) => !isArtifact(f)).map((f) => f.name),
+      telemetry, note: foldNote(note, found),
+    });
+  }
+  const unmatched = [...journal.keys()].filter((s) => !moves.some((m) => m.slug === s));
+  return {
+    moves, skipped, leftovers,
+    journal: jText === null ? null : { path: `${source}/${JOURNAL}`, action: unmatched.length ? "keep" : "remove", unmatched },
+  };
+}
+
+const publicMove = ({ telemetry, note, ...m }) => m;
+
+function unpublished(ctx, cfg, source, reader) {
+  const docsRoot = join(ctx.mainRoot, cfg.path);
+  const dir = join(docsRoot, source);
+  if (!inside(docsRoot, dir)) return [];
+  let names;
+  try {
+    names = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && SLUG_SAFE.test(d.name)).map((d) => d.name);
+  } catch {
+    return [];
+  }
+  const known = new Set(reader.list(source).map((e) => e.name));
+  return names.filter((n) => !known.has(n) && !reader.date(posix.join(source, n))).map((n) => posix.join(source, n)).sort();
+}
+
+const currentBranch = (cwd) => {
+  const r = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd });
+  return r.code === 0 && r.stdout ? r.stdout : null;
+};
+
+function codeRepoPlan(ctx, tracked) {
+  if (!tracked) return { action: "none" };
+  const branch = currentBranch(ctx.mainRoot);
+  if (!branch) return { action: "blocked", branch: null, reason: "the main checkout has a detached HEAD" };
+  const dirty = runGit(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"], { cwd: ctx.mainRoot });
+  if (dirty.code !== 0 || dirty.stdout) return { action: "blocked", branch, reason: "the main checkout has uncommitted changes" };
+  return { action: "remove-symlink", branch };
+}
+
+function removeSymlink(ctx) {
+  const root = ctx.mainRoot;
+  const link = join(root, "docs", "plans");
+  const gi = join(root, ".gitignore");
+  const prior = existsSync(gi) ? readFileSync(gi, "utf8") : null;
+  const target = isLink(link) ? readlinkSync(link) : null;
+  const undo = () => {
+    for (const p of ["docs/plans", ".gitignore"]) runGit(["reset", "-q", "--", p], { cwd: root });
+    if (prior === null) rmSync(gi, { force: true });
+    else writeFileSync(gi, prior);
+    if (target !== null && !existsSync(link) && !isLink(link)) symlinkSync(target, link);
+  };
+  const step = (args) => {
+    const r = runGit(args, { cwd: root });
+    if (r.code !== 0) {
+      undo();
+      throw refuse(`removing the committed docs/plans symlink failed: ${r.stderr || r.stdout}`);
+    }
+    return r.stdout;
+  };
+  step(["rm", "--cached", "-q", "--", "docs/plans"]);
+  if (target !== null) unlinkSync(link);
+  if (!isDirIgnored(root, "docs/plans")) {
+    writeFileSync(gi, `${prior ?? ""}${prior && !prior.endsWith("\n") ? "\n" : ""}/docs/plans/\n`);
+    step(["add", "--", ".gitignore"]);
+  }
+  step(["commit", "-q", "-m", SYMLINK_MESSAGE]);
+  return step(["rev-parse", "HEAD"]);
+}
+
+function submodulePaths(mainRoot) {
+  const r = runGit(["config", "-f", ".gitmodules", "--get-regexp", "^submodule\\..*\\.path$"], { cwd: mainRoot });
+  if (r.code !== 0) return [];
+  const out = [];
+  for (const line of r.stdout.split("\n")) {
+    const p = /^submodule\..+\.path\s+(.*)$/.exec(line.trim())?.[1];
+    const n = p && posix.normalize(p).replace(/\/+$/, "");
+    if (n && !n.startsWith("/") && !n.split("/").includes("..") && n.split("/").every((s) => SEGMENT.test(s))) out.push(n);
+  }
+  return out;
+}
+
+function worktreePlan(ctx, cfg) {
+  const subs = submodulePaths(ctx.mainRoot);
+  const replace = [];
+  const skipped = [];
+  const wl = runGit(["worktree", "list", "--porcelain"], { cwd: ctx.mainRoot });
+  if (wl.code !== 0 || !subs.length) return { replace, skipped };
+  const main = real(ctx.mainRoot);
+  const integ = real(join(ctx.mainRoot, cfg.worktreesDir, "_integration"));
+  for (const block of wl.stdout.split(/\n\n+/)) {
+    const line = block.split("\n").find((l) => l.startsWith("worktree "));
+    if (!line) continue;
+    const wt = line.slice("worktree ".length);
+    if (!existsSync(wt) || real(wt) === main || real(wt) === integ) continue;
+    const paths = subs.filter((p) => isLink(join(wt, p)));
+    if (!paths.length) continue;
+    const dirty = runGit(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all", "--", ".", ...paths.map((p) => `:(exclude)${p}`)], { cwd: wt });
+    if (dirty.code !== 0 || dirty.stdout) skipped.push({ worktree: wt, paths, reason: "uncommitted changes" });
+    else replace.push({ worktree: wt, paths });
+  }
+  return { replace, skipped };
+}
+
+function replaceLink(wt, p) {
+  const link = contained(wt, p);
+  if (!isLink(link)) return null;
+  const target = readlinkSync(link);
+  unlinkSync(link);
+  const r = runGit(["submodule", "update", "--init", "--", p], { cwd: wt, ...NON_INTERACTIVE_CLONE });
+  if (r.code === 0) return null;
+  if (existsSync(link) && !isLink(link)) rmSync(link, { recursive: true, force: true });
+  if (!existsSync(link) && !isLink(link)) symlinkSync(target, link);
+  return r.stderr || r.stdout || "git submodule update failed";
+}
+
+function dryRef(ctx, cfg, warnings) {
+  const docs = join(ctx.mainRoot, cfg.path);
+  if (!existsSync(join(docs, ".git"))) {
+    throw refuse(`the docs submodule at ${cfg.path} is not checked out in the main checkout; run git submodule update --init -- ${cfg.path}, then re-run`);
+  }
+  const ref = `refs/remotes/${cfg.remote}/${cfg.mainBranch}`;
+  const f = runGit(["fetch", "-q", cfg.remote, `+refs/heads/${cfg.mainBranch}:${ref}`], { cwd: docs, ...NON_INTERACTIVE });
+  if (f.code !== 0) {
+    if (runGit(["rev-parse", "--verify", "-q", `${ref}^{commit}`], { cwd: docs }).code !== 0) {
+      throw refuse(`fetching ${cfg.remote}/${cfg.mainBranch} in ${cfg.path} failed and there is no earlier copy: ${f.stderr || f.stdout}`);
+    }
+    warnings.push(`fetching ${cfg.remote}/${cfg.mainBranch} failed; the dry run uses the last fetched copy`);
+  }
+  return { docs, ref };
+}
+
+export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE_WAIT_SEC }, seams = {}) {
+  const { ctx, cfg } = load(cwd);
+  const warnings = [...cfg.warnings];
+  const source = from !== null ? docsDir(from, cfg, "--from") : detect(ctx, cfg);
+  const result = {
+    apply, source, docs_path: cfg.path, archive: cfg.runsArchive, noop: source === null,
+    moves: [], skipped: [], leftovers: [], journal: null, unpublished: [],
+    commit: null, pushed: false, code_repo: { action: "none" }, code_commit: null,
+    worktrees: { replace: [], replaced: [], skipped: [], failed: [] }, errors: [], warnings,
+  };
+  if (source === null) return result;
+  result.code_repo = codeRepoPlan(ctx, trackedLink(ctx));
+  Object.assign(result.worktrees, worktreePlan(ctx, cfg));
+  const take = (plan, reader) => {
+    Object.assign(result, { moves: plan.moves.map(publicMove), skipped: plan.skipped, leftovers: plan.leftovers, journal: plan.journal });
+    result.unpublished = unpublished(ctx, cfg, source, reader);
+  };
+  if (!apply) {
+    const { docs, ref } = dryRef(ctx, cfg, warnings);
+    const reader = treeReader(docs, ref);
+    take(planMoves(reader, cfg, source), reader);
+    return result;
+  }
+  if (result.code_repo.action === "blocked") {
+    throw refuse(`cannot remove the committed docs/plans symlink: ${result.code_repo.reason}; commit or stash them, then re-run (nothing was changed)`);
+  }
+  const lock = acquireLock(ctx.commonDir, { branch: LOCK_BRANCH, waitSec });
+  if (!lock.ok) throw new LockBusy(lock.holder);
+  const I = integrationOf(ctx, cfg, LOCK_BRANCH);
+  try {
+    prepareIntegration(I, NON_INTERACTIVE_CLONE);
+    const reader = treeReader(I.docs, "HEAD");
+    let plan = null;
+    const write = () => {
+      plan = planMoves(reader, cfg, source);
+      if (!plan.moves.length && plan.journal?.action !== "remove") return [];
+      const archiveRoot = join(I.docs, cfg.runsArchive);
+      const paths = [];
+      for (const m of plan.moves) {
+        const src = contained(I.docs, m.from);
+        const dest = contained(archiveRoot, posix.basename(m.to));
+        rmSync(dest, { recursive: true, force: true });
+        mkdirSync(dest, { recursive: true });
+        for (const name of m.artifacts) {
+          const f = join(src, name);
+          if (lstatSync(f).isFile()) copyFileSync(f, join(dest, name));
+        }
+        writeFileSync(join(dest, "run.md"), renderRunMd(m.telemetry, { branch: null }, m.note, { slug: m.slug, date: m.date, status: "sealed", docsPath: cfg.path }));
+        rmSync(src, { recursive: true, force: true });
+        paths.push(m.from, m.to);
+      }
+      if (plan.journal?.action === "remove") {
+        rmSync(contained(I.docs, plan.journal.path), { force: true });
+        paths.push(plan.journal.path);
+      }
+      const journal = ensureJournal(I, cfg);
+      if (journal) paths.push(journal);
+      return paths;
+    };
+    const message = () => {
+      const n = plan.moves.length;
+      return n ? `docs(runs): migrate ${n} legacy run${n === 1 ? "" : "s"} from ${source}` : `docs(runs): fold ${source}/${JOURNAL} into the run archive`;
+    };
+    const out = commitAndPush(ctx, cfg, I, lock.raw, write, message, seams);
+    result.commit = out.changed ? out.commit : null;
+    result.pushed = out.changed;
+    take(plan, reader);
+  } catch (e) {
+    safeReset(I, e);
+    if (e instanceof Refusal) throw e;
+    throw refuse(`docs migration failed, nothing was pushed or removed: ${e?.message ?? e}`);
+  } finally {
+    lock.release();
+  }
+  if (result.code_repo.action === "remove-symlink") {
+    try {
+      result.code_commit = removeSymlink(ctx);
+    } catch (e) {
+      result.errors.push(e.message);
+    }
+  }
+  for (const w of result.worktrees.replace) {
+    const failed = w.paths.map((p) => ({ path: p, error: replaceLink(w.worktree, p) })).filter((x) => x.error);
+    if (failed.length) {
+      for (const x of failed) {
+        result.worktrees.failed.push({ worktree: w.worktree, path: x.path, error: x.error });
+        result.errors.push(`replacing symlinked ${x.path} in ${w.worktree} failed (symlink restored): ${x.error}`);
+      }
+    } else result.worktrees.replaced.push(w);
+  }
+  return result;
+}
+
+const entries = (n) => `${n} journal entr${n === 1 ? "y" : "ies"}`;
+
+export function describe(r) {
+  const lines = [];
+  const where = `${r.docs_path}/${r.source}`;
+  const n = r.moves.length;
+  lines.push(r.apply ? `migrated ${n} run${n === 1 ? "" : "s"} from ${where}` : `dry run: ${n} run${n === 1 ? "" : "s"} to migrate from ${where}`);
+  for (const m of r.moves) {
+    const extra = [`date from ${m.date_source}`];
+    if (m.journal_entries) extra.push(`${entries(m.journal_entries)} folded`);
+    if (m.dropped.length) extra.push(`not archived: ${m.dropped.join(", ")}`);
+    lines.push(`move ${m.from} -> ${m.to} (${extra.join("; ")})`);
+  }
+  for (const s of r.skipped) lines.push(`skip ${s.path}: ${s.reason}`);
+  if (r.journal?.action === "remove") lines.push(`remove ${r.journal.path} (every entry folded into a run.md)`);
+  if (r.journal?.action === "keep") lines.push(`keep ${r.journal.path} (entries without a run dir: ${r.journal.unmatched.join(", ")})`);
+  for (const p of r.leftovers) lines.push(`leave ${p} in place`);
+  for (const p of r.unpublished) lines.push(`warning: ${r.docs_path}/${p} is in the main checkout but not on the docs main branch; commit and push it there, then re-run, or it is not migrated`);
+  if (r.apply) lines.push(r.pushed ? `pushed ${r.commit.slice(0, 12)} to the docs main branch` : "run archive unchanged");
+  else if (n || r.journal?.action === "remove") lines.push("one commit on the docs main branch adds the copies and removes the sources together, then pushes");
+  const c = r.code_repo;
+  if (c.action === "remove-symlink") {
+    lines.push(r.apply
+      ? (r.code_commit ? `committed ${r.code_commit.slice(0, 12)} on ${c.branch}: removed the committed docs/plans symlink (local commit, not pushed: push it or open a PR)` : "the committed docs/plans symlink was not removed (see errors)")
+      : `commit on ${c.branch} of the main checkout (local, not pushed): remove the committed docs/plans symlink`);
+    lines.push("other branches keep their committed docs/plans symlink until they merge that commit");
+  } else if (c.action === "blocked") lines.push(`cannot remove the committed docs/plans symlink: ${c.reason}; --apply refuses until it is clean`);
+  const wts = r.worktrees;
+  if (r.apply) for (const w of wts.replaced) lines.push(`replaced symlinked ${w.paths.join(", ")} in ${w.worktree} with a submodule checkout`);
+  else for (const w of wts.replace) lines.push(`replace symlinked ${w.paths.join(", ")} in ${w.worktree} with a submodule checkout`);
+  for (const w of wts.skipped) {
+    const fix = w.paths.map((p) => `rm "${join(w.worktree, p)}" && git -C "${w.worktree}" submodule update --init -- ${p}`).join("; ");
+    lines.push(`skipped ${w.worktree}: ${w.reason} (symlinked ${w.paths.join(", ")} left in place; once it is clean: ${fix})`);
+  }
+  for (const e of r.errors) lines.push(`error: ${e}`);
+  if (!r.apply) lines.push("run migrate-runs --apply to make these changes");
+  return lines;
+}
+
+// Read-only, for doctor: null unless docs/plans in the main checkout is a symlink into the docs repo.
+export function legacyRunLayout(cwd) {
+  let r;
+  try {
+    r = migrateRuns({ cwd });
+  } catch (e) {
+    if (!(e instanceof Refusal)) throw e;
+    return { message: `docs/plans is a symlink, the legacy run layout (D36), but the dry run failed: ${e.message}` };
+  }
+  if (r.noop) return null;
+  const n = r.moves.length;
+  const summary = describe(r).slice(1, -1).join("; ");
+  return {
+    message: `docs/plans is a symlink into the docs repo (${r.docs_path}/${r.source}), the legacy run layout (D36); pipeline runs halt until it is migrated. Dry run: ${n} run${n === 1 ? "" : "s"}: ${summary}`,
+  };
+}
+
+export async function run(args, ctx) {
+  let parsed;
+  try {
+    parsed = parseArgs({ args, allowPositionals: true, strict: true, options: { apply: { type: "boolean" }, "dry-run": { type: "boolean" }, from: { type: "string" }, wait: { type: "string" } } });
+  } catch (e) {
+    return { code: 2, result: { error: e.message }, text: e.message };
+  }
+  const usage = "usage: migrate-runs [--from <dir in the docs repo>] [--dry-run | --apply] [--wait <sec>]  (default: dry run)";
+  const { positionals, values } = parsed;
+  const waitSec = values.wait === undefined ? ARCHIVE_WAIT_SEC : Number(values.wait);
+  if (positionals.length || (values.apply && values["dry-run"]) || !Number.isFinite(waitSec) || waitSec < 0) {
+    return { code: 2, result: { error: usage }, text: usage };
+  }
+  try {
+    const r = migrateRuns({ cwd: ctx.cwd, from: values.from ?? null, apply: Boolean(values.apply), waitSec });
+    const warn = r.warnings.map((w) => `warning: ${w}`);
+    const body = r.noop
+      ? ["nothing to migrate: docs/plans is not a symlink into the docs repo and no --from was given"]
+      : describe(r);
+    return { code: r.errors.length ? 1 : 0, result: r, text: [...warn, ...body].join("\n") };
+  } catch (e) {
+    if (e instanceof LockBusy) return { code: 3, result: { error: e.message, holder: e.holder }, text: e.message };
+    if (!(e instanceof Refusal)) throw e;
+    return { code: 1, result: { error: e.message }, text: e.message };
+  }
+}

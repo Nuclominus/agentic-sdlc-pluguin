@@ -1191,6 +1191,7 @@ test("a git-tracked docs/plans (the legacy committed symlink, D36) halts pointin
     assert.match(halt, /\(D31\)/);
     assert.match(halt, /tracked by git/);
     assert.match(halt, /\/sdlc:doctor/);
+    assert.match(halt, /migrate-runs/);
   } finally { d.done(); }
 });
 

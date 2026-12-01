@@ -11,9 +11,9 @@ import { StepFailed, integrationOf, prepareIntegration, fetchDocs, resetDocs, is
 export const ARCHIVE_WAIT_SEC = 30;
 const STATUSES = ["sealed", "landed", "abandoned"];
 const DATED = /^(\d{4}-\d{2}-\d{2})-(.+)$/;
-const SLUG_SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}/;
-const ARTIFACT = /^[^.].*\.(md|json)$/;
+export const SLUG_SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+export const ISO_DATE = /^\d{4}-\d{2}-\d{2}/;
+export const ARTIFACT = /^[^.].*\.(md|json)$/;
 const LOCK_LOST = "merge lock lost before push";
 
 const refuse = (msg) => new Refusal(msg);
@@ -266,7 +266,7 @@ function pendingFlips(ctx, I, cfg, skip) {
   return out;
 }
 
-function ensureJournal(I, cfg) {
+export function ensureJournal(I, cfg) {
   const dir = posix.dirname(cfg.runsArchive);
   const rel = dir === "." ? "_journal.md" : posix.join(dir, "_journal.md");
   const file = join(I.docs, rel);
@@ -282,7 +282,7 @@ function git(step, args, cwd) {
   return r.stdout;
 }
 
-function commitAndPush(ctx, cfg, I, lockRaw, write, message, seams) {
+export function commitAndPush(ctx, cfg, I, lockRaw, write, message, seams) {
   for (let attempt = 1; ; attempt += 1) {
     const paths = write();
     if (!paths.length) return { changed: false, commit: null };
@@ -302,7 +302,7 @@ function commitAndPush(ctx, cfg, I, lockRaw, write, message, seams) {
 }
 
 // Never touch an _integration that is not ours (D14) or one whose lock passed to a new holder.
-function safeReset(I, e) {
+export function safeReset(I, e) {
   if (e instanceof StepFailed && e.message === LOCK_LOST) return;
   if (!existsSync(join(I.docs, ".git")) || !isOurDetachedWorktree(I)) return;
   runGit(["checkout", "--no-recurse-submodules", "--detach", "--force", I.docsMain], { cwd: I.docs });
@@ -311,7 +311,7 @@ function safeReset(I, e) {
 
 const summary = (names) => (names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", "));
 
-function load(cwd) {
+export function load(cwd) {
   const ctx = projectContext(cwd);
   if (!ctx.mainRoot) throw refuse("not inside a git repository");
   const cfg = loadDocsRepoConfig(ctx.mainRoot);

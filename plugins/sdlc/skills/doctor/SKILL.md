@@ -177,10 +177,10 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
    section; with only the `git-version` finding, say that nothing else applies (no `.gitmodules`, no
    `docs_repo`). The ids are `git-version`, `worktrees-ignored`, `plans-not-ignored`, `gitmodules-without-config`,
    `docs-plans-overlap`, `config-warnings`, `lock-held`, `lock-unreadable`, `stale-lock`,
-   `parked-live-lock`, `stale-leftovers`, `failed-branches`, `docs-without-code` and `corrupt-state`; print each `fix`
-   verbatim.
+   `parked-live-lock`, `stale-leftovers`, `failed-branches`, `docs-without-code`, `corrupt-state` and
+   `legacy-run-layout`; print each `fix` verbatim.
 
-   Two findings have a write-capable fix. In an interactive session, and only after an explicit
+   Three findings have a write-capable fix. In an interactive session, and only after an explicit
    yes, run them:
 
    - `stale-lock` with a release fix:
@@ -191,9 +191,21 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
      only, never run by this skill).
    - `stale-leftovers`:
      `node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs doctor --sweep-stale`.
+   - `legacy-run-layout` (ADR-0044 D36: run records inside the docs repo behind a committed
+     `docs/plans` symlink; pipeline runs halt until it is migrated). First show the full dry run:
+     `node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs migrate-runs` (text mode, changes nothing; show
+     its output as-is). Say what `--apply` does: one commit on the docs main branch that copies
+     each run into the run archive with a `run.md` and removes the sources, pushed; a local,
+     unpushed commit on the main checkout's current branch that removes the `docs/plans` symlink
+     (the user pushes it or opens a PR); and a real submodule checkout in place of each symlinked
+     submodule in clean worktrees. Only after an explicit yes run
+     `node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs migrate-runs --apply --json` and summarise
+     `moves`, `commit`, `code_commit`, `worktrees.replaced`, `worktrees.skipped` and every
+     `errors` / `warnings` entry verbatim. Exit `1`: show `error` (a dirty main checkout is refused
+     before anything changes); exit `3`: the merge lock is busy, show `holder`.
 
-   On no, or in a non-interactive session, print the command instead. Never pass either flag with
-   `--json` from this skill's own `--json` mode.
+   On no, or in a non-interactive session, print the command instead. Never run any of these fixes
+   from this skill's own `--json` mode.
 
 4. **Read cost baseline (if present).** Try `<repo>/docs/cost-baseline.md`. If it has a fenced JSON
    block tagged `summary` parse and extract `avg_cost_per_medium_run_usd`,
