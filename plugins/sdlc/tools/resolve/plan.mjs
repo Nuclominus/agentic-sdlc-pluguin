@@ -29,6 +29,47 @@ import { scanLegacyLocation } from "../migrate/migrate.mjs";
 import { slugify, briefOf, SLUG_RE } from "./slug.mjs";
 import { readBrief, briefArgs } from "./brief.mjs";
 import { detectWorktreeGuard, renderWorktreeGuardPrint } from "./guard.mjs";
+import { loadDocsRepoConfig } from "../land/config.mjs";
+import { projectContext, runGit } from "../land/git.mjs";
+import { readState, canStartRun } from "../land/state.mjs";
+
+const realOr = (p) => { try { return realpathSync(p); } catch { return p; } };
+
+/** Read-only, offline docs_repo facts for this cwd; never throws. */
+function probeDocsRepo(cwd) {
+  const warnings = [];
+  try {
+    const ctx = projectContext(cwd);
+    if (!ctx.mainRoot) return { docsRepo: null, warnings };
+    const cfg = loadDocsRepoConfig(ctx.mainRoot);
+    warnings.push(...cfg.warnings.map((m) => `WARN: docs_repo: ${m}`));
+    if (!cfg.enabled) return { docsRepo: null, warnings };
+    const worktree = realOr(ctx.worktreeRoot);
+    const head = runGit(["symbolic-ref", "--short", "HEAD"], { cwd: ctx.worktreeRoot });
+    const branch = head.code === 0 && head.stdout ? head.stdout : null;
+    let state = null;
+    let unreadable = null;
+    if (branch) {
+      try { state = readState(ctx.commonDir, branch); } catch (e) { unreadable = e.message; }
+    }
+    const live = state && !["cleaned", "abandoned"].includes(state.stage);
+    const managed = Boolean(live && state.worktree && realOr(state.worktree) === worktree);
+    const canStart = unreadable ? { ok: false, reason: `land state unreadable: ${unreadable}` } : live ? canStartRun(state) : { ok: true };
+    if (unreadable) warnings.push(`WARN: docs_repo: land state unreadable (${unreadable})`);
+    const p = cfg.path;
+    return {
+      docsRepo: {
+        enabled: true, path: p, branch, stage: state?.stage ?? null, worktree, managed,
+        in_main_checkout: worktree === realOr(ctx.mainRoot), can_start_run: canStart,
+        rules: `Docs repo: commit documentation only in ${worktree}/${p} on branch ${branch ?? "(detached)"} as 'docs: <slug>' commits; stage code with git add -A -- . ':(exclude)${p}'; never commit the ${p} gitlink.`,
+      },
+      warnings,
+    };
+  } catch (e) {
+    warnings.push(`WARN: docs_repo: probe failed (${e.message})`);
+    return { docsRepo: null, warnings };
+  }
+}
 
 /**
  * Immediate children of the given roots that are plugins.
@@ -644,7 +685,14 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
     if (existsSync(briefDir)) warn(`WARN: --brief: docs/plans/${brief.slug}/ already exists — this run will overwrite its _brief.md`);
   }
 
-  const worktreeGuard = detectWorktreeGuard(cwd);
+  const probe = probeDocsRepo(cwd);
+  const docsRepo = probe.docsRepo;
+  warnAll(probe.warnings);
+  if (docsRepo) {
+    const where = docsRepo.in_main_checkout ? "main checkout" : "worktree";
+    prints.push(`📚 Docs repo: ${docsRepo.path} · branch ${docsRepo.branch ?? "detached"} · stage ${docsRepo.stage ?? "none"} · ${docsRepo.managed ? "managed" : "unmanaged"} ${where}`);
+  }
+  const worktreeGuard = detectWorktreeGuard(cwd, { docsRepo });
   const guardPrint = renderWorktreeGuardPrint(worktreeGuard);
   if (guardPrint) warn(guardPrint);
 
@@ -797,6 +845,7 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
     cost_cap_source: cap.cost_cap_source,
     headless,
     worktree_guard: worktreeGuard,
+    docs_repo: docsRepo,
     plugin_version: null,
   };
 

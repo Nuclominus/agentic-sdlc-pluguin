@@ -9,7 +9,8 @@ const posix = (p) => (p == null ? null : p.split(sep).join("/"));
 // Windows paths are case-insensitive: git and realpath can disagree on the drive letter's case.
 const cmp = (p) => (p == null ? null : process.platform === "win32" ? p.toLowerCase() : p);
 
-export function detectWorktreeGuard(cwd) {
+export function detectWorktreeGuard(cwd, { docsRepo } = {}) {
+  if (docsRepo?.managed) return null;
   const cwdReal = posix(real(cwd));
   let toplevel = null;
   try {
