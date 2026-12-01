@@ -123,6 +123,8 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
   The flags are split (R54): `--discard-docs` overrides only the docs losses (and a failed docs
   push), `--discard-changes` only the code-worktree losses (uncommitted changes, detached or
   off-branch code commits); each override leaves a warning. `--keep-worktree` skips these guards.
+  They run before the docs pushes below (R59), so a refused abandon pushes nothing and leaves
+  `docs_branch_pushed` as it was.
   A missing docs branch ref warns. The ahead-check runs even if `docs_branch_pushed` is already true.
 - **The land ref is never the last copy (R49).** A failed local land can leave the docs branch's
   commits only in `refs/sdlc/land/<key>` of the integration docs repo, for example once the task

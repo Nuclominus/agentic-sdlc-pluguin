@@ -359,6 +359,20 @@ test("abandon refuses uncommitted code changes unless --discard-changes; --disca
   assert.equal(existsSync(wtOf("cd")), false);
 });
 
+test("an abandon refused by a loss guard pushes nothing to the docs remote", async () => {
+  await withDocsCommit("rg");
+  writeFileSync(join(wtOf("rg"), "app.txt"), "edited\n");
+  const r = await abandon(["rg"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /app\.txt/);
+  assert.equal(remoteHas("rg"), false);
+  assert.equal(readState(common(), "rg").docs_branch_pushed, false);
+  const r2 = await abandon(["rg", "--discard-changes"]);
+  assert.equal(r2.code, 0, r2.text);
+  assert.equal(remoteHas("rg"), true);
+  assert.equal(readState(common(), "rg").docs_branch_pushed, true);
+});
+
 test("--keep-worktree skips the loss guards", async () => {
   await setup(["kg"]);
   writeFileSync(join(wtOf("kg"), "app.txt"), "edited\n");

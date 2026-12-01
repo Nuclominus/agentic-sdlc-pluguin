@@ -169,6 +169,7 @@ export async function abandonBranch({ cwd, branch, keepWorktree = false, discard
     const warnings = [...cfg.warnings];
     transition(state, "abandoned");
     refuseIfDocsOnMain(cfg, state, docsRepoFor(ctx, cfg, state));
+    if (!keepWorktree && !state.adopted && existsSync(state.worktree)) guardLoss(cfg, state, branch, { discardDocs, discardChanges }, warnings);
     if (pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings) && !state.docs_branch_pushed) {
       state = writeState(ctx.commonDir, branch, { ...state, docs_branch_pushed: true });
     }
@@ -176,10 +177,7 @@ export async function abandonBranch({ cwd, branch, keepWorktree = false, discard
       state = writeState(ctx.commonDir, branch, { ...state, docs_branch_pushed: true });
     }
     let worktreeRemoved = false;
-    if (!keepWorktree) {
-      if (!state.adopted && existsSync(state.worktree)) guardLoss(cfg, state, branch, { discardDocs, discardChanges }, warnings);
-      worktreeRemoved = removeWorktree(ctx, state, warnings);
-    }
+    if (!keepWorktree) worktreeRemoved = removeWorktree(ctx, state, warnings);
     deleteLandRef(ctx, cfg, state, branch, warnings);
     state = writeState(ctx.commonDir, branch, transition(state, "abandoned"));
     Object.assign(out, report(state, { worktreeRemoved, warnings }));
