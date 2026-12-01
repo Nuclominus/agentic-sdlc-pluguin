@@ -257,7 +257,7 @@ test("collectStatus: a branch with docs on main but code not landed blocks the o
   let calls = 0;
   const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: () => { calls += 1; return noPr(); } }).map((r) => [r.branch, r]));
   assert.equal(rows.x.nextAction, "/sdlc:land x");
-  assert.match(rows.x.note, /docs already on main, code not landed — blocks other lands; abandon is closed/);
+  assert.equal(rows.x.note, "docs may already be on main, code not landed — blocks other lands; abandon is closed");
   assert.match(renderHandoff(rows.x), /blocks other lands/);
   assert.equal(rows.y.nextAction, "finish /sdlc:land x first");
   assert.equal(rows.y.note ?? null, null);
@@ -309,6 +309,19 @@ test("renderHandoff: failed marks failed_at with the reason; abandoned says so",
   const g = renderHandoff(rows.g);
   assert.match(g, /abandoned/i);
   assert.doesNotMatch(g, /\*\*\[/);
+});
+
+test("renderHandoff: a failed handoff shows the reason once; last_error adds only step and next step unless its reason differs", () => {
+  seed("f", failedAs("landing:code-merged-local", "bump", "git update-index failed", "land f"));
+  seed("g", { ...failedAs("landing:code-merged-local", "bump", "git update-index failed", "land g"), reason: "older reason" });
+  const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: noPr }).map((r) => [r.branch, r]));
+  const f = renderHandoff(rows.f);
+  assert.equal(f.split("git update-index failed").length - 1, 1);
+  assert.match(f, /Last land attempt failed at step `bump`/);
+  assert.match(f, /Its next step: \/sdlc:land f/);
+  const g = renderHandoff(rows.g);
+  assert.match(g, /older reason/);
+  assert.match(g, /git update-index failed/);
 });
 
 test("renderHandoff: a removed worktree is marked", () => {

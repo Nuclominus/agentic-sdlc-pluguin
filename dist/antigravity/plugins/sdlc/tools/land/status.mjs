@@ -16,7 +16,7 @@ const DOCS_DONE = ["docs-pushed", "code-pushed", "landed", "cleaned"];
 const RETRYABLE = ["awaiting-decision", "failed"];
 const PR_STATES = ["OPEN", "MERGED", "CLOSED"];
 const UNKNOWN_HINT = "gh unavailable, not authenticated, or offline";
-const BLOCKING_NOTE = "docs already on main, code not landed — blocks other lands; abandon is closed";
+const BLOCKING_NOTE = "docs may already be on main, code not landed — blocks other lands; abandon is closed";
 const COLUMNS = ["branch", "stage", "runs", "docs↑", "PR", "next"];
 
 const resumeAt = (s) => (s.stage === "failed" ? s.failed_at : s.stage);
@@ -160,7 +160,9 @@ export function renderHandoff(row) {
   if (row.stage === "abandoned") stage.push("The branch was abandoned.");
   const le = row.last_error;
   if (le) {
-    stage.push(`Last land attempt failed at step \`${le.step ?? "unknown"}\`${le.at ? ` (${le.at})` : ""}: ${le.reason ?? "no reason recorded"}`);
+    const repeated = row.stage === "failed" && le.reason === row.reason;
+    const why = repeated ? "." : `: ${le.reason ?? "no reason recorded"}`;
+    stage.push(`Last land attempt failed at step \`${le.step ?? "unknown"}\`${le.at ? ` (${le.at})` : ""}${why}`);
     if (le.next_action) stage.push(`Its next step: ${normaliseNext(le.next_action)}`);
   }
   const runs = (row.runs ?? []).length ? row.runs.map((r) => `- ${r}`) : ["No runs recorded."];

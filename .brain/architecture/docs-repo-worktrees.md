@@ -359,13 +359,15 @@ history. The handoff is shown at the end of a run (before the land question), af
   is excluded because land's own push merges the PR. When `state.pr` holds a url or number,
   a `gh` PR with a different one is ignored (a reused branch name finds an old PR).
 - **Blocking branch.** A row at `docs-pushed`, or one with code not pushed and `docs_published`
-  set, carries the note "docs already on main, code not landed". Every other row whose next
+  set, carries the note "docs may already be on main, code not landed" (`docs_published` is set
+  before the push, so it may not have reached main). Every other row whose next
   action is a land gets `finish /sdlc:land <blocking branch> first` instead, since land's overlap
   check would refuse it. This is an offline guess: land itself checks the sha against docs main.
 - **`gh`.** Each call has a 10 s timeout. A timeout or spawn error gives `UNKNOWN`. After the
   first one, no other row in the same `status` calls `gh`. The stored `pr` ref is kept as
   `pr_ref`, and its URL is shown even when no live status was queried.
-- **Handoff.** It shows `last_error` (step, reason, next step) whenever present, the lock line
+- **Handoff.** It shows `last_error` (step, reason, next step) whenever present, with the reason
+  left out when a `failed` stage already shows the same one, the lock line
   (with `stale`, or "lock file unreadable" for a corrupt lock file), and `(removed)` after a
   worktree path that no longer exists. `docs↑` counts `refs/heads/<b>` against
   `<remote>/<main_branch>` in the task's docs checkout and is blank from `docs-pushed` on. Text-mode
