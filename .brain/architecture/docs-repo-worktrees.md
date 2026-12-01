@@ -361,21 +361,29 @@ only the handoff markdown (`sdlc/land/<key>.md`).
   `mark <b> awaiting-decision` and then `land`. It does not offer landing at `setup`,
   `in-progress`, `landed`, `cleaned` or `abandoned`, or while a run is open.
 - **Derived `pr-merged-externally`.** A merged PR at `docs-committed` through `docs-pushed`
-  (for `failed`, its `failed_at`) makes the next action `/sdlc:land <b> --docs-only`. `code-pushed`
-  is excluded because land's own push merges the PR. A `gh` PR that is not the stored one is
-  ignored (a reused branch name finds an old PR). PRs are matched by number when both numbers are
-  known, otherwise by URL, ignoring case and a trailing slash.
+  (for `failed`, its `failed_at`) makes the next action `/sdlc:land <b> --docs-only`, but only
+  when `refs/heads/<b>` is already an ancestor of `<remote>/<base_branch>` (offline). That is
+  land's own `--docs-only` precondition, so a squash or rebase merge, an old PR found under a
+  reused branch name, or a base not fetched since the merge keeps the plain `/sdlc:land <b>`.
+  `code-pushed` is excluded because land's own push merges the PR. A `gh` PR that is not the
+  stored one is ignored. PRs are matched by number when both numbers are known, otherwise by URL,
+  ignoring case and a trailing slash.
 - **Blocking branch.** A row at `docs-pushed` carries "docs already on main, code not landed —
   blocks other lands; abandon is closed". Every other row whose next action is a land gets
-  `finish /sdlc:land <b> first`. A row with code not pushed and `docs_published` set is only a
+  `finish /sdlc:land <b> first`, a likely blocker included: land's overlap check refuses any branch
+  while another sits at `docs-pushed`. A row with code not pushed and `docs_published` set is only a
   likely blocker, because `docs_published` is set before the push. Its note says the docs *may*
   be on main and abandon *may* be refused. The other rows get `likely blocked: finish /sdlc:land
   <b> first` plus an `If you insist:` land command. Both are offline guesses; land's overlap check
   verifies the sha against docs main.
 - **`gh`.** Each call has a 10 s timeout and a 16 MB output buffer, and any spawn error gives
   `UNKNOWN`. After a missing `gh` (ENOENT) or a timeout, no other row in the same `status` calls
-  `gh`. The stored `pr` ref is kept as `pr_ref`, and its URL is shown even when no live status was
-  queried.
+  `gh`. A branch named like a PR number (`123`, `#12`) is not queried, since `gh pr view` would read
+  it as one. The stored `pr` ref is kept as `pr_ref`, and its URL is shown even when no live status
+  was queried.
+- **Corrupt state.** A state file that is not JSON, not an object, has no `branch`, an unknown
+  `stage`, or non-list `runs`/`history` is listed as corrupt (with a `/sdlc:doctor` hint), never
+  thrown. `status <b>` names a corrupt file for `<b>` instead of reporting no state.
 - **Handoff.** It shows `last_error` (step, reason, next step) whenever present. The reason is
   left out when a `failed` stage already shows the same one. It also shows open runs, the lock
   line (with `stale`, or "lock file unreadable" for a corrupt lock file), and `(removed)` after a

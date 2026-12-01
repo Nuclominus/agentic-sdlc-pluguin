@@ -32,7 +32,8 @@ names it.
 
 ## Landing a branch
 
-1. Run `status <branch> --handoff` and show it. Its first line names the stage.
+1. Run `status <branch> --handoff` and show it. The first line under `## Where it stands`
+   (``Branch `<branch>` is at `<stage>`.``) names the stage. If it exits 1, show its error and stop.
 2. Do not offer landing, and never run `mark`, when the stage is `setup`, `in-progress`, `landed`,
    `cleaned` or `abandoned`, or when the handoff lists `Open run(s)` (`land` refuses an unsealed
    run, and a `mark` would leave the run's own stage updates illegal). Point at the handoff's next

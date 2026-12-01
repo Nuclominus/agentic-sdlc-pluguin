@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { projectContext, runGit } from "./git.mjs";
@@ -101,6 +101,11 @@ function nextActionOf(s, { derived, openRuns, errorCurrent }) {
   }
 }
 
+function inRemoteBase(mainRoot, cfg, branch) {
+  if (!cfg.enabled || !mainRoot) return false;
+  return runGit(["merge-base", "--is-ancestor", `refs/heads/${branch}`, `refs/remotes/${cfg.remote}/${cfg.baseBranch}`], { cwd: mainRoot }).code === 0;
+}
+
 function needsPr(s) {
   if (HIDDEN.includes(s.stage) || s.stage === "landed") return false;
   return !(NO_PR_YET.includes(s.stage) && !s.pr);
@@ -122,12 +127,14 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
       const live = needsPr(s) ? prStatus(s.branch, { cwd: mainRoot || cwd, exec: gh }) : null;
       const mismatch = otherPr(pr_ref, live) ? live : null;
       const pr = mismatch ? null : live;
-      const derived = pr?.state === "MERGED" && DERIVABLE.includes(resumeAt(s)) ? "pr-merged-externally" : null;
+      const merged = pr?.state === "MERGED" && DERIVABLE.includes(resumeAt(s));
+      const derived = merged && inRemoteBase(mainRoot, cfg, s.branch) ? "pr-merged-externally" : null;
       const kind = blockKind(s);
       const openRuns = openRunsOf(s);
       const errorCurrent = currentError(s);
       const proposed = nextActionOf(s, { derived, openRuns, errorCurrent });
-      const blocked = Boolean(blocker && !kind && isLandAction(proposed));
+      const blocks = blocker && blocker.branch !== s.branch && (!kind || blockedBy === "certain");
+      const blocked = Boolean(blocks && isLandAction(proposed));
       const finish = `finish /sdlc:land ${blocker?.branch} first`;
       return {
         ...s, pr, pr_ref, pr_mismatch: mismatch ? (mismatch.url ?? `#${mismatch.number}`) : null, derived,
@@ -238,7 +245,8 @@ export async function run(args, ctx) {
   if (branch) {
     const [row] = collectStatus({ cwd: ctx.cwd, branch, exec });
     if (!row) {
-      const msg = `no land state for branch ${branch}`;
+      const bad = listStates(commonDir).find((s) => s.corrupt && basename(s.file) === `${stateKey(branch)}.json`);
+      const msg = bad ? `land state for branch ${branch} is corrupt (${bad.error}); run /sdlc:doctor` : `no land state for branch ${branch}`;
       return { code: 1, result: { error: msg }, text: msg };
     }
     if (values.handoff) {

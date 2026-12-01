@@ -42,6 +42,15 @@ const seed = (branch, extra = {}) =>
 const ghJson = (o) => () => ({ status: 0, stdout: JSON.stringify(o), stderr: "" });
 const noGh = () => ({ status: null, error: new Error("ENOENT"), stdout: "", stderr: "" });
 const noPr = () => ({ status: 1, stdout: "", stderr: 'no pull requests found for branch "x"' });
+const onBase = (...branches) => branches.forEach((b) => fx.git(fx.clone, "branch", b, "origin/main"));
+const ahead = (b) => {
+  fx.git(fx.clone, "checkout", "-q", "-b", b, "origin/main");
+  writeFileSync(join(fx.clone, `${b.replace(/\//g, "-")}.txt`), "x\n");
+  fx.git(fx.clone, "add", ".");
+  fx.git(fx.clone, "reset", "-q", ".sdlc");
+  fx.git(fx.clone, "commit", "-q", "-m", `feat: ${b}`);
+  fx.git(fx.clone, "checkout", "-q", "main");
+};
 
 test("prStatus: gh missing is UNKNOWN, never throws", () => {
   assert.deepEqual(prStatus("b", { cwd: fx.clone, exec: noGh }), { state: "UNKNOWN" });
@@ -75,8 +84,28 @@ test("prStatus: runs gh in the given cwd", () => {
   assert.equal(seen.o.cwd, "/some/dir");
 });
 
+test("prStatus: a branch name gh would read as a PR number is not queried", () => {
+  let calls = 0;
+  const exec = () => { calls += 1; return noPr(); };
+  for (const b of ["123", "#12"]) assert.deepEqual(prStatus(b, { cwd: fx.clone, exec }), { state: "UNKNOWN" });
+  assert.equal(calls, 0);
+});
+
+test("collectStatus: a merged PR derives only when the branch tip is already in the remote base", () => {
+  seed("feat/sq");
+  seed("feat/none");
+  ahead("feat/sq");
+  const [sq, none] = ["feat/sq", "feat/none"].map((b) => collectStatus({ cwd: fx.clone, branch: b, exec: ghJson({ state: "MERGED", number: 3, url: "https://x/pull/3", statusCheckRollup: [] }) })[0]);
+  for (const row of [sq, none]) {
+    assert.equal(row.pr.state, "MERGED");
+    assert.equal(row.derived, null);
+    assert.equal(row.nextAction, `/sdlc:land ${row.branch}`);
+  }
+});
+
 test("collectStatus: merged PR before landing derives pr-merged-externally with a --docs-only next action", () => {
   seed("feat/a");
+  onBase("feat/a");
   const [row] = collectStatus({ cwd: fx.clone, exec: ghJson({ state: "MERGED", statusCheckRollup: [] }) });
   assert.equal(row.derived, "pr-merged-externally");
   assert.equal(row.pr.state, "MERGED");
@@ -89,6 +118,7 @@ test("collectStatus: failed_at drives the derived check; code-pushed is never de
   seed("g", failedAs("code-pushed", "cleanup", "r", "land g"));
   seed("h", { stage: "code-pushed" });
   seed("i", { stage: "landing:code-merged-local" });
+  onBase("f", "g", "h", "i");
   const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: ghJson({ state: "MERGED", statusCheckRollup: [] }) }).map((r) => [r.branch, r]));
   assert.equal(rows.f.derived, "pr-merged-externally");
   assert.equal(rows.f.nextAction, "/sdlc:land f --docs-only");
@@ -148,6 +178,7 @@ test("defaultExec: a command that outlives the timeout yields an error, and prSt
 test("collectStatus: PR identity compares numbers when both are known, otherwise normalised urls", () => {
   seed("feat/a", { pr: { url: "https://x/pull/5", number: 5 } });
   seed("feat/b", { pr: { url: "https://x/pull/7/", number: null } });
+  onBase("feat/a", "feat/b");
   const byBranch = { "feat/a": { number: 5, url: "https://X/pull/5/" }, "feat/b": { number: 7, url: "https://X/PULL/7" } };
   const exec = (c, a) => ({ status: 0, stderr: "", stdout: JSON.stringify({ state: "MERGED", statusCheckRollup: [], ...byBranch[a[2]] }) });
   const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec }).map((r) => [r.branch, r]));
@@ -341,6 +372,16 @@ test("collectStatus: a published docs sha with code not pushed also blocks", () 
   assert.match(renderHandoff(rows.y), /If you insist: \/sdlc:land y/);
 });
 
+test("collectStatus: a branch at docs-pushed also blocks a likely blocker", () => {
+  seed("x", { ...failedAs("docs-pushed", "code-push", "rejected", "land x"), docs_commit: "abc", docs_published: "abc" });
+  seed("y", { ...failedAs("landing:gitlink-bumped", "docs-push", "rejected", "land y"), docs_commit: "def", docs_published: "def" });
+  const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: noPr }).map((r) => [r.branch, r]));
+  assert.equal(rows.x.nextAction, "/sdlc:land x");
+  assert.equal(rows.y.nextAction, "finish /sdlc:land x first");
+  assert.equal(rows.y.blockedLand, undefined);
+  assert.match(rows.y.note, /docs may already be on main/);
+});
+
 test("renderStatus: fixed columns for two rows, null docsAhead shown as a dash", () => {
   const rows = [
     { branch: "feat/a", stage: "pr-open", runs: ["r1", "r2"], docsAhead: 2, pr: { state: "OPEN", checks: { pass: 3, fail: 1, pending: 0 } }, nextAction: "/sdlc:land feat/a" },
@@ -435,6 +476,32 @@ test("run: list form returns lock, rows and corrupt entries; corrupt never throw
   assert.match(out.text, /merge lock: held by/);
   assert.match(out.text, /bad\.json/);
   assert.match(out.text, /\/sdlc:doctor/);
+});
+
+test("run: a state file that is valid JSON but no land state is listed as corrupt, never thrown", async () => {
+  seed("feat/a");
+  writeFileSync(join(common(), "sdlc", "land", "nul.json"), "null");
+  writeFileSync(join(common(), "sdlc", "land", "empty.json"), "{}");
+  const out = await run([], { cwd: fx.clone, json: false, verb: "status", exec: noPr });
+  assert.equal(out.code, 0);
+  assert.deepEqual(out.result.rows.map((r) => r.branch), ["feat/a"]);
+  assert.equal(out.result.corrupt.length, 2);
+  assert.match(out.text, /nul\.json/);
+  assert.match(out.text, /empty\.json/);
+});
+
+test("run: a corrupt state file for the queried branch is named as corrupt, not as missing", async () => {
+  mkdirSync(join(common(), "sdlc", "land"), { recursive: true });
+  const file = join(common(), "sdlc", "land", `${stateKey("feat/a")}.json`);
+  writeFileSync(file, "{garbage");
+  for (const args of [["feat/a"], ["feat/a", "--handoff"]]) {
+    const out = await run(args, { cwd: fx.clone, json: true, verb: "status", exec: noPr });
+    assert.equal(out.code, 1);
+    assert.match(out.result.error, /corrupt/);
+    assert.ok(out.result.error.includes(file));
+    assert.match(out.result.error, /\/sdlc:doctor/);
+    assert.doesNotMatch(out.result.error, /no land state/);
+  }
 });
 
 test("run: unknown branch exits 1; --handoff needs exactly one branch", async () => {

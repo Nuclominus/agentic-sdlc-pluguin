@@ -253,6 +253,23 @@ test("listStates reports a corrupt file instead of throwing", () => {
   assert.equal(all.find((e) => !e.corrupt).branch, "a");
 });
 
+test("listStates reports valid JSON that is not a land state as corrupt", () => {
+  const dir = tmp();
+  writeState(dir, "a", mk("setup", { branch: "a" }));
+  const land = join(dir, "sdlc", "land");
+  const bodies = {
+    "n.json": "null", "arr.json": "[]", "empty.json": "{}", "nostage.json": '{"branch":"x"}',
+    "badstage.json": '{"branch":"x","stage":"bogus"}', "runs.json": '{"branch":"x","stage":"setup","runs":"r1"}',
+    "hist.json": '{"branch":"x","stage":"setup","history":{}}',
+  };
+  for (const [f, body] of Object.entries(bodies)) writeFileSync(join(land, f), body);
+  const all = listStates(dir);
+  assert.deepEqual(all.filter((e) => !e.corrupt).map((e) => e.branch), ["a"]);
+  const corrupt = all.filter((e) => e.corrupt);
+  assert.deepEqual(corrupt.map((e) => e.file).sort(), Object.keys(bodies).map((f) => join(land, f)).sort());
+  for (const c of corrupt) assert.match(c.error, /not a land state/);
+});
+
 test("failed_at must equal the stage being left", () => {
   const bad = ["failed", "docs-pushed", "setup", "landing:code-merged-local"];
   for (const at of bad) {

@@ -82,12 +82,23 @@ export function listStates(commonDir) {
     .filter((f) => f.endsWith(".json"))
     .sort()
     .map((f) => {
+      const file = join(dir, f);
       try {
-        return parse(join(dir, f));
+        const s = parse(file);
+        const why = shapeError(s);
+        return why ? { file, corrupt: true, error: `${file} is not a land state: ${why}` } : s;
       } catch (e) {
-        return { file: join(dir, f), corrupt: true, error: e.message };
+        return { file, corrupt: true, error: e.message };
       }
     });
+}
+
+function shapeError(s) {
+  if (!s || typeof s !== "object" || Array.isArray(s)) return "not a JSON object";
+  if (typeof s.branch !== "string" || !s.branch) return "branch is missing";
+  if (!STAGES.includes(s.stage)) return `unknown stage ${JSON.stringify(s.stage)}`;
+  for (const k of ["runs", "history"]) if (s[k] != null && !Array.isArray(s[k])) return `${k} is not a list`;
+  return null;
 }
 
 function canLeaveFailed(state, to) {
