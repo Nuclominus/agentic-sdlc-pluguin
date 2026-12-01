@@ -397,9 +397,7 @@ function runAll() {
     printRoster(checkRoster(root)),
     printSkillSets(checkSkillSets(root)),
     printDocRefs(checkDocRefs({ repoRoot: root })),
-    // After roster: a roster failure is the more informative error, so it should
-    // surface before a dist/ diff that is usually its downstream symptom.
-    printEmit(listHosts(root).map((h) => checkHost(root, loadHost(root, h)))),
+    // No `emit` check: the only host package is muted and dist/ is not committed (ADR-0046).
     printDetect2(detectRows()),
     printResumeFixtures(),
   ];
@@ -503,7 +501,7 @@ switch (cmd) {
     console.log("  roster            ADR-0021: core binds every phase to a shipped agent; role_expertise keys/rules/skills resolve; expertise slot present");
     console.log("  skill-sets        ADR-0036: skill-set matrices are valid, in scope, triaged, and their generated table + README block are current [--write regenerates]");
     console.log("  doc-refs          a backtick `<plugin>:<name>` reference in README/CONTRIBUTING/docs resolves to a real agent, skill or command");
-    console.log("  emit              Track J: render dist/<host>/ from the plugins/ SSOT [--host <id>|all]; --check compares without writing (CI runs only --check)");
+    console.log("  emit              Track J: render dist/<host>/ from the plugins/ SSOT [--host <id>|all]; --check compares without writing (dormant: not in `all` or CI, ADR-0046)");
     console.log("  compliance        H1: did the orchestrator run its own mandated steps? [--runs <glob>]... [--config-dir <path>]");
     console.log("  start-window      ADR-0019 DoD: turns/cost between loading the orchestrator and its first dispatch [--runs <glob>]... [--config-dir <path>]");
     break;

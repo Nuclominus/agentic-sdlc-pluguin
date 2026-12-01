@@ -11,6 +11,13 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
   then retried. `--brief <path>`, `--brief='<path>'` and `--brief "<path>"` resolve the same brief;
   the path never reaches the description. An empty value still halts, now naming both forms.
 
+### Removed
+
+- **The Antigravity host package is no longer maintained** (ADR-0046). `dist/antigravity/` is
+  deleted and `sdlc-lint all` no longer checks it, so a change under `plugins/` no longer needs an
+  `emit` re-run. The emitter (`sdlc-lint emit`), the host descriptor and the overlays stay in the
+  repo, dormant, so the package can be rebuilt if the host is revived.
+
 ## [4.4.1] — 2026-11-28
 
 `sdlc` `3.4.0` → `3.4.1` (patch: the run-start changes from #266 shipped without a plugin version

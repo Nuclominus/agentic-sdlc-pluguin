@@ -15,6 +15,8 @@ import { loadRegistry, lookupPricing } from "../../../plugins/sdlc/tools/usage/u
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const ANTIGRAVITY = loadHost(REPO, "antigravity");
+// These read the committed dist/antigravity/ package, which is no longer committed.
+const MUTED = { skip: "Antigravity host muted (ADR-0046)" };
 
 const agent = (fm) => `---\n${fm.join("\n")}\n---\n\nbody\n`;
 
@@ -315,7 +317,7 @@ test("every declared overlay anchor resolves in the live orchestrator", () => {
   }
 });
 
-test("the emitted orchestrator carries no Claude-only dispatch vocabulary", () => {
+test("the emitted orchestrator carries no Claude-only dispatch vocabulary", MUTED, () => {
   // A live instruction naming a tool the host does not have is worse than no
   // instruction: the model can follow it.
   const body = readFileSync(join(REPO, "dist", "antigravity", "plugins", "sdlc", "skills", "pipeline-orchestrator", "SKILL.md"), "utf8");
@@ -338,7 +340,7 @@ test("the authored tree declares no host and defaults to Claude Code", () => {
   assert.equal(hasTranscriptCost(join(REPO, "plugins", "sdlc")), true);
 });
 
-test("an emitted package declares its host, so nothing has to guess", () => {
+test("an emitted package declares its host, so nothing has to guess", MUTED, () => {
   // Env sniffing would be wrong in exactly the cases that matter — two packages
   // under one config dir, or a dev checkout run by hand — and a wrong answer
   // silently changes how cost is accounted.
@@ -363,7 +365,7 @@ test("a malformed declaration is reported, not guessed around", () => {
 
 // ------------------------------------------------- cross-host root isolation
 
-test("an emitted package resolves its own root, never another host's install", () => {
+test("an emitted package resolves its own root, never another host's install", MUTED, () => {
   // The defect this locks: running the emitted cli.mjs still resolved
   // sdlc_plugin_root to a Claude Code cache copy, so the package read a foreign
   // install's config (no host declaration -> "claude") and would have tried to
@@ -394,7 +396,7 @@ test("an emitted package resolves its own root, never another host's install", (
   rmSync(project, { recursive: true, force: true });
 });
 
-test("an emitted package finds its own recipes", () => {
+test("an emitted package finds its own recipes", MUTED, () => {
   // Discovery runs off installed_plugins.json, which only Claude Code writes. A
   // package that ships workflows and then reports `Available: (none)` is worse
   // than one that ships none.
@@ -428,7 +430,7 @@ test("an emitted package finds its own recipes", () => {
 
 // ---------------------------------------------------------------- check
 
-test("the committed dist/ is in sync with the SSOT", () => {
+test("the committed dist/ is in sync with the SSOT", MUTED, () => {
   const r = checkHost(REPO, ANTIGRAVITY);
   assert.deepEqual(r.errors, []);
   assert.ok(r.ok);
@@ -445,7 +447,7 @@ test("every host descriptor on disk is loadable and declares a model map", () =>
   }
 });
 
-test("the emitted package keeps the plugin manifest byte-identical", () => {
+test("the emitted package keeps the plugin manifest byte-identical", MUTED, () => {
   // The manifest MOVES; it is not rewritten. If a host ever needs a different
   // manifest shape, that becomes a rewrite entry and this test should fail.
   const src = readFileSync(join(REPO, "plugins", "sdlc", ".claude-plugin", "plugin.json"), "utf8");
@@ -455,7 +457,7 @@ test("the emitted package keeps the plugin manifest byte-identical", () => {
 
 // ------------------------------- project-local paths belong to the host
 
-test("project skills come from the host's directory, not Claude Code's", async () => {
+test("project skills come from the host's directory, not Claude Code's", MUTED, async () => {
   // `<project>/.claude/skills` was hardcoded. Antigravity loads project skills
   // from `<workspace>/.agents/skills` (its own bundled docs), so on that host the
   // hardcoded path counted skills the CLI will never load — a mandated skill
@@ -504,7 +506,7 @@ test("Claude Code still reads its own project paths", async () => {
   assert.equal(roots.model_arg, true, "overrides are live where the dispatch carries a model");
 });
 
-test("a third-party plugin with no manifest still contributes its skills", () => {
+test("a third-party plugin with no manifest still contributes its skills", MUTED, () => {
   // `superpowers` installs at ~/.gemini/config/plugins/superpowers with twelve
   // skills, a plugin.json and NO manifest.yaml — it is not an SDLC stack plugin.
   // The synthesized registry filtered on manifest.yaml, which is the STACK test,
@@ -546,7 +548,7 @@ test("a third-party plugin with no manifest still contributes its skills", () =>
 
 // -------------------------------------- a baked model makes overrides inert
 
-test("a project tier override is reported inert, not previewed as active", () => {
+test("a project tier override is reported inert, not previewed as active", MUTED, () => {
   // The defect a real project surfaced: `.sdlc/model.local.json` said
   // `business-analyst: opus` and the dry run printed
   // "Model tier overrides loaded" plus `(opus)` — while the emitted agent file
@@ -589,7 +591,7 @@ test("a project tier override is reported inert, not previewed as active", () =>
   }
 });
 
-test("the host declaration carries whether a dispatch can name a model", () => {
+test("the host declaration carries whether a dispatch can name a model", MUTED, () => {
   const decl = JSON.parse(readFileSync(
     join(REPO, "dist", "antigravity", "plugins", "sdlc", "config", "host.json"), "utf8"));
   assert.equal(decl.model_arg, false);
@@ -639,7 +641,7 @@ test("a dropped hook event names the script that stops running", () => {
 
 // ------------------------------------------- config-dir search is a superset
 
-test("a declared host searches the env-named config dir AND the default", () => {
+test("a declared host searches the env-named config dir AND the default", MUTED, () => {
   // Measured on agy 1.1.28: `agy plugin install` ignores GEMINI_CONFIG_DIR and
   // always installs under $HOME/.gemini; `agy plugin list` ignores it too. The
   // resolver used to take the env value INSTEAD of the default, so a developer
@@ -691,7 +693,7 @@ test("a declared host searches the env-named config dir AND the default", () => 
   }
 });
 
-test("one plugin at two paths is reported, and the same path twice is not", () => {
+test("one plugin at two paths is reported, and the same path twice is not", MUTED, () => {
   // Claude Code warns on a multi-path install (`readInstalledPlugins` records
   // conflicts) and that warning is not decoration — issue #70 was one run
   // reading two plugin trees. The synthesized registry dropped the loser in
@@ -739,7 +741,7 @@ test("one plugin at two paths is reported, and the same path twice is not", () =
   }
 });
 
-test("the running package shadows an installed copy of itself", () => {
+test("the running package shadows an installed copy of itself", MUTED, () => {
   // With the release installed AND a branch checkout running — the documented
   // way this project tests unreleased work against a real project — the same
   // plugin was reachable at two paths, and the run halted on
@@ -784,7 +786,7 @@ test("the running package shadows an installed copy of itself", () => {
   }
 });
 
-test("with no env override the config dir reports the default, not the variable name", () => {
+test("with no env override the config dir reports the default, not the variable name", MUTED, () => {
   const home = mkdtempSync(join(tmpdir(), "sdlc-home2-"));
   const project = mkdtempSync(join(tmpdir(), "sdlc-cfgdir2-"));
   try {
@@ -866,7 +868,7 @@ test("a malformed host.json is one answer to every reader", () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("an emitted package with an unreadable host.json halts instead of running as Claude Code", () => {
+test("an emitted package with an unreadable host.json halts instead of running as Claude Code", MUTED, () => {
   const dir = mkdtempSync(join(tmpdir(), "sdlc-badhost-"));
   try {
     cpSync(join(REPO, "dist", "antigravity", "plugins", "sdlc"), join(dir, "sdlc"), { recursive: true });

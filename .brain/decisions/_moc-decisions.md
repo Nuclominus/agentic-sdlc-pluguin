@@ -2,6 +2,7 @@
 
 > One note per architecture decision. Newest first.
 
+- [[decisions/ADR-0046-antigravity-host-is-muted]]
 - [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]
 - [[decisions/ADR-0043-project-qa-is-a-skill-fronting-a-read-only-researcher-agent]]
 - [[decisions/ADR-0042-brief-intake-is-a-standalone-skill-not-an-agent]]
