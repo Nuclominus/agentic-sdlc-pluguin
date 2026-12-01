@@ -25,15 +25,25 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" <verb> …
 | `/sdlc:land cleanup <branch>` | `cleanup <branch>` after confirmation |
 | `/sdlc:land` (no arguments) | `status` (list form), then ask which branch |
 
-`mark` and `doctor` are not exposed here (the orchestrator and `/sdlc:doctor` own them). Pass only
-flags the user typed; never invent flags.
+`mark` and `doctor` are not exposed as verbs (the orchestrator and `/sdlc:doctor` own them); the
+one `mark` this command runs is the step before landing below. Pass only flags the user typed;
+never invent flags. The one exception: add `--docs-only` to `land` when the handoff's next step
+names it.
 
 ## Landing a branch
 
-1. Run `status <branch> --handoff` and show it.
-2. Ask the user to confirm landing. Do not run `land` without a yes.
-3. Run `land <branch>` with the flags the user passed.
-4. Show `status <branch> --handoff` again, whether `land` succeeded or failed.
+1. Run `status <branch> --handoff` and show it. Its first line names the stage.
+2. If the stage is `setup`, `in-progress`, `landed`, `cleaned` or `abandoned`, do not offer landing:
+   point at the handoff's next step and stop. If the next step reads `finish /sdlc:land <other>
+   first`, `land` would refuse: say so and offer to land `<other>` instead.
+3. Otherwise ask the user to confirm landing. Do not run `land` (or the `mark` below) without a yes.
+4. If the stage is `docs-committed` or `pr-open`, first run
+   `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> awaiting-decision --json`; `land`
+   accepts only `awaiting-decision` and the landing stages. If `mark` exits non-zero, show its
+   `error` and stop.
+5. Run `land <branch>` with the flags the user passed, plus `--docs-only` when the handoff's next
+   step names it.
+6. Show `status <branch> --handoff` again, whether `land` succeeded or failed.
 
 ## Abandon and cleanup
 
@@ -47,9 +57,13 @@ flags the user typed; never invent flags.
 
 ## Exit codes
 
-- `0` ok: show the output.
-- `1` refused or failed: show `error` (its `next:` line is the next step); the handoff shown
-  afterwards repeats it.
+- `0` ok: for `land`, `abandon`, `cleanup` and `setup`, summarise the JSON for the user (`land`:
+  its `steps` and final `stage`; `setup`: `worktree`, `docsPath`, `stage`; `abandon` and `cleanup`:
+  `stage`) and list every entry of `warnings` verbatim (a `cleanup refused:` warning from `land`
+  appears only there). For `status`, show the output.
+- `1` refused or failed: show `error`. A land failure ends `error` with a `next:` line (if present,
+  it is the next step); a refusal has none. The handoff shown afterwards carries the last failure
+  and its next step.
 - `2` usage error: show the usage line (under `--json` it comes back in `error`).
 - `3` lock busy: read `holder.branch`, `holder.pid`, `holder.host`, `holder.started_at` from the
   JSON, show them, and suggest `--wait <sec>`.

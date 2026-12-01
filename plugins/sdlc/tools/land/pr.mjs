@@ -1,7 +1,25 @@
 import { spawnSync } from "node:child_process";
 
-export function defaultExec(cmd, args, { cwd } = {}) {
-  return spawnSync(cmd, args, { cwd, encoding: "utf8" });
+export const GH_TIMEOUT_MS = 10000;
+
+export function defaultExec(cmd, args, { cwd, timeout = GH_TIMEOUT_MS } = {}) {
+  return spawnSync(cmd, args, { cwd, encoding: "utf8", timeout, killSignal: "SIGKILL" });
+}
+
+export function failFast(exec) {
+  let down = null;
+  return (cmd, args, opts) => {
+    if (down) return { status: null, error: down, stdout: "", stderr: "" };
+    let r;
+    try {
+      r = exec(cmd, args, opts);
+    } catch (e) {
+      down = e;
+      throw e;
+    }
+    if (r?.error) down = r.error;
+    return r;
+  };
 }
 
 const PASS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
@@ -21,7 +39,7 @@ function tally(rollup) {
 export function prStatus(branch, { cwd, exec = defaultExec } = {}) {
   let r;
   try {
-    r = exec("gh", ["pr", "view", branch, "--json", "state,reviewDecision,statusCheckRollup,url"], { cwd });
+    r = exec("gh", ["pr", "view", branch, "--json", "number,state,reviewDecision,statusCheckRollup,url"], { cwd });
   } catch {
     return { state: "UNKNOWN" };
   }
@@ -36,5 +54,8 @@ export function prStatus(branch, { cwd, exec = defaultExec } = {}) {
     return { state: "UNKNOWN" };
   }
   const state = ["OPEN", "MERGED", "CLOSED"].includes(j?.state) ? j.state : "UNKNOWN";
-  return { state, url: j?.url, reviewDecision: j?.reviewDecision || undefined, checks: tally(j?.statusCheckRollup) };
+  return {
+    state, ...(Number.isInteger(j?.number) ? { number: j.number } : {}), url: j?.url,
+    reviewDecision: j?.reviewDecision || undefined, checks: tally(j?.statusCheckRollup),
+  };
 }

@@ -4,40 +4,70 @@ import { parseArgs } from "node:util";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { projectContext, runGit } from "./git.mjs";
 import { LOCK_NAME, isStale } from "./lock.mjs";
-import { stageLabel } from "./guards.mjs";
-import { listStates, stateKey, STAGES } from "./state.mjs";
-import { prStatus, defaultExec } from "./pr.mjs";
+import { stageLabel, docsPushedStage, codeNotPushed } from "./guards.mjs";
+import { listStates, stateKey, STAGES, LOCAL_LANDING } from "./state.mjs";
+import { prStatus, defaultExec, failFast } from "./pr.mjs";
 
 const MAIN_LINE = STAGES.filter((s) => s !== "abandoned" && s !== "failed");
 const HIDDEN = ["cleaned", "abandoned"];
 const NO_PR_YET = ["setup", "in-progress", "docs-committed"];
-const BEFORE_LANDED = MAIN_LINE.slice(0, MAIN_LINE.indexOf("landed"));
+const DERIVABLE = ["docs-committed", "pr-open", "awaiting-decision", ...LOCAL_LANDING, "docs-pushed"];
+const DOCS_DONE = ["docs-pushed", "code-pushed", "landed", "cleaned"];
+const RETRYABLE = ["awaiting-decision", "failed"];
+const PR_STATES = ["OPEN", "MERGED", "CLOSED"];
+const UNKNOWN_HINT = "gh unavailable, not authenticated, or offline";
+const BLOCKING_NOTE = "docs already on main, code not landed — blocks other lands; abandon is closed";
 const COLUMNS = ["branch", "stage", "runs", "docs↑", "PR", "next"];
 
+const resumeAt = (s) => (s.stage === "failed" ? s.failed_at : s.stage);
+const blocksOthers = (s) => docsPushedStage(s) || (codeNotPushed(s) && Boolean(s.docs_published));
+const isLandAction = (a) => /(^|then )\/sdlc:land (?!cleanup )/.test(a);
+
+export const normaliseNext = (text) => String(text).replace(/(^|then )land (?=\S)/g, "$1/sdlc:land ");
+
 function readLock(commonDir) {
+  let raw;
   try {
-    const h = JSON.parse(readFileSync(join(commonDir, LOCK_NAME), "utf8"));
-    return h && typeof h === "object" ? h : null;
+    raw = readFileSync(join(commonDir, LOCK_NAME), "utf8");
+  } catch (e) {
+    return e.code === "ENOENT" ? null : { corrupt: true };
+  }
+  try {
+    const h = JSON.parse(raw);
+    return h && typeof h === "object" ? h : { corrupt: true };
   } catch {
-    return null;
+    return { corrupt: true };
   }
 }
 
+const UNREADABLE_LOCK = "lock file unreadable — run /sdlc:doctor";
+const holderText = (h) => `pid ${h.pid} on ${h.host}${isStale(h) ? ", stale" : ""}`;
+
 function docsAheadOf(cfg, state) {
-  if (!cfg.enabled || !state.worktree || !state.docs_path) return null;
+  if (!cfg.enabled || !state.worktree || !state.docs_path || DOCS_DONE.includes(resumeAt(state))) return null;
   const docs = join(state.worktree, state.docs_path);
   if (!existsSync(docs)) return null;
-  const r = runGit(["rev-list", "--count", `${cfg.remote}/${cfg.mainBranch}..HEAD`], { cwd: docs });
+  const r = runGit(["rev-list", "--count", `${cfg.remote}/${cfg.mainBranch}..refs/heads/${state.branch}`], { cwd: docs });
   const n = Number(r.stdout);
   return r.code === 0 && Number.isInteger(n) ? n : null;
 }
 
+function prRef(pr) {
+  if (typeof pr === "string") return { url: pr, number: null };
+  return pr && typeof pr === "object" ? { url: pr.url ?? null, number: pr.number ?? null } : null;
+}
+
+function otherPr(ref, pr) {
+  if (!ref || !pr || !PR_STATES.includes(pr.state)) return false;
+  return (ref.number != null && pr.number != null && ref.number !== pr.number) || Boolean(ref.url && pr.url && ref.url !== pr.url);
+}
+
 function nextActionOf(s, derived) {
   if (derived) return `/sdlc:land ${s.branch} --docs-only`;
+  if (RETRYABLE.includes(s.stage) && s.last_error?.next_action) return normaliseNext(s.last_error.next_action);
   switch (s.stage) {
     case "setup":
     case "in-progress":
-    case "docs-committed":
       return `run the pipeline in ${s.worktree}`;
     case "landed":
       return `/sdlc:land cleanup ${s.branch}`;
@@ -45,7 +75,7 @@ function nextActionOf(s, derived) {
     case "abandoned":
       return "none";
     case "failed":
-      return s.next_action || `/sdlc:land ${s.branch}`;
+      return s.next_action ? normaliseNext(s.next_action) : `/sdlc:land ${s.branch}`;
     default:
       return `/sdlc:land ${s.branch}`;
   }
@@ -61,23 +91,30 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
   if (!commonDir) return [];
   const cfg = mainRoot ? loadDocsRepoConfig(mainRoot) : { enabled: false };
   const lock = readLock(commonDir);
-  return listStates(commonDir)
-    .filter((s) => !s.corrupt)
+  const gh = failFast(exec);
+  const states = listStates(commonDir).filter((s) => !s.corrupt);
+  const blocker = states.find(blocksOthers);
+  return states
     .filter((s) => (branch ? s.branch === branch : all || !HIDDEN.includes(s.stage)))
     .map((s) => {
-      const pr = needsPr(s) ? prStatus(s.branch, { cwd: mainRoot || cwd, exec }) : null;
-      const derived = pr?.state === "MERGED" && BEFORE_LANDED.includes(s.stage === "failed" ? s.failed_at : s.stage) ? "pr-merged-externally" : null;
+      const pr_ref = prRef(s.pr);
+      const live = needsPr(s) ? prStatus(s.branch, { cwd: mainRoot || cwd, exec: gh }) : null;
+      const mismatch = otherPr(pr_ref, live) ? live : null;
+      const pr = mismatch ? null : live;
+      const derived = pr?.state === "MERGED" && DERIVABLE.includes(resumeAt(s)) ? "pr-merged-externally" : null;
+      const note = blocksOthers(s) ? BLOCKING_NOTE : null;
+      const proposed = nextActionOf(s, derived);
       return {
-        ...s, pr, derived,
-        lock: lock && lock.branch === s.branch ? lock : null,
+        ...s, pr, pr_ref, pr_mismatch: mismatch ? (mismatch.url ?? `#${mismatch.number}`) : null, derived, note,
+        lock: lock && (lock.corrupt || lock.branch === s.branch) ? lock : null,
         docsAhead: docsAheadOf(cfg, s),
-        nextAction: nextActionOf(s, derived),
+        nextAction: blocker && !note && isLandAction(proposed) ? `finish /sdlc:land ${blocker.branch} first` : proposed,
       };
     });
 }
 
-const prCell = (pr) => {
-  if (!pr) return "—";
+const prCell = (pr, ref) => {
+  if (!pr) return ref?.url ?? "—";
   const c = pr.checks;
   return c && (c.pass || c.fail || c.pending) ? `${pr.state} ${c.pass}✓ ${c.fail}✗${c.pending ? ` ${c.pending}…` : ""}` : pr.state;
 };
@@ -85,7 +122,7 @@ const prCell = (pr) => {
 export function renderStatus(rows) {
   const cells = rows.map((r) => [
     r.branch, `${stageLabel(r)}${r.derived ? ` (${r.derived})` : ""}`, String((r.runs ?? []).length),
-    r.docsAhead == null ? "—" : String(r.docsAhead), prCell(r.pr), r.nextAction,
+    r.docsAhead == null ? "—" : String(r.docsAhead), prCell(r.pr, r.pr_ref), r.nextAction,
   ]);
   const widths = COLUMNS.map((h, i) => Math.max(h.length, ...cells.map((c) => c[i].length)));
   const line = (c) => c.map((v, i) => (i === c.length - 1 ? v : v.padEnd(widths[i]))).join(" | ");
@@ -93,28 +130,45 @@ export function renderStatus(rows) {
 }
 
 function stageLine(row) {
-  const at = row.stage === "failed" ? row.failed_at : row.stage;
+  const at = resumeAt(row);
   return MAIN_LINE.map((s) => (s === at ? `**[${s}]**` : s)).join(" → ");
 }
 
+function prLines(row) {
+  const { pr, pr_ref: ref } = row;
+  const url = pr?.url ?? ref?.url;
+  const lines = [];
+  if (pr) lines.push(`State: ${pr.state}${pr.state === "UNKNOWN" ? ` (${UNKNOWN_HINT})` : ""}`);
+  else if (row.pr_mismatch) lines.push(`gh returned a different pull request for this branch (${row.pr_mismatch}); ignored.`);
+  else if (ref) lines.push("Live status not queried at this stage.");
+  else return ["No pull request queried at this stage."];
+  if (url) lines.push(`URL: ${url}`);
+  if (pr?.reviewDecision) lines.push(`Review: ${pr.reviewDecision}`);
+  if (pr?.checks) lines.push(`Checks: ${pr.checks.pass} passing, ${pr.checks.fail} failing, ${pr.checks.pending} pending`);
+  return lines;
+}
+
 export function renderHandoff(row) {
-  const pr = row.pr;
-  const stands = [`Branch \`${row.branch}\` is at \`${stageLabel(row)}\`.`, `Worktree: ${row.worktree}`];
+  const worktree = row.worktree ? `${row.worktree}${existsSync(row.worktree) ? "" : " (removed)"}` : "none recorded";
+  const stands = [`Branch \`${row.branch}\` is at \`${stageLabel(row)}\`.`, `Worktree: ${worktree}`];
+  if (row.note) stands.push(`Note: ${row.note}.`);
   if (row.derived) stands.push(`Derived status: ${row.derived} (the PR is merged but the stage precedes landed).`);
-  if (row.lock) stands.push(`Holds the merge lock (pid ${row.lock.pid} on ${row.lock.host}).`);
+  if (row.lock?.corrupt) stands.push(`Merge lock: ${UNREADABLE_LOCK}.`);
+  else if (row.lock) stands.push(`Holds the merge lock (${holderText(row.lock)}).`);
   const stage = [stageLine(row)];
   if (row.stage === "failed") stage.push(`Failed at \`${row.failed_at}\`: ${row.reason ?? "no reason recorded"}`);
   if (row.stage === "abandoned") stage.push("The branch was abandoned.");
-  const prLines = pr
-    ? [`State: ${pr.state}`, ...(pr.url ?[`URL: ${pr.url}`] : []), ...(pr.reviewDecision ? [`Review: ${pr.reviewDecision}`] : []),
-      ...(pr.checks ? [`Checks: ${pr.checks.pass} passing, ${pr.checks.fail} failing, ${pr.checks.pending} pending`] : [])]
-    : ["No pull request queried at this stage."];
+  const le = row.last_error;
+  if (le) {
+    stage.push(`Last land attempt failed at step \`${le.step ?? "unknown"}\`${le.at ? ` (${le.at})` : ""}: ${le.reason ?? "no reason recorded"}`);
+    if (le.next_action) stage.push(`Its next step: ${normaliseNext(le.next_action)}`);
+  }
   const runs = (row.runs ?? []).length ? row.runs.map((r) => `- ${r}`) : ["No runs recorded."];
   return `${[
     `# Land handoff: ${row.branch}`, "",
     "## Where it stands", ...stands, "",
     "## Runs", ...runs, "",
-    "## Pull request", ...prLines, "",
+    "## Pull request", ...prLines(row), "",
     "## Merge stage", ...stage, "",
     "## Next step", row.nextAction,
   ].join("\n")}\n`;
@@ -129,7 +183,7 @@ export function writeHandoff(commonDir, row) {
 }
 
 function lockLine(h) {
-  return `merge lock: held by ${h.branch ?? "unknown"} (pid ${h.pid} on ${h.host}${isStale(h) ? ", stale" : ""})`;
+  return `merge lock: ${h.corrupt ? UNREADABLE_LOCK : `held by ${h.branch ?? "unknown"} (${holderText(h)})`}`;
 }
 
 export async function run(args, ctx) {
@@ -157,7 +211,8 @@ export async function run(args, ctx) {
       return { code: 1, result: { error: msg }, text: msg };
     }
     if (values.handoff) {
-      return { code: 0, result: { row, handoff_path: writeHandoff(commonDir, row) }, text: renderHandoff(row) };
+      const handoff_path = writeHandoff(commonDir, row);
+      return { code: 0, result: { row, handoff_path }, text: `${renderHandoff(row)}handoff: ${handoff_path}` };
     }
     return { code: 0, result: { lock: readLock(commonDir), rows: [row], corrupt: [] }, text: renderStatus([row]) };
   }

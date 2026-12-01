@@ -4,8 +4,8 @@ import { existsSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join, isAbsolute } from "node:path";
 import { hostname } from "node:os";
 import { makeFixture } from "./helpers/git-fixture.mjs";
-import { prStatus } from "../../../plugins/sdlc/tools/land/pr.mjs";
-import { collectStatus, renderStatus, renderHandoff, writeHandoff, run } from "../../../plugins/sdlc/tools/land/status.mjs";
+import { prStatus, defaultExec } from "../../../plugins/sdlc/tools/land/pr.mjs";
+import { collectStatus, renderStatus, renderHandoff, writeHandoff, run, normaliseNext } from "../../../plugins/sdlc/tools/land/status.mjs";
 import { writeState, stateKey } from "../../../plugins/sdlc/tools/land/state.mjs";
 
 const DOCS = "docs-site";
@@ -55,7 +55,7 @@ test("prStatus: no PR is NONE", () => {
 
 test("prStatus: parses state, review decision, url and tallies checks", () => {
   const exec = ghJson({
-    state: "OPEN", reviewDecision: "APPROVED", url: "https://x/pr/1",
+    state: "OPEN", number: 1, reviewDecision: "APPROVED", url: "https://x/pr/1",
     statusCheckRollup: [
       { conclusion: "SUCCESS" }, { conclusion: "NEUTRAL" }, { conclusion: "SKIPPED" },
       { conclusion: "FAILURE" }, { conclusion: "TIMED_OUT" },
@@ -63,7 +63,7 @@ test("prStatus: parses state, review decision, url and tallies checks", () => {
     ],
   });
   assert.deepEqual(prStatus("b", { cwd: fx.clone, exec }), {
-    state: "OPEN", url: "https://x/pr/1", reviewDecision: "APPROVED", checks: { pass: 4, fail: 3, pending: 2 },
+    state: "OPEN", number: 1, url: "https://x/pr/1", reviewDecision: "APPROVED", checks: { pass: 4, fail: 3, pending: 2 },
   });
 });
 
@@ -84,6 +84,67 @@ test("collectStatus: merged PR before landing derives pr-merged-externally with 
   assert.match(row.nextAction, /--docs-only/);
 });
 
+test("collectStatus: failed_at drives the derived check; code-pushed is never derived", () => {
+  seed("f", failedAs("docs-pushed", "code-push", "r", "land f"));
+  seed("g", failedAs("code-pushed", "cleanup", "r", "land g"));
+  seed("h", { stage: "code-pushed" });
+  seed("i", { stage: "landing:code-merged-local" });
+  const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: ghJson({ state: "MERGED", statusCheckRollup: [] }) }).map((r) => [r.branch, r]));
+  assert.equal(rows.f.derived, "pr-merged-externally");
+  assert.equal(rows.f.nextAction, "/sdlc:land f --docs-only");
+  assert.equal(rows.g.derived, null);
+  assert.equal(rows.h.derived, null);
+  assert.equal(rows.h.nextAction, "finish /sdlc:land f first");
+  assert.equal(rows.i.derived, "pr-merged-externally");
+});
+
+test("collectStatus: a gh PR whose number or url differs from the stored ref is ignored", () => {
+  seed("feat/a", { pr: { url: "https://x/pull/5", number: 5 } });
+  seed("feat/b", { pr: { url: "https://x/pull/7", number: null } });
+  const exec = ghJson({ state: "MERGED", number: 3, url: "https://x/pull/3", statusCheckRollup: [] });
+  const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec }).map((r) => [r.branch, r]));
+  for (const b of ["feat/a", "feat/b"]) {
+    assert.equal(rows[b].derived, null);
+    assert.equal(rows[b].pr, null);
+    assert.equal(rows[b].nextAction, `/sdlc:land ${b}`);
+  }
+  assert.equal(rows["feat/a"].pr_ref.url, "https://x/pull/5");
+  const md = renderHandoff(rows["feat/a"]);
+  assert.match(md, /https:\/\/x\/pull\/5/);
+  assert.match(md, /https:\/\/x\/pull\/3/);
+  assert.match(md, /ignored/);
+});
+
+test("collectStatus: the stored PR ref survives when gh is not queried and its URL is shown", () => {
+  seed("feat/a", { stage: "landed", pr: { url: "https://x/pull/9", number: 9 } });
+  let calls = 0;
+  const [row] = collectStatus({ cwd: fx.clone, exec: () => { calls += 1; return noPr(); } });
+  assert.equal(calls, 0);
+  assert.equal(row.pr, null);
+  assert.deepEqual(row.pr_ref, { url: "https://x/pull/9", number: 9 });
+  assert.match(renderHandoff(row), /URL: https:\/\/x\/pull\/9/);
+  assert.match(renderStatus([row]), /https:\/\/x\/pull\/9/);
+});
+
+test("collectStatus: after one gh timeout no further gh call is made and every row is UNKNOWN", () => {
+  for (const b of ["a", "b", "c"]) seed(b);
+  let calls = 0;
+  const timedOut = () => {
+    calls += 1;
+    return { status: null, signal: "SIGKILL", stdout: "", stderr: "", error: Object.assign(new Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT" }) };
+  };
+  const rows = collectStatus({ cwd: fx.clone, exec: timedOut });
+  assert.equal(calls, 1);
+  assert.deepEqual(rows.map((r) => r.pr.state), ["UNKNOWN", "UNKNOWN", "UNKNOWN"]);
+  assert.match(renderHandoff(rows[0]), /UNKNOWN \(gh unavailable, not authenticated, or offline\)/);
+});
+
+test("defaultExec: a command that outlives the timeout yields an error, and prStatus maps it to UNKNOWN", () => {
+  const r = defaultExec(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { timeout: 200 });
+  assert.equal(r.error?.code, "ETIMEDOUT");
+  assert.deepEqual(prStatus("b", { cwd: fx.clone, exec: () => r }), { state: "UNKNOWN" });
+});
+
 test("collectStatus: merged PR on a landed branch is not derived", () => {
   seed("feat/a", { stage: "landed" });
   const [row] = collectStatus({ cwd: fx.clone, exec: ghJson({ state: "MERGED" }) });
@@ -91,18 +152,62 @@ test("collectStatus: merged PR on a landed branch is not derived", () => {
   assert.equal(row.nextAction, "/sdlc:land cleanup feat/a");
 });
 
+const lastError = (step, reason, next_action) => ({ at: "2026-12-01T00:00:00.000Z", step, reason, next_action });
+const failedAs = (failed_at, step, reason, next_action) =>
+  ({ stage: "failed", failed_at, reason, next_action, last_error: lastError(step, reason, next_action) });
+
 test("collectStatus: next action by stage", () => {
   seed("a", { stage: "awaiting-decision" });
   seed("b", { stage: "landing:gitlink-bumped" });
-  seed("c", { stage: "failed", failed_at: "docs-pushed", reason: "r", next_action: "/sdlc:land c --resume" });
-  seed("d", { stage: "failed", failed_at: "code-pushed" });
+  seed("c", failedAs("landing:code-merged-local", "bump", "git update-index failed", "land c"));
+  seed("d", failedAs("code-pushed", "cleanup", "x", "land d"));
   seed("e", { stage: "landed" });
+  seed("f", { stage: "pr-open" });
+  seed("g", { stage: "docs-committed" });
+  seed("h", { stage: "setup" });
+  seed("i", { stage: "in-progress" });
   const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: noPr, all: true }).map((r) => [r.branch, r]));
   assert.equal(rows.a.nextAction, "/sdlc:land a");
   assert.equal(rows.b.nextAction, "/sdlc:land b");
-  assert.equal(rows.c.nextAction, "/sdlc:land c --resume");
+  assert.equal(rows.c.nextAction, "/sdlc:land c");
   assert.equal(rows.d.nextAction, "/sdlc:land d");
   assert.equal(rows.e.nextAction, "/sdlc:land cleanup e");
+  assert.equal(rows.f.nextAction, "/sdlc:land f");
+  assert.equal(rows.g.nextAction, "/sdlc:land g");
+  assert.equal(rows.h.nextAction, `run the pipeline in ${fx.clone}`);
+  assert.equal(rows.i.nextAction, `run the pipeline in ${fx.clone}`);
+});
+
+test("collectStatus: land's CLI-form next_action is normalised only where it starts a command", () => {
+  const prose = `merge origin/main into n in ${fx.clone} and resolve the conflict, then land n`;
+  seed("n", failedAs("landing:docs-merged-local", "code-merge", "CONFLICT (content)", prose));
+  seed("m", failedAs("landing:code-merged-local", "bump", "r", "land m"));
+  const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: noPr }).map((r) => [r.branch, r]));
+  assert.equal(rows.n.nextAction, `merge origin/main into n in ${fx.clone} and resolve the conflict, then /sdlc:land n`);
+  assert.equal(rows.m.nextAction, "/sdlc:land m");
+  assert.equal(normaliseNext("the island land is not a command"), "the island land is not a command");
+  assert.equal(normaliseNext("/sdlc:land m"), "/sdlc:land m");
+  assert.equal(normaliseNext("land feat/x --docs-only"), "/sdlc:land feat/x --docs-only");
+});
+
+test("collectStatus + renderHandoff: a land failure at awaiting-decision shows last_error and prefers its next action", () => {
+  const docs = join(fx.clone, DOCS);
+  const next = `resolve the conflict on docs branch a in ${docs} (rerun the pipeline or fix by hand), then land a`;
+  seed("a", { stage: "awaiting-decision", last_error: lastError("docs-merge", "CONFLICT (content): Merge conflict in x.md", next) });
+  const [row] = collectStatus({ cwd: fx.clone, exec: noPr });
+  const want = `resolve the conflict on docs branch a in ${docs} (rerun the pipeline or fix by hand), then /sdlc:land a`;
+  assert.equal(row.nextAction, want);
+  const md = renderHandoff(row);
+  assert.match(md, /Last land attempt failed at step `docs-merge`/);
+  assert.match(md, /CONFLICT \(content\): Merge conflict in x\.md/);
+  assert.ok(md.includes(want));
+  assert.doesNotMatch(md, /then land a/);
+});
+
+test("collectStatus: a stale last_error never turns a pre-decision stage into a land", () => {
+  seed("a", { stage: "in-progress", last_error: lastError("docs-merge", "r", "land a") });
+  const [row] = collectStatus({ cwd: fx.clone, exec: noPr });
+  assert.equal(row.nextAction, `run the pipeline in ${fx.clone}`);
 });
 
 test("collectStatus: default hides cleaned and abandoned, keeps landed; --all shows everything", () => {
@@ -122,16 +227,51 @@ test("collectStatus: lock holder is attached only to its own branch", () => {
   assert.equal(rows["feat/b"].lock, null);
 });
 
-test("collectStatus: docsAhead counts local docs commits offline, null when the checkout is gone", () => {
+test("collectStatus: docsAhead counts the docs branch ref offline, null when the checkout or branch is gone and from docs-pushed on", () => {
   seed("feat/a");
+  seed("feat/none");
   seed("feat/gone", { worktree: join(fx.root, "nowhere") });
+  seed("feat/pushed", { stage: "docs-pushed", docs_commit: "abc" });
+  seed("feat/fp", failedAs("docs-pushed", "code-push", "r", "land feat/fp"));
   const docs = join(fx.clone, DOCS);
+  fx.git(docs, "checkout", "-b", "feat/a");
   writeFileSync(join(docs, "n.md"), "n\n");
   fx.git(docs, "add", "n.md");
   fx.git(docs, "commit", "-m", "docs: n");
-  const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: noPr }).map((r) => [r.branch, r]));
+  fx.git(docs, "checkout", "-b", "feat/pushed");
+  fx.git(docs, "checkout", "-b", "feat/fp");
+  fx.git(docs, "checkout", "--detach", "origin/main");
+  const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: noPr, all: true }).map((r) => [r.branch, r]));
   assert.equal(rows["feat/a"].docsAhead, 1);
+  assert.equal(rows["feat/none"].docsAhead, null);
   assert.equal(rows["feat/gone"].docsAhead, null);
+  assert.equal(rows["feat/pushed"].docsAhead, null);
+  assert.equal(rows["feat/fp"].docsAhead, null);
+});
+
+test("collectStatus: a branch with docs on main but code not landed blocks the other lands, offline", () => {
+  seed("x", { ...failedAs("docs-pushed", "code-push", "code push failed twice: rejected", "land x"), docs_commit: "abc", docs_published: "abc" });
+  seed("y", { stage: "awaiting-decision" });
+  seed("z", { stage: "in-progress" });
+  seed("w", { stage: "landed" });
+  let calls = 0;
+  const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: () => { calls += 1; return noPr(); } }).map((r) => [r.branch, r]));
+  assert.equal(rows.x.nextAction, "/sdlc:land x");
+  assert.match(rows.x.note, /docs already on main, code not landed — blocks other lands; abandon is closed/);
+  assert.match(renderHandoff(rows.x), /blocks other lands/);
+  assert.equal(rows.y.nextAction, "finish /sdlc:land x first");
+  assert.equal(rows.y.note ?? null, null);
+  assert.equal(rows.z.nextAction, `run the pipeline in ${fx.clone}`);
+  assert.equal(rows.w.nextAction, "/sdlc:land cleanup w");
+  assert.equal(calls, 2);
+});
+
+test("collectStatus: a published docs sha with code not pushed also blocks", () => {
+  seed("x", { ...failedAs("landing:gitlink-bumped", "docs-push", "docs push rejected", "land x"), docs_commit: "abc", docs_published: "abc" });
+  seed("y", { stage: "pr-open" });
+  const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: noPr }).map((r) => [r.branch, r]));
+  assert.match(rows.x.note, /blocks other lands/);
+  assert.equal(rows.y.nextAction, "finish /sdlc:land x first");
 });
 
 test("renderStatus: fixed columns for two rows, null docsAhead shown as a dash", () => {
@@ -147,8 +287,8 @@ test("renderStatus: fixed columns for two rows, null docsAhead shown as a dash",
 });
 
 test("renderHandoff: five sections and the current stage marked", () => {
-  seed("feat/a", { stage: "awaiting-decision", pr: "https://x/pr/1" });
-  const [row] = collectStatus({ cwd: fx.clone, exec: ghJson({ state: "OPEN", url: "https://x/pr/1", reviewDecision: "APPROVED", statusCheckRollup: [] }) });
+  seed("feat/a", { stage: "awaiting-decision", pr: { url: "https://x/pull/1", number: 1 } });
+  const [row] = collectStatus({ cwd: fx.clone, exec: ghJson({ state: "OPEN", number: 1, url: "https://x/pull/1", reviewDecision: "APPROVED", statusCheckRollup: [] }) });
   const md = renderHandoff(row);
   for (const h of ["Where it stands", "Runs", "Pull request", "Merge stage", "Next step"]) assert.match(md, new RegExp(`^#+ ${h}$`, "m"));
   assert.match(md, /\*\*\[awaiting-decision\]\*\*/);
@@ -169,6 +309,28 @@ test("renderHandoff: failed marks failed_at with the reason; abandoned says so",
   const g = renderHandoff(rows.g);
   assert.match(g, /abandoned/i);
   assert.doesNotMatch(g, /\*\*\[/);
+});
+
+test("renderHandoff: a removed worktree is marked", () => {
+  seed("feat/a", { worktree: join(fx.root, "nowhere") });
+  const [row] = collectStatus({ cwd: fx.clone, exec: noPr });
+  assert.match(renderHandoff(row), new RegExp(`Worktree: ${join(fx.root, "nowhere")} \\(removed\\)`));
+  seed("feat/a");
+  const [live] = collectStatus({ cwd: fx.clone, exec: noPr });
+  assert.doesNotMatch(renderHandoff(live), /\(removed\)/);
+});
+
+test("renderHandoff: a stale lock is annotated; an unreadable lock file is shown in handoff and list", async () => {
+  seed("feat/a");
+  const dead = { pid: 99999999, host: hostname(), branch: "feat/a", started_at: "2026-01-01T00:00:00Z" };
+  writeFileSync(join(common(), "sdlc-merge.lock"), JSON.stringify(dead));
+  const [row] = collectStatus({ cwd: fx.clone, exec: noPr });
+  assert.match(renderHandoff(row), /merge lock \(pid 99999999 on .+, stale\)/);
+  writeFileSync(join(common(), "sdlc-merge.lock"), "{garbage");
+  const [bad] = collectStatus({ cwd: fx.clone, exec: noPr });
+  assert.match(renderHandoff(bad), /lock file unreadable — run \/sdlc:doctor/);
+  const out = await run([], { cwd: fx.clone, json: false, verb: "status", exec: noPr });
+  assert.match(out.text, /lock file unreadable — run \/sdlc:doctor/);
 });
 
 test("writeHandoff: writes <key>.md beside the state file and returns an absolute path", () => {
@@ -211,5 +373,7 @@ test("run: --handoff prints the markdown, rewrites the file and reports its path
   assert.ok(isAbsolute(out.result.handoff_path));
   assert.ok(existsSync(out.result.handoff_path));
   assert.equal(out.result.row.branch, "feat/a");
-  assert.equal(out.text, readFileSync(out.result.handoff_path, "utf8"));
+  const file = readFileSync(out.result.handoff_path, "utf8");
+  assert.equal(out.text, `${file}handoff: ${out.result.handoff_path}`);
+  assert.doesNotMatch(file, /^handoff: /m);
 });
