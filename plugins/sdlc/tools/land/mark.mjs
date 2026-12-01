@@ -20,9 +20,9 @@ export async function markStage({ cwd, branch, stage, run = null, pr = null }) {
   if (stage === "in-progress") {
     const can = canStartRun(state);
     if (!can.ok) throw new Error(can.reason);
-    if (state.docs_commit) {
+    if (state.docs_commit || state.docs_published) {
       const cfg = loadDocsRepoConfig(ctx.mainRoot);
-      if (!cfg.enabled) throw new Error(`cannot verify whether docs merge ${state.docs_commit} reached the docs main branch: docs_repo is not configured`);
+      if (!cfg.enabled) throw new Error(`cannot verify whether docs merge ${state.docs_published ?? state.docs_commit} reached the docs main branch: docs_repo is not configured`);
       refuseIfDocsOnMain(cfg, state, docsRepoFor(ctx, cfg, state));
     }
   }

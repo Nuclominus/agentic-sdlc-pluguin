@@ -394,3 +394,15 @@ test("plans-not-ignored: error with the .gitignore line only when docs_repo is e
   rmSync(join(fx.clone, ".sdlc"), { recursive: true, force: true });
   assert.equal(find(doctorChecks(fx.clone), "plans-not-ignored").length, 0);
 });
+
+test("docs-without-code: error for a branch whose docs are on main without its code, unless it holds the lock", () => {
+  writeConfig();
+  writeState(common(), "dp", { branch: "dp", stage: "docs-pushed", runs: [], history: [] });
+  writeState(common(), "fp", { branch: "fp", stage: "failed", failed_at: "docs-pushed", reason: "x", next_action: "land fp", runs: [], history: [] });
+  writeState(common(), "lp", { branch: "lp", stage: "failed", failed_at: "landing:gitlink-bumped", runs: [], history: [] });
+  const fs = find(doctorChecks(fx.clone), "docs-without-code");
+  assert.deepEqual(fs.map((f) => f.fix).sort(), ["land dp", "land fp"]);
+  assert.ok(fs.every((f) => f.level === "error"));
+  writeFileSync(lockPath(), JSON.stringify({ pid: process.pid, host: hostname(), branch: "dp", started_at: "2026-01-01T00:00:00Z" }));
+  assert.deepEqual(find(doctorChecks(fx.clone), "docs-without-code").map((f) => f.fix), ["land fp"]);
+});

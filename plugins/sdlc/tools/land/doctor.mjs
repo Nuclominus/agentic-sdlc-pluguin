@@ -148,7 +148,11 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
       const names = [...left.stale, ...(left.reclaim ? [left.reclaim] : [])].map((p) => p.slice(ctx.commonDir.length + 1));
       findings.push(finding("stale-leftovers", "warn", `leftover lock files: ${names.join(", ")}`, `${CLI} --sweep-stale`));
     }
+    const liveHolder = h && !h.corrupt && !isStale(h) ? h.branch : null;
     for (const s of listStates(ctx.commonDir)) {
+      if (!s.corrupt && s.branch !== liveHolder && (s.stage === "docs-pushed" || (s.stage === "failed" && s.failed_at === "docs-pushed"))) {
+        findings.push(finding("docs-without-code", "error", `${s.branch} has its docs on the docs main branch but its code is not landed (stage ${s.stage}${s.stage === "failed" ? `@${s.failed_at}` : ""})`, `land ${s.branch}`));
+      }
       if (s.corrupt) findings.push(finding("corrupt-state", "warn", `corrupt land state file ${s.file}: ${s.error}`));
       else if (s.stage === "failed") {
         findings.push(finding("failed-branches", "warn", `${s.branch} failed at ${s.failed_at}${s.reason ? `: ${s.reason}` : ""}`, s.next_action ?? null));

@@ -186,3 +186,37 @@ test("docs that reached main before a failure are bumped on a fresh land from aw
   assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
   assert.ok(isAncestor(fx.codeRemote, p.codeTip, "main"));
 });
+
+test("docs published before a failure keep blocking abandon after a fresh unpushed docs merge (r44gap)", async () => {
+  const { p, st } = await docsOnMainButStageLost("gp");
+  const published = st.docs_commit;
+  writeState(common(), "gp", { ...st, ...FAILED_BUMPED });
+  assert.equal((await mark(["gp", "awaiting-decision"])).code, 0);
+  commitFile(p.docs, "more.md", "more\n", "docs: more");
+  commitFile(p.wt, "app.txt", "mine\n", "feat: app");
+  const dir = otherClone();
+  fx.git(dir, "pull", "--ff-only", "origin", "main");
+  commitFile(dir, "app.txt", "theirs\n", "chore: app");
+  fx.git(dir, "push", "origin", "HEAD:main");
+  assert.equal((await land(["gp"])).code, 1);
+  const failed = readState(common(), "gp");
+  assert.equal(failed.stage, "failed");
+  assert.notEqual(failed.docs_commit, published);
+  assert.equal(failed.docs_published, published);
+  assert.ok(isAncestor(fx.docsRemote, published, "main"));
+  const r = await abandon(["gp"]);
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, /docs already on main; only land may continue/);
+  assert.equal(readState(common(), "gp").stage, "failed");
+  const m = await mark(["gp", "in-progress"]);
+  assert.equal(m.code, 1);
+  assert.match(m.result.error, /docs already on main/);
+});
+
+test("landing clears docs_published", async () => {
+  const { st } = await docsOnMainButStageLost("gc");
+  assert.equal(st.docs_published, st.docs_commit);
+  const r = await land(["gc"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(readState(common(), "gc").docs_published, undefined);
+});

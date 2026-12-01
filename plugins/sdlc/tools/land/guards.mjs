@@ -97,16 +97,18 @@ export function docsRepoFor(ctx, cfg, state) {
 }
 
 export function refuseIfDocsOnMain(cfg, state, repo) {
-  const sha = state.docs_commit;
-  if (!sha) return;
+  const shas = [...new Set([state.docs_published, state.docs_commit].filter(Boolean))];
+  if (!shas.length) return;
   const target = `${cfg.remote}/${cfg.mainBranch}`;
-  const cannot = (why) => new Refusal(`cannot verify whether docs merge ${sha} reached ${target}: ${why}`);
+  const cannot = (why) => new Refusal(`cannot verify whether docs merge ${shas.join(" or ")} reached ${target}: ${why}`);
   if (!repo) throw cannot("no docs checkout found");
   const fetch = runGit(["fetch", cfg.remote], { cwd: repo });
   if (fetch.code !== 0) throw cannot(`fetching ${cfg.remote} in ${repo} failed\n${fetch.stderr || fetch.stdout}`);
-  if (runGit(["cat-file", "-e", `${sha}^{commit}`], { cwd: repo }).code !== 0) return;
-  const anc = runGit(["merge-base", "--is-ancestor", sha, target], { cwd: repo });
-  if (anc.code === 1) return;
-  if (anc.code !== 0) throw gitFail(anc);
-  throw new Refusal(`${DOCS_ON_MAIN} (docs merge ${sha} is on ${target})`);
+  for (const sha of shas) {
+    if (runGit(["cat-file", "-e", `${sha}^{commit}`], { cwd: repo }).code !== 0) continue;
+    const anc = runGit(["merge-base", "--is-ancestor", sha, target], { cwd: repo });
+    if (anc.code === 1) continue;
+    if (anc.code !== 0) throw gitFail(anc);
+    throw new Refusal(`${DOCS_ON_MAIN} (docs merge ${sha} is on ${target})`);
+  }
 }

@@ -277,6 +277,7 @@ test("another branch waiting at docs-pushed blocks the land", async () => {
     const r = await land(["bb"]);
     assert.equal(r.code, 1);
     assert.match(r.result.error, /finish `land aa` first/);
+    assert.match(r.result.error, /if that branch cannot land, resolve its cause \(update it from base or remote, retry the push\); as a last resort a human may edit its state file/);
     assert.equal(readState(common(), "bb").stage, "awaiting-decision");
   }
 });

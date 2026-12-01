@@ -130,10 +130,14 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
   `rev-list refs/sdlc/land/<key> --not --remotes=<remote>` is non-empty, it pushes the ref to
   `<remote>/<branch>` and sets `docs_branch_pushed`. A failed fetch or push refuses unless
   `--discard-docs`. Only after that is the ref deleted.
-- **Docs already on main (R44).** When the state carries `docs_commit` (a local docs merge),
-  `abandon` and `mark <branch> in-progress` fetch the docs remote (worktree docs checkout, else the
+- **Docs already on main (R44, R55).** When the state carries `docs_commit` (a local docs merge)
+  or `docs_published`, `abandon` and `mark <branch> in-progress` fetch the docs remote (worktree docs checkout, else the
   integration or main checkout's submodule) and refuse with "docs already on main; only land may
-  continue" if `docs_commit` is an ancestor of `<remote>/<main_branch>`. That happens when a docs
+  continue" if either sha is an ancestor of `<remote>/<main_branch>`. `docs_published` exists
+  because a later run can overwrite `docs_commit` with a fresh, unpushed merge while an earlier
+  merge is already on docs main (R55). Land sets it before every docs push and when it reuses a
+  landed docs merge; it is replaced only when the recorded one is not on docs main, and cleared
+  only on `landed`. That happens when a docs
   push succeeded on the server but `docs-pushed` was never persisted. A failed fetch refuses as
   "cannot verify". Abandoning there would leave docs on main describing code that never lands.
 - `abandon` also deletes `refs/sdlc/land/<key>` in the integration docs repo if present.
@@ -202,7 +206,10 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
    lacks: "the remote branch has commits your local branch lacks; update it first".
    Under the lock, land also refuses while any other branch is at `docs-pushed` or
    `failed@docs-pushed` (R51, cross-branch D9): its docs are on main without its code, and this
-   land's gitlink bump would publish them. The message says to finish `land <other>` first.
+   land's gitlink bump would publish them. The message says to finish `land <other>` first and
+   adds: "if that branch cannot land, resolve its cause (update it from base or remote, retry the
+   push); as a last resort a human may edit its state file". Doctor reports such a branch as
+   `docs-without-code` (error, fix `land <branch>`) unless it holds the live lock.
 3. **Docs merge, local.** The docs branch is fetched into `refs/sdlc/land/<key>` (D7) and merged
    with `--no-ff` (`Merge docs branch '<branch>'`); the merge sha is kept as `docs_commit`. Stage
    `landing:docs-merged-local`. Zero commits ahead skips this, the bump and the docs push.
@@ -309,6 +316,7 @@ this by fencing each push with `stillHeld` (see the landing sequence, R32).
 | `pr` | `{url, number}` of the code PR, or `null`. |
 | `docs_branch_pushed` | The docs branch exists on the docs remote (pushed by abandon, or restored by setup). |
 | `docs_commit` | Sha of the local docs merge prepared by land; resume and R44 rely on it. |
+| `docs_published` | Sha that is, or may be, on docs main (set before every docs push and when a landed `docs_commit` is reused); sticky until `landed`, never cleared by R53 (R55). |
 | `last_error` | `{at, step, reason, next_action}` of the last failed land; cleared by a successful land. |
 | `failed_at`, `reason`, `next_action` | Set only while `stage` is `failed`; `failed_at` is the stage that was left. |
 | `previous_attempts` | Summaries of replaced states after a re-setup (stage, runs, pr, docs_branch_pushed, history, timestamps). |

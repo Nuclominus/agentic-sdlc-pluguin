@@ -160,7 +160,7 @@ Today `tools/land` implements `setup`, `mark`, `land`, `abandon`, `cleanup` and 
 
 Doctor finding ids: `git-version`, `worktrees-ignored`, `plans-not-ignored`, `gitmodules-without-config`,
 `docs-plans-overlap`, `config-warnings`, `lock-held` (ok), `lock-unreadable`, `stale-lock`,
-`parked-live-lock` (error, manual fix only), `stale-leftovers`, `failed-branches`, `corrupt-state`. Its fix commands use the absolute path of
+`parked-live-lock` (error, manual fix only), `stale-leftovers`, `failed-branches`, `docs-without-code` (error: docs on main without code), `corrupt-state`. Its fix commands use the absolute path of
 `cli.mjs`.
 
 The configuration rules:
