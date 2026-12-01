@@ -30,7 +30,7 @@ import { slugify, briefOf, SLUG_RE } from "./slug.mjs";
 import { readBrief, briefArgs } from "./brief.mjs";
 import { detectWorktreeGuard, renderWorktreeGuardPrint, cmp } from "./guard.mjs";
 import { loadDocsRepoConfig } from "../land/config.mjs";
-import { projectContext, runGit } from "../land/git.mjs";
+import { projectContext, runGit, isDirIgnored } from "../land/git.mjs";
 import { readState, canStartRun } from "../land/state.mjs";
 
 const realOr = (p) => { try { return realpathSync(p); } catch { return p; } };
@@ -73,8 +73,9 @@ function probeDocsRepo(cwd) {
       docsRepo: {
         enabled: true, path: p, branch, stage: state?.stage ?? null, worktree, worktrees_dir: cfg.worktreesDir, managed,
         in_main_checkout: cmp(worktree) === cmp(realOr(ctx.mainRoot)), can_start_run: canStart,
-        plans_outside: outside,
-        rules: `Docs repo: commit documentation only in ${worktree}/${p} on branch ${branch ?? "(detached)"} as 'docs: <slug>' commits (docs main branch: ${cfg.remote}/${cfg.mainBranch}); never push the docs branch. Stage code with git -C "${worktree}" add -A -- . ':(exclude)${p}'; never commit the ${p} gitlink.`,
+        plans_outside: outside, plans_ignored: isDirIgnored(worktree, "docs/plans"),
+        state_worktree: live && state.worktree && !managed ? state.worktree : null,
+        rules: `Docs repo: commit documentation only in ${worktree}/${p} on branch ${branch ?? "(detached)"} as 'docs: <slug>' commits (docs main branch: ${cfg.remote}/${cfg.mainBranch}; code base branch: ${cfg.remote}/${cfg.baseBranch}); never push the docs branch. Stage code with git -C "${worktree}" add -A -- . ':(exclude)${p}'; never commit the ${p} gitlink.`,
       },
       warnings,
     };
@@ -98,12 +99,18 @@ function docsRepoStartHalt(docsRepo, guard, slug, { plansTracked = false } = {})
   if (!docsRepo.can_start_run.ok) {
     return `⛔ docs_repo: cannot start a run on ${docsRepo.branch}: ${docsRepo.can_start_run.reason}\n   Check: /sdlc:land status ${docsRepo.branch}`;
   }
+  if (docsRepo.state_worktree) {
+    return `⛔ docs_repo: state for ${docsRepo.branch} records worktree ${docsRepo.state_worktree}; /sdlc:land status ${docsRepo.branch}`;
+  }
   const outside = docsRepo.plans_outside ?? (guard?.active ? guard.plans_real : null);
   if (outside) {
     const head = "⛔ docs_repo: docs/plans must be a plain git-ignored directory in the task worktree (D31)";
     return plansTracked
       ? `${head}; here it is tracked by git and resolves to ${outside} (the legacy committed layout).\n   Run /sdlc:doctor to migrate it, then re-run.`
       : `${head}; here it resolves to ${outside}.\n   Replace the docs/plans link with a plain directory, then re-run.`;
+  }
+  if (!docsRepo.plans_ignored) {
+    return `⛔ docs_repo: add /docs/plans/ to .gitignore on ${docsRepo.branch} (D31): run records must never be committed.`;
   }
   return null;
 }
@@ -731,7 +738,9 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
 
   const probe = probeDocsRepo(cwd);
   const docsRepo = probe.docsRepo;
-  warnAll(probe.warnings);
+  const parseReported = prints.some((l) => l.startsWith(`⚠️ Failed to parse ${PROJECT_DIR}/sdlc.local.yaml`));
+  // Without this a project with no docs_repo would see its yaml parse failure twice.
+  warnAll(parseReported ? probe.warnings.filter((m) => !m.includes("could not be parsed")) : probe.warnings);
   if (docsRepo) {
     const where = docsRepo.in_main_checkout ? "main checkout" : "worktree";
     prints.push(`📚 Docs repo: ${docsRepo.path} · branch ${docsRepo.branch ?? "detached"} · stage ${docsRepo.stage ?? "none"} · ${docsRepo.managed ? "managed" : "unmanaged"} ${where}`);

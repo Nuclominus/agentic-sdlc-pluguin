@@ -212,7 +212,7 @@ test("Step 6b shows the handoff on every managed run and asks to land only at aw
   const s6b = text.slice(text.indexOf("### Step 6b"), text.indexOf("## Base prompts per phase"));
   assert.match(s6b, /whenever `CONTEXT\.docs_repo\.managed`/);
   assert.match(s6b, /git worktree list --porcelain/);
-  assert.match(s6b, /\(cd "<main root>" && node "\$\{CLAUDE_PLUGIN_ROOT\}\/tools\/land\/cli\.mjs" land <branch> --json\); \(cd "<main root>" && node "\$\{CLAUDE_PLUGIN_ROOT\}\/tools\/land\/cli\.mjs" status <branch> --handoff\)/);
+  assert.match(s6b, /\(cd "<main root>" && node "\$\{CLAUDE_PLUGIN_ROOT\}\/tools\/land\/cli\.mjs" land <branch> \[--docs-only\] --json\); \(cd "<main root>" && node "\$\{CLAUDE_PLUGIN_ROOT\}\/tools\/land\/cli\.mjs" status <branch> --handoff\)/);
 });
 
 test("the final-wave fixes are in the orchestrator prose (R69)", () => {
@@ -236,7 +236,7 @@ test("document-writer's docs-repo flow survives re-runs and rejected pushes (R69
   assert.doesNotMatch(text, /log -F --grep/, "N1: no fixed-string grep");
   assert.match(text, /Run <slug>/, "I1: per-run comment heading");
   assert.match(text, /--body-file "<worktree>\/docs\/plans\//, "M4: absolute body file");
-  assert.match(text, /gh pr view <docs_repo_branch> --repo|gh -C|from the worktree/, "M4: gh runs with repo context");
+  assert.match(text, /\(cd "<worktree>" && gh pr view <docs_repo_branch> --json state,url\)/, "M4: gh runs with repo context");
   assert.match(text, /push is rejected/, "N2");
 });
 
@@ -256,10 +256,32 @@ test("the R70 review fixes are in the orchestrator and document-writer prose", (
   assert.match(text, /echo "clock: started"/, "M3: the docs-mode clock says whether this run started it");
   assert.match(text, /only when item 1 printed `clock: started`/, "M3: never remove an earlier run's clock");
   const marks = text.slice(text.indexOf("**After the documentation phase returns, in docs repo mode**"), text.indexOf("## Hard rules for the orchestrator"));
-  assert.match(marks, /`PR_URL` together with `FAILURE_REASON`[^]*no `awaiting-decision` mark/, "M1");
+  assert.match(marks, /`PUSH_REJECTED: <reason>`[^]*no `awaiting-decision` mark/, "M1");
   assert.match(marks, /PR_STATE: MERGED/, "M2: a merged PR is recorded, not reopened");
   const s6b = text.slice(text.indexOf("### Step 6b"), text.indexOf("## Base prompts per phase"));
   assert.match(s6b, /rejected code push/, "M1: 6b skips the auto-mark and prints the reason");
   assert.match(s6b, /--docs-only/, "M2: Land now follows the handoff's next step");
   assert.match(dw, /`MERGED`[^]*PR_STATE: MERGED/, "M2: document-writer never opens a second PR for a merged branch");
+});
+
+test("the R71 review fixes are in the orchestrator and document-writer prose", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  const dw = readFileSync(join(REPO, "plugins/sdlc/agents/document-writer.md"), "utf8");
+  const s2b = text.slice(text.indexOf("2b. **Docs repo mode**"), text.indexOf("3. Create `docs/plans/{task_slug}/_brief.md`"));
+  const s2c = text.slice(text.indexOf("2c. **Docs repo mode**"), text.indexOf("3. Do NOT recreate `_brief.md`"));
+  const s6b = text.slice(text.indexOf("### Step 6b"), text.indexOf("## Base prompts per phase"));
+  const marks = text.slice(text.indexOf("**After the documentation phase returns, in docs repo mode**"), text.indexOf("## Hard rules for the orchestrator"));
+  assert.match(s2b, /print every `warnings` entry of `setup --adopt` verbatim/, "I1: adopt warnings are shown");
+  assert.match(s2c, /adopt exactly as in the\s+fresh-run item 2b/, "I1: 2c adopts (and prints warnings) like 2b");
+  assert.match(dw, /merge-base --is-ancestor HEAD <remote>\/<base>/, "I2: a merged PR is reused only when HEAD is contained");
+  assert.match(dw, /open a new PR/, "I2: new commits after a merge get a new PR");
+  assert.match(s6b, /adopted worktree left in place/, "M1");
+  assert.match(s6b, /`Open run\(s\)`/, "M2: no land question with open runs");
+  assert.match(dw, /PUSH_REJECTED: <reason>/, "M3: a distinct rejected-push line");
+  assert.match(marks, /`PUSH_REJECTED: <reason>` line/, "M3: the orchestrator keys on it");
+  assert.match(marks, /`PR_URL: null`/, "M3: a null URL is never passed as --pr");
+  assert.doesNotMatch(text, /A docs phase re-run on `--resume` marks again/, "M5: no overclaim");
+  assert.match(s6b, /05-pr\.md/, "M5: the awaiting-decision path recovers the PR URL");
+  assert.match(dw, /"<worktree>\/docs\/plans\/<run>\/"/, "M8: absolute run paths");
+  assert.match(dw, /Write this run's summary to "<worktree>\/docs\/plans\/\{task_slug\}\/05-comment\.md"/, "M8: the comment file is written first");
 });

@@ -145,10 +145,10 @@ Then do exactly three things:
    not proceed with defaults. A halt here means an ambiguous or missing workflow recipe, a recipe
    that fails schema validation, a `--stack=NAME` no installed foundation declares, a
    `block`-policy dependency, or a docs-repo run started where it cannot run (the main checkout, a
-   detached HEAD, a land state that refuses a run, a `docs/plans` that is a symlink or resolves
-   outside the task worktree; ADR-0044, skipped under `--dry-run`) — all of which are the user's to fix. This is
-   the whole degraded path; there is deliberately no fallback procedure, because a second
-   implementation of resolution is exactly what
+   detached HEAD, a land state that refuses a run or records another worktree, a `docs/plans` that
+   is a symlink, resolves outside the task worktree or is not git-ignored; ADR-0044, skipped under
+   `--dry-run`) — all of which are the user's to fix. This is the whole degraded path; there is
+   deliberately no fallback procedure, because a second implementation of resolution is exactly what
    [ADR-0019](../../../../.brain/decisions/ADR-0019-the-run-start-is-one-command.md) removed.
 
 #### 0-blocks. Where each agent's blocks come from — `plan_file`, or the plan itself
@@ -261,7 +261,7 @@ that status is available to a wrapper script, but it is not the hosting session'
 | `headless` | `CONTEXT.headless_mode` | every headless rule |
 | `worktree_guard.active` | `CONTEXT.worktree_guard` *(**Step 2a**)* | Step 2a rules, 3b-1 trailer, Step 5, Step 6 |
 | `brief` | `CONTEXT.brief` — `null`, or `{path, title, slug, narrative_language}` | Output language policy, Step 2 items 1 and 3 |
-| `docs_repo` | `CONTEXT.docs_repo` — `null` (off), or `{enabled, path, branch, stage, worktree, worktrees_dir, managed, in_main_checkout, can_start_run, plans_outside, rules}` *(**ADR-0044**)* | Step 2 item 2b, 3b-1 trailer, documentation phase, Step 5, Step 6b |
+| `docs_repo` | `CONTEXT.docs_repo` — `null` (off), or `{enabled, path, branch, stage, worktree, worktrees_dir, managed, in_main_checkout, can_start_run, plans_outside, plans_ignored, state_worktree, rules}` *(**ADR-0044**)* | Step 2 item 2b, 3b-1 trailer, documentation phase, Step 5, Step 6b |
 
 In docs repo mode an active worktree guard halts the resolve (ADR-0044 D31), so a docs-repo run
 never carries one.
@@ -310,7 +310,7 @@ with a new number is the defect.
 With `plan.docs_repo` set, a dry run runs no land command and the resolver skips its docs-repo
 HALTs. After the preview, say in one line what a real run would do, read from the plan values
 alone: halt (`in_main_checkout`, a `null` `branch`, `can_start_run.ok` false, a non-null
-`plans_outside`, or an active `worktree_guard`), else adopt (`managed` false) and mark `in-progress`.
+`state_worktree` or `plans_outside`, `plans_ignored` false, or an active `worktree_guard`), else adopt (`managed` false) and mark `in-progress`.
 
 `cap_estimate` (`within` | `exceeds`) is a verdict on the *pre-run estimate*. It is deliberately not
 `cap_status`, which Step 5 records for what enforcement actually did.
@@ -372,11 +372,12 @@ since: 2026-07-06
    already in the resolver's print; do not repeat it.
 2b. **Docs repo mode** (ADR-0044) — only when `CONTEXT.docs_repo` is set. `<branch>` below is
    `CONTEXT.docs_repo.branch`. The run-start HALTs (main checkout, detached HEAD, a land state that
-   refuses a run, a symlinked `docs/plans` or one outside the task worktree — D31) already happened in Step 0's
-   resolve, which exits non-zero with the reason in `halt`; nothing here re-checks them. After
-   item 1's clock:
+   refuses a run or records another worktree, a symlinked `docs/plans`, one outside the task
+   worktree or one not git-ignored on this branch — D31) already happened in Step 0's resolve,
+   which exits non-zero with the reason in `halt`; nothing here re-checks them. After item 1's clock:
    - When `managed` is `false`, adopt this worktree; on success set `CONTEXT.docs_repo.managed = true`
-     and set `CONTEXT.docs_repo.stage = "setup"` (the stage `setup --adopt` leaves):
+     and set `CONTEXT.docs_repo.stage = "setup"` (the stage `setup --adopt` leaves), and
+     print every `warnings` entry of `setup --adopt` verbatim, one `WARN: docs_repo:` line each:
      ```bash
      node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" setup --adopt "{CONTEXT.docs_repo.worktree}" --json
      ```
@@ -471,12 +472,14 @@ since: 2026-07-06
         `WARN: stale run "{task_slug}" (age {ageHours}h) — starting fresh`.
 2c. **Docs repo mode** — only when `CONTEXT.docs_repo` is set; otherwise continue to item 3. The
     resolver already applied the run-start HALTs. When `managed` is `false`, adopt exactly as in the
-    fresh-run item 2b (which sets `CONTEXT.docs_repo.stage` to `setup`); a refusal HALTs with its
-    `error` and removes nothing (this directory is a real run). Never mark a stage backwards: run
-    its `mark <branch> in-progress --run {task_slug}` only when `CONTEXT.docs_repo.stage` is
-    `null`, `setup`, `in-progress` or `failed` (the resolver lets only a local landing failure
-    through, and `mark` routes it via `awaiting-decision`); a refusal HALTs with its `error` and
-    `   Check: /sdlc:land status <branch>`. Otherwise take `CONTEXT.docs_repo.runs` from `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" status <branch> --json` → `rows[0].runs`.
+    fresh-run item 2b (which sets `CONTEXT.docs_repo.stage` to `setup` and prints the adopt
+    warnings); a refusal HALTs with its `error` and removes nothing (this directory is a real
+    run). Never mark a stage backwards: run its `mark <branch> in-progress --run {task_slug}`
+    only when `CONTEXT.docs_repo.stage` is `null`, `setup`, `in-progress` or `failed` (the
+    resolver lets only a local landing failure through, and `mark` routes it via
+    `awaiting-decision`); a refusal HALTs with its `error` and
+    `   Check: /sdlc:land status <branch>`. Otherwise take `CONTEXT.docs_repo.runs` from
+    `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" status <branch> --json` → `rows[0].runs`.
 3. Do NOT recreate `_brief.md`. Read the existing one (it is the SSOT description for agents). If a
    non-empty description was passed AND it differs from `_brief.md`, print
    `⚠️ --resume: description differs from saved _brief.md; using saved brief` and continue with the saved brief.
@@ -1946,9 +1949,12 @@ cleanup removes this worktree. Skipped under `--dry-run`.
 
 1. **Close the stage.** When the run completed (not aborted or halted) and no `awaiting-decision`
    mark succeeded this run (a recipe with no documentation phase, a resume, an interruption between
-   marks), run the mark below. A refusal is a `WARN: docs_repo mark refused: {error}` line. Skip
-   it after a rejected code push (the documentation phase's `FAILURE_REASON`), and print
-   `⚠️ docs_repo: rejected code push — {FAILURE_REASON}; push the branch, then /sdlc:land <branch>`
+   marks), run the mark below. A refusal is a `WARN: docs_repo mark refused: {error}` line. When
+   this run made no `pr-open` mark and `docs/plans/{task_slug}/05-pr.md` holds a PR URL
+   (`https://…/pull/N`), first run `mark <branch> pr-open --pr <url> --json` (skip it when the
+   stage is `setup`, where it is illegal) and add `--pr <url>` to the mark below. Skip this whole
+   item after a rejected code push (the documentation phase's `PUSH_REJECTED` line), and print
+   `⚠️ docs_repo: rejected code push — {PUSH_REJECTED}; push the branch, then /sdlc:land <branch>`
    before the handoff.
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> awaiting-decision --json
@@ -1957,25 +1963,28 @@ cleanup removes this worktree. Skipped under `--dry-run`.
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" status <branch> --handoff
    ```
-3. **The land question**, only when an `awaiting-decision` mark succeeded and no mark was refused
-   this run. **Headless:** print `/sdlc:land <branch>`. **Interactive:** `AskUserQuestion`
+3. **The land question**, only when an `awaiting-decision` mark succeeded, no mark was refused
+   this run, and the handoff just shown lists no `Open run(s)` (`land` refuses an unsealed run;
+   point at the handoff's next step instead, as `/sdlc:land` does). **Headless:** print the
+   handoff's next-step command. **Interactive:** `AskUserQuestion`
    "Land `<branch>` now?" with **Land now** / **Later**. When Step 4's checks failed, QA reported
    failing tests, or security findings were left unremediated, name each one in the question and
-   offer **Later** first. **Later** → print `/sdlc:land <branch>`.
+   offer **Later** first. **Later** → print the handoff's next-step command.
    **Land now** → take the main root: the first `worktree ` line of `git worktree list --porcelain`
    (run it alone and read that line). Then run `land` and the handoff each in its own subshell with
-   that root as the cwd, so neither depends on this worktree, which `land`'s cleanup deletes:
+   that root as the cwd, so neither depends on this worktree, which `land`'s cleanup deletes.
+   Add `--docs-only` to `land` exactly when the handoff's next step names
+   `/sdlc:land <branch> --docs-only` (the code PR is already merged), as `/sdlc:land` does:
    ```bash
-   (cd "<main root>" && node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" land <branch> --json); (cd "<main root>" && node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" status <branch> --handoff)
+   (cd "<main root>" && node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" land <branch> [--docs-only] --json); (cd "<main root>" && node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" status <branch> --handoff)
    ```
-   Follow the handoff's `## Next step` exactly as `/sdlc:land` does: when it names
-   `/sdlc:land <branch> --docs-only` (the code PR is already merged), run `land <branch> --docs-only --json`.
    `land`'s result is the first output line that starts with `{`; everything after it is the
    handoff. With `error`, show it, and when `holder` is present (lock busy) show `holder.branch`,
    `holder.pid`, `holder.host`, `holder.started_at` and suggest `/sdlc:land <branch> --wait <sec>`;
    otherwise summarise `steps` and `stage` and list every `warnings` entry verbatim. Then print the
-   handoff. When `stage` is `cleaned`, tell the user this session's worktree is gone and that they
-   continue from `<main root>`, naming that path.
+   handoff. When `stage` is `cleaned` and `warnings` has no `adopted worktree left in place` entry,
+   tell the user this session's worktree is gone and that they continue from `<main root>`, naming
+   that path; an adopted worktree stays where it is.
 
 ---
 
@@ -2269,19 +2278,22 @@ context carries docs_repo_rules, also return the line DOCS_COMMIT: <sha|none>.
 
 **After the documentation phase returns, in docs repo mode** (`CONTEXT.docs_repo.managed`), run
 these marks only once that unit's 3d-3 checkpoint is written, so a docs phase retried after a 3e
-failure marks once, after the attempt that completed. A docs phase re-run on `--resume` marks again:
-`docs-committed` or `pr-open` at or behind the branch's current stage is an idempotent success that
-still records `--run` / `--pr`. In this order (`--json` on each):
+failure marks once, after the attempt that completed. `--resume` re-enters the documentation phase
+only when its checkpoint was never written; it then marks as below, and a `docs-committed` or
+`pr-open` mark at or behind the branch's current stage is an idempotent success that still records
+`--run` / `--pr`. A crash after the checkpoint but before these marks is closed by Step 6b item 1.
+In this order (`--json` on each):
 
 1. Only when `DOCS_COMMIT` is a sha:
    `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> docs-committed --json`
-2. Only when a PR URL came back (also with `PR_STATE: MERGED`, which records the merged PR):
+2. Only when a PR URL came back (also with `PR_STATE: MERGED`, which records the merged PR). A
+   `PR_URL: null` is no URL: never pass it as `--pr`.
    `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> pr-open --pr <url> --json`
 3. `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> awaiting-decision --json`
 
-When the document-writer returns `PR_URL` together with `FAILURE_REASON` (a rejected code push),
-run marks 1 and 2 but no `awaiting-decision` mark this run: the PR does not carry this run's code.
-Record the reason for Step 6b.
+When the document-writer returns a `PUSH_REJECTED: <reason>` line (a rejected code push; it comes
+with the open PR's `PR_URL`), run marks 1 and 2 but no `awaiting-decision` mark this run: the PR
+does not carry this run's code. Record the reason for Step 6b.
 
 A mark that exits non-zero is a `WARN: docs_repo mark refused: {error}` line, never a phase or
 pipeline failure; stop marking (Step 6b still shows the handoff but asks no land question). Record

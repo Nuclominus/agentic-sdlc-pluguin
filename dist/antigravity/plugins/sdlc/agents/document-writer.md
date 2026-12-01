@@ -89,19 +89,29 @@ Only when your per-call context carries `docs_repo_rules` (with `docs_repo_branc
   When `state` is `OPEN`:
   1. Push the code branch with `git -C "<worktree>" push origin <docs_repo_branch>` (never the
      submodule, never the base branch). **If the push is rejected**, skip steps 2 and 3, return
-     that PR's `url` as `PR_URL`, and add `FAILURE_REASON: code branch push rejected: <git's reason>`.
-  2. Regenerate the body from every run in `docs_repo_runs` (read each `docs/plans/<run>/` that
-     exists) into `docs/plans/{task_slug}/05-pr.md` and apply it with
+     that PR's `url` as `PR_URL`, and add the lines `PUSH_REJECTED: <reason>` (git's reason) and
+     `FAILURE_REASON: code branch push rejected: <reason>`.
+  2. Regenerate the body from every run in `docs_repo_runs` (read each
+     `"<worktree>/docs/plans/<run>/"` that exists) into
+     `"<worktree>/docs/plans/{task_slug}/05-pr.md"` and apply it with
      `(cd "<worktree>" && gh pr edit <docs_repo_branch> --body-file "<worktree>/docs/plans/{task_slug}/05-pr.md")`.
-  3. Add this run's summary as a comment whose first line is `## Run <slug>`, unless a comment
-     with that heading already exists (a re-run of this phase); check with
-     `(cd "<worktree>" && gh pr view <docs_repo_branch> --json comments --jq '.comments[].body')`,
-     then `(cd "<worktree>" && gh pr comment <docs_repo_branch> --body-file "<worktree>/docs/plans/{task_slug}/05-comment.md")`.
+  3. Unless a comment headed `## Run <slug>` already exists (a re-run of this phase; check with
+     `(cd "<worktree>" && gh pr view <docs_repo_branch> --json comments --jq '.comments[].body')`):
+     Write this run's summary to "<worktree>/docs/plans/{task_slug}/05-comment.md", its first line
+     `## Run <slug>`, then post it with
+     `(cd "<worktree>" && gh pr comment <docs_repo_branch> --body-file "<worktree>/docs/plans/{task_slug}/05-comment.md")`.
   4. Return that PR's `url` as `PR_URL`.
 
-  When `state` is `MERGED`: the branch's code already reached the base branch, and `land` finishes
-  the docs side. Do not push, edit, comment or open a new PR; return that PR's `url` as `PR_URL`
-  and add the line `PR_STATE: MERGED`.
+  When `state` is `MERGED`, check whether this run added code the merged PR does not carry:
+  `git -C "<worktree>" fetch <remote>`, then
+  `git -C "<worktree>" merge-base --is-ancestor HEAD <remote>/<base>` (`<remote>/<base>` is the
+  code base branch the rules name).
+  - Exit 0 (HEAD is already in the base branch): do not push, edit, comment or open a PR; return
+    the merged PR's `url` as `PR_URL` and add the line `PR_STATE: MERGED`. `land` finishes the
+    docs side.
+  - Non-zero (new commits after the merge): push the code branch as in step 1 (a rejection is
+    reported the same way, with the merged PR's `url`) and open a new PR for it as in step 3,
+    from the worktree. Return the new PR's URL as `PR_URL`.
 
   Otherwise (no PR, or one that is closed) create the PR as in step 3, from the worktree.
 
@@ -160,8 +170,9 @@ RELEASE_NOTES_BLURB: {1 paragraph suitable for changelog}
 ```
 
 In docs repo mode, also return `DOCS_COMMIT: <sha|none>`, whether or not the PR step succeeded.
-A rejected code-branch push returns the open PR's `PR_URL` together with its `FAILURE_REASON`.
-A branch whose PR is already merged returns that PR's `PR_URL` and `PR_STATE: MERGED`.
+A rejected code-branch push returns the PR's `PR_URL` together with `PUSH_REJECTED: <reason>` and its `FAILURE_REASON`.
+A branch whose PR is already merged and whose HEAD is already in the base branch returns that PR's
+`PR_URL` and `PR_STATE: MERGED`; with new commits it returns the new PR's URL instead.
 
 If PR creation failed:
 
