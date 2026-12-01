@@ -1,6 +1,6 @@
 ---
 description: Run the full SDLC pipeline (BA → Dev → QA → Security → Remediation? → Docs) for a feature, with auto-detection of the framework stack.
-argument-hint: "<feature description> [--stack=NAME] [--brief=PATH] [--dry-run] [--resume[=slug]]"
+argument-hint: "<feature description> [--stack=NAME] [--policy=NAME] [--brief=PATH] [--dry-run] [--resume[=slug]]"
 ---
 
 # /sdlc:start
@@ -21,6 +21,10 @@ slug, language and title from it. Leave it in `$ARGUMENTS`; it cannot be combine
 If `$ARGUMENTS` contains `--stack=NAME`: remember the value for the echo below, but **leave it in the
 description** — the resolve command parses it itself (`tools/resolve/detect.mjs`, `forceStack`), and
 stripping it here would silently disable the override.
+
+If `$ARGUMENTS` contains `--policy=NAME`: **leave it in the description**. The resolve command
+parses it (`tools/resolve/policy.mjs`) and selects the orchestration policy (ADR-0045), for example
+`--policy=goal` for a strict run. Without it the project's `active_policy` or `standard` applies.
 
 If `$ARGUMENTS` contains `--resume` or `--resume=<slug>`: set `resume` mode. For `--resume=<slug>`
 remember `<slug>` as `resume_slug`; for bare `--resume` the slug is derived from the description

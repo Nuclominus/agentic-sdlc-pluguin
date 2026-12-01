@@ -495,8 +495,9 @@ export function parseExtensionSkills(raw, { availableSkills = null, unavailableP
 /**
  * Every top-level key `.sdlc/sdlc.local.yaml` may legitimately carry.
  *
- * Two of these are read by the CALLER rather than by `applyLocalOverrides`: `active_workflow`
- * (plan.mjs, into resolveWorkflow) and `frameworks` (plan.mjs, into resolveStack). They belong
+ * Three of these are read by the CALLER rather than by `applyLocalOverrides`: `active_workflow`
+ * (plan.mjs, into resolveWorkflow), `active_policy` (plan.mjs, into resolvePolicyName) and
+ * `frameworks` (plan.mjs, into resolveStack). They belong
  * in the same list anyway — the list exists to answer "does anything read this key at all",
  * and a whitelist scoped to one function would warn about both on every run.
  *
@@ -512,7 +513,7 @@ export function parseExtensionSkills(raw, { availableSkills = null, unavailableP
 export const KNOWN_LOCAL_KEYS = new Set([
   "post_pipeline_checks", "heal_checks", "phase_command_overrides", "extra_phase_prompts",
   "skip_phases", "convention_skills_extra", "extensions", "cost_caps",
-  "active_workflow", "frameworks", "default_variant",
+  "active_workflow", "active_policy", "frameworks", "default_variant",
   "docs_repo", "worktrees_dir", "base_branch",
 ]);
 

@@ -521,7 +521,7 @@ For each phase in order, first determine if the phase is **aspect-agnostic** or 
 **3-checkpoint-init.** Before dispatching any phase, create `docs/plans/{task_slug}/.checkpoint/`
 and write `.checkpoint/_run.json` — the resolved DAG, so `--resume` (and `sdlc-lint resume`) can
 compute the re-entry point without re-resolving the workflow. Shape (validated by
-`schemas/run.schema.json`): `{ task_slug, workflow: CONTEXT.active_workflow, stack: primary_stack,
+`schemas/run.schema.json`): `{ task_slug, workflow: CONTEXT.active_workflow, policy: plan.policy.name, stack: primary_stack,
 branch_name: <current branch, resolved AFTER Step 2 item 5's worktree resolution — never before>,
 written_at: <now, ISO 8601>, resolved_phases: [ {name, kind: "plain"|"loop"|"parallel", aspects:
 <ordered aspect list or null>, members?: [{name, aspects}] } ] }`. Derive each entry from

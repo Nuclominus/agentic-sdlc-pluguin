@@ -1,0 +1,45 @@
+---
+status: in-progress
+---
+
+# L1 — Orchestration policies
+
+> Track note for [[decisions/ADR-0045-orchestration-policies]]. Board row: [[planning/roadmap]].
+
+## Goal
+
+Make *how control passes between phases* a configuration axis separate from the recipe. The first
+consumer is `goal`, a strict policy:
+
+- review loops until no finding of any severity is open;
+- tests end fully green with every AC covered;
+- security loops back to development;
+- QA stops and asks the user instead of grinding on.
+
+## PR ledger
+
+| PR | Scope | Status |
+|----|-------|--------|
+| PR-1 | `schemas/policy.schema.json`, `resolve/policy.mjs`, `--policy` / `active_policy`, the `policy` block in `plan --json` and the dry run, `cost_cap_multiplier`, `standard.yaml`, `_run.json.policy` for `--resume`. No runtime change without a policy; with one, only `review.max_rounds`, `security.min_severity` and the cap multiplier take effect. | open |
+| PR-2 | The orchestrator acts on the policy:<br>• counters instead of prose<br>• review/test/security loops with resolved limits<br>• stall detection and `on_cap`<br>• QA `on_findings` gate<br>• delta review and `WONT_FIX`<br>• hard-coded caps removed from agents | planned |
+| PR-3 | `goal.yaml`, telemetry and `/sdlc:report` by policy, evals, docs | planned |
+
+## `goal` values (decided)
+
+| Section | Values |
+|---|---|
+| `requires_phases` | `[review, test]` |
+| `review` | `max_rounds: 5`, `min_severity: low` |
+| `test` | `max_rounds: 3`, `require: {failing: 0, uncovered: 0, skipped: 0}`, `allow_waived: true` (each waiver carries a reason, surfaced in the summary) |
+| `security` | `mode: loop`, `max_rounds: 3`, `min_severity: low` |
+| `qa` | `on_findings: ask` (fix / update AC / accept as known issue) |
+| `global` | `on_cap: ask` (headless → abort), `stall_detection: true`, `cost_cap_multiplier: 2.0` (estimate; re-derive from measured runs) |
+
+Stall rule (v1): if the blocking-finding count does not strictly decrease over two consecutive
+rounds, it is a stall, and `on_cap` applies.
+
+## Follow-ups (backlog)
+
+- Core `default` gains `review` and `test`, so `goal` works off-android.
+- `/sdlc:policy-config`, an authoring command analogous to `workflow-config`.
+- Re-derive `goal`'s `cost_cap_multiplier` from measured runs.
