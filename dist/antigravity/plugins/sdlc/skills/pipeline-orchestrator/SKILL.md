@@ -259,7 +259,7 @@ that status is available to a wrapper script, but it is not the hosting session'
 | `headless` | `CONTEXT.headless_mode` | every headless rule |
 | `worktree_guard.active` | `CONTEXT.worktree_guard` *(**Step 2a**)* | Step 2a rules, 3b-1 trailer, Step 5, Step 6 |
 | `brief` | `CONTEXT.brief` — `null`, or `{path, title, slug, narrative_language}` | Output language policy, Step 2 items 1 and 3 |
-| `docs_repo` | `CONTEXT.docs_repo` — `null` (off), or `{enabled, path, branch, stage, worktree, managed, in_main_checkout, can_start_run, rules}` *(**ADR-0044**)* | Step 2 item 2b, 3b-1 trailer, documentation phase, Step 5, Step 6b |
+| `docs_repo` | `CONTEXT.docs_repo` — `null` (off), or `{enabled, path, branch, stage, worktree, worktrees_dir, managed, in_main_checkout, can_start_run, rules}` *(**ADR-0044**)* | Step 2 item 2b, 3b-1 trailer, documentation phase, Step 5, Step 6b |
 
 `plan.worktree_guard` is `null` in a managed docs-repo worktree (ADR-0044 D13). Wherever this
 document reads `plan.worktree_guard.active`, a `null` guard means inactive.
@@ -333,8 +333,9 @@ since: 2026-07-06
 
 1. Generate `task_slug` from `$ARGUMENTS`: lowercase, alphanumerics + dashes, max 40 chars. When `plan.brief` is set, `task_slug = plan.brief.slug`.
    Then **start the real clock (write-once)** as this step's FIRST tool call — see item 4, which
-   explains it. It is first so nothing sits between Step 0's resolve call and the anchor that
-   closes ADR-0019's measured start window. Its `mkdir -p …/.checkpoint` also creates
+   explains it (item 2b's docs-repo HALT checks, which make no tool call, run before it). It is
+   first so nothing sits between Step 0's resolve call and the anchor that closes ADR-0019's
+   measured start window. Its `mkdir -p …/.checkpoint` also creates
    `docs/plans/{task_slug}/`. **When `CONTEXT.worktree_guard` is set** (item 2a) the harness
    refuses item 4's compound command, so run it as three simple calls instead:
    `mkdir -p docs/plans/{task_slug}/.checkpoint`, `test -f docs/plans/{task_slug}/.checkpoint/_started_at`,
@@ -370,16 +371,18 @@ since: 2026-07-06
      ```
      ⛔ docs_repo: runs happen in a task worktree, not the main checkout.
         Create one:   /sdlc:land setup feat/{task_slug}
-        Continue in:  {CONTEXT.docs_repo.worktree}/<worktrees_dir>/feat-{task_slug}
+        Continue in:  {CONTEXT.docs_repo.worktree}/{CONTEXT.docs_repo.worktrees_dir}/feat-{task_slug}
      ```
-     `<worktrees_dir>` stays literal (the plan does not carry it; default `.worktrees`).
+     In the main checkout `worktree` is the main root, so this is the absolute path `setup` creates
+     (a branch name's `/` becomes `-`).
    - `branch` is `null` (detached HEAD) → HALT: `⛔ docs_repo: detached HEAD — check out a branch, then re-run.`
    - `can_start_run.ok` is `false` → HALT:
      `⛔ docs_repo: cannot start a run on <branch>: {can_start_run.reason}` and
      `   Check: /sdlc:land status <branch>`.
 
    After item 1's clock, when `managed` is `false`, adopt this worktree (exit non-zero → HALT with
-   its JSON `error`; on success set `CONTEXT.docs_repo.managed = true`):
+   its JSON `error`; on success set `CONTEXT.docs_repo.managed = true` and set
+   `CONTEXT.worktree_guard` to `null`, ADR-0044 D13):
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" setup --adopt "$PWD" --json
    ```
@@ -418,10 +421,6 @@ since: 2026-07-06
 2a. Take the harness worktree guard from `plan.worktree_guard.active` exactly as in the fresh-run
     list, item 2a, and apply all of its rules from here on — a resumed run in a guarded worktree
     needs them as much as a fresh one.
-2c. **Docs repo mode:** apply the fresh-run item 2b HALT checks and adopt step. Never mark a stage
-    backwards: run its `mark <branch> in-progress --run {task_slug}` only when
-    `CONTEXT.docs_repo.stage` is `setup` or `in-progress`. Otherwise take `CONTEXT.docs_repo.runs`
-    from `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" status <branch> --json` → `rows[0].runs`.
 2b. Run the resume preflight (ADR-0031 — closes the "resume onto the wrong branch" gap `start.md`'s
     Non-goal paragraph otherwise leaves fully unguarded, plus a staleness gate):
     ```bash
@@ -439,7 +438,7 @@ since: 2026-07-06
       the wrong tree — never resume onto the wrong branch, no exceptions. Never `git checkout` a
       branch that might be checked out in another worktree (same rule as Step 2 item 5) — that
       fails with `already checked out at <path>`.
-    - If `branchOk` is `true` and `stale` is `false`: continue silently to item 3.
+    - If `branchOk` is `true` and `stale` is `false`: continue silently to item 2c.
     - If `stale` is `true`:
       - **Interactive** (`CONTEXT.headless_mode` is `false`): MUST PRINT VERBATIM, then ask (reading
         `{ageHours}` FROM the `resume-check` JSON output above, never computed inline from `ageMs`):
@@ -447,7 +446,7 @@ since: 2026-07-06
         ⚠️ Stale run "{task_slug}" found (last checkpoint update {ageHours}h ago).
            resume / start fresh / abort ?
         ```
-        - **resume** → continue to item 3 as normal.
+        - **resume** → continue to item 2c as normal.
         - **start fresh** → **first**, remove every `*.json` file under
           `docs/plans/{task_slug}/.checkpoint/` (including `_run.json` — nothing under it needs to
           survive; Step 3's `3-checkpoint-init` rebuilds `_run.json` from scratch on the fresh run's
@@ -464,6 +463,10 @@ since: 2026-07-06
       - **Headless** (`CONTEXT.headless_mode` is `true`): behave as **start fresh** (clear the
         checkpoints exactly as above before falling through), and emit to stderr:
         `WARN: stale run "{task_slug}" (age {ageHours}h) — starting fresh`.
+2c. **Docs repo mode:** apply the fresh-run item 2b HALT checks and adopt step. Never mark a stage
+    backwards: run its `mark <branch> in-progress --run {task_slug}` only when
+    `CONTEXT.docs_repo.stage` is `setup` or `in-progress`. Otherwise take `CONTEXT.docs_repo.runs`
+    from `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" status <branch> --json` → `rows[0].runs`.
 3. Do NOT recreate `_brief.md`. Read the existing one (it is the SSOT description for agents). If a
    non-empty description was passed AND it differs from `_brief.md`, print
    `⚠️ --resume: description differs from saved _brief.md; using saved brief` and continue with the saved brief.
@@ -1953,27 +1956,31 @@ Rules:
 
 ### Step 6b — Docs repo handoff and land question
 
-Only when `CONTEXT.docs_repo.managed` and the documentation phase's marks reached
-`awaiting-decision` (on a resume that re-entered after documentation: `CONTEXT.docs_repo.stage` is
-`awaiting-decision`). Skipped under `--dry-run` and after a refused mark. It comes after Step 6
-because `land` refuses an unsealed run and its cleanup removes this worktree.
+Runs whenever `CONTEXT.docs_repo.managed`, after Step 6: `land` refuses an unsealed run, and its
+cleanup removes this worktree. Skipped under `--dry-run`.
 
-1. Print the handoff as-is:
+1. **Close the stage.** When the run completed (not aborted or halted) and no `awaiting-decision`
+   mark succeeded this run (a recipe with no documentation phase, a resume, an interruption between
+   marks), run the mark below. A refusal is a `WARN: docs_repo mark refused: {error}` line.
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> awaiting-decision --json
+   ```
+2. **Show the handoff**, as-is:
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" status <branch> --handoff
    ```
-2. **Headless:** print `/sdlc:land <branch>` and stop. **Interactive:** `AskUserQuestion`
+3. **The land question**, only when an `awaiting-decision` mark succeeded and no mark was refused
+   this run. **Headless:** print `/sdlc:land <branch>`. **Interactive:** `AskUserQuestion`
    "Land `<branch>` now?" with **Land now** / **Later**. **Later** → print `/sdlc:land <branch>`.
-   **Land now** → first find the main checkout, the parent directory of
-   `git rev-parse --path-format=absolute --git-common-dir`, because cleanup may delete this
-   worktree. Then run, from the main checkout (`cd "<main checkout>" && …`):
+   **Land now** → one `Bash` command from the main root (the first `worktree` entry of
+   `git worktree list --porcelain`), which survives cleanup deleting this worktree:
    ```bash
-   node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" land <branch> --json
+   cd "$(git worktree list --porcelain | sed -n '1s/^worktree //p')" && node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" land <branch> --json; node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" status <branch> --handoff
    ```
-   Its exit status: `0` → summarise `steps` and `stage`, and list every `warnings` entry verbatim;
-   `1` → show `error`; `3` (lock busy) → show `holder.branch`, `holder.pid`, `holder.host`,
-   `holder.started_at` and suggest `/sdlc:land <branch> --wait <sec>`. Then, success or failure,
-   run step 1's `status` again from the main checkout and print it.
+   Read the first output line, `land`'s JSON: with `error`, show it, and when `holder` is present
+   (lock busy) show `holder.branch`, `holder.pid`, `holder.host`, `holder.started_at` and suggest
+   `/sdlc:land <branch> --wait <sec>`; otherwise summarise `steps` and `stage` and list every
+   `warnings` entry verbatim. Then print the handoff that follows it.
 
 ---
 
@@ -2275,7 +2282,8 @@ this order (`--json` on each):
 3. `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> awaiting-decision --json`
 
 A mark that exits non-zero is a `WARN: docs_repo mark refused: {error}` line, never a phase or
-pipeline failure; stop marking and skip Step 6b. Record the last stage marked for Step 5.
+pipeline failure; stop marking (Step 6b still shows the handoff but asks no land question). Record
+the last stage marked for Step 5.
 
 ---
 

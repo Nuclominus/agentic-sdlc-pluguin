@@ -206,3 +206,20 @@ test("document-writer regenerates an existing PR and comments per run in docs-re
   assert.match(text, /gh pr comment/);
   assert.match(text, /DOCS_COMMIT: <sha\|none>/);
 });
+
+test("Step 6b shows the handoff on every managed run and asks to land only at awaiting-decision (R68)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  const s6b = text.slice(text.indexOf("### Step 6b"), text.indexOf("## Base prompts per phase"));
+  assert.match(s6b, /whenever `CONTEXT\.docs_repo\.managed`/);
+  assert.match(s6b, /git worktree list --porcelain/);
+  assert.match(s6b, /land\/cli\.mjs"?\s+land <branch> --json; node "\$\{CLAUDE_PLUGIN_ROOT\}\/tools\/land\/cli\.mjs"\s+status <branch> --handoff/);
+  assert.match(text, /\{CONTEXT\.docs_repo\.worktree\}\/\{CONTEXT\.docs_repo\.worktrees_dir\}\//);
+  assert.match(text, /set\s+`CONTEXT\.worktree_guard`\s+to\s+`null`/);
+});
+
+test("document-writer pushes the code branch and edits only an OPEN PR in docs-repo mode (R68)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/agents/document-writer.md"), "utf8");
+  assert.match(text, /--json state,url/);
+  assert.match(text, /git -C "<worktree>" add -A -- \. ':\(exclude\)<path>'/);
+  assert.match(text, /git -C "<worktree>" push/);
+});

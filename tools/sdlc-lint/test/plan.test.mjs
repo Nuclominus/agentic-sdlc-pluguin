@@ -970,6 +970,7 @@ test("a managed worktree reports docs_repo.managed and hands the guard over", ()
     assert.equal(dr.worktree, realpathSync(d.wt));
     assert.equal(dr.managed, true);
     assert.equal(dr.in_main_checkout, false);
+    assert.equal(dr.worktrees_dir, ".worktrees");
     assert.deepEqual(dr.can_start_run, { ok: true });
     assert.ok(dr.rules.includes(`${realpathSync(d.wt)}/docs-site`) && dr.rules.includes("git add -A -- . ':(exclude)docs-site'") && dr.rules.includes("docs: <slug>"), dr.rules);
     assert.equal(plan.worktree_guard, null);
@@ -1023,6 +1024,14 @@ test("an unmanaged non-main worktree is reported unmanaged so the orchestrator c
     assert.equal(d.plan(d.wt).plan.docs_repo.managed, false, "state pointing at another worktree is not ours");
     d.state({ stage: "cleaned" });
     assert.equal(d.plan(d.wt).plan.docs_repo.managed, false, "a cleaned state is not live");
+  } finally { d.done(); }
+});
+
+test("docs_repo.worktrees_dir carries the configured directory", () => {
+  const d = docsFixture();
+  try {
+    writeFileSync(join(d.fx.clone, ".sdlc", "sdlc.local.yaml"), "docs_repo:\n  path: docs-site\nworktrees_dir: wt/tasks\n");
+    assert.equal(d.plan(d.fx.clone).plan.docs_repo.worktrees_dir, "wt/tasks");
   } finally { d.done(); }
 });
 

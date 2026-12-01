@@ -41,7 +41,7 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 - **Never invent details** that aren't in the prior phase outputs. If the BA didn't list a user story, don't add one.
 - **Never claim tests pass** if QA reported failures. Quote QA's actual numbers.
 - **Never skip the security section** even if it's empty (write "no issues found" explicitly).
-- **Never push commits or change branches** beyond what's needed for `gh pr create`. The pipeline expects committed work to already exist (developer's responsibility).
+- **Never push commits or change branches** beyond what's needed for `gh pr create`, or, in docs repo mode, to bring an open PR's code branch up to date (see Docs repo mode). The pipeline expects committed work to already exist (developer's responsibility).
 - **Never write to `docs/`** beyond `docs/plans/{task_slug}/05-pr.md` for the final summary. (A stack's documentation DoD skill may direct you to the project's own knowledge base — that is its scope, not `docs/`.)
 
 ## Steps
@@ -73,18 +73,22 @@ Only when your per-call context carries `docs_repo_rules` (with `docs_repo_branc
 `docs_repo_runs`). Without it, skip this section; nothing above changes.
 
 - **Commit the docs first, as one commit.** In `<worktree>/<path>` from the rules:
-  `git -C "<worktree>/<path>" add -A`, then `git -C "<worktree>/<path>" commit -m "docs: <slug>"`.
-  `DOCS_COMMIT` is its sha (`git -C "<worktree>/<path>" rev-parse HEAD`); nothing to commit →
-  `DOCS_COMMIT: none`.
-- **Never push the docs branch.** `land` fetches it locally; only `abandon` pushes it.
+  `git -C "<worktree>/<path>" add -A`, then `git -C "<worktree>/<path>" commit -m "docs: <slug>"`
+  when there is anything to commit. Earlier phases may already have committed `docs: <slug>`: if
+  `git -C "<worktree>/<path>" log -F --grep="docs: <slug>" --format=%H -1` prints a sha,
+  `DOCS_COMMIT` is the docs branch HEAD (`git -C "<worktree>/<path>" rev-parse HEAD`); it is
+  `none` only when this run added no docs commit.
+- **Never push the docs branch** (D7). `land` fetches it locally; only `abandon` pushes it.
 - **Never stage the gitlink.** If you stage code at all, use
-  `git add -A -- . ':(exclude)<path>'`; never commit the `<path>` gitlink.
-- **One PR per branch.** If `gh pr view <docs_repo_branch> --json url` finds a PR, regenerate its
-  body from every run in `docs_repo_runs` (read each `docs/plans/<run>/` that exists), write it to
-  `docs/plans/{task_slug}/05-pr.md`, apply it with
-  `gh pr edit <docs_repo_branch> --body-file docs/plans/{task_slug}/05-pr.md`, and add this run's
-  summary with `gh pr comment <docs_repo_branch> --body "<what this run changed>"`. Otherwise
-  create the PR as in step 3.
+  `git -C "<worktree>" add -A -- . ':(exclude)<path>'`; never commit the `<path>` gitlink.
+- **One PR per branch.** Run `gh pr view <docs_repo_branch> --json state,url`. When `state` is
+  `OPEN`: push the code branch with `git -C "<worktree>" push origin <docs_repo_branch>` (never the
+  submodule, never the base branch), regenerate the body from every run in `docs_repo_runs` (read
+  each `docs/plans/<run>/` that exists) into `docs/plans/{task_slug}/05-pr.md`, apply it with
+  `gh pr edit <docs_repo_branch> --body-file docs/plans/{task_slug}/05-pr.md`, add this run's
+  summary with `gh pr comment <docs_repo_branch> --body "<what this run changed>"`, and return
+  that PR's `url` as `PR_URL`. Otherwise (no PR, or one that is closed or merged) create the PR as
+  in step 3.
 
 ## PR description template
 

@@ -59,7 +59,7 @@ function probeDocsRepo(cwd) {
     const p = cfg.path;
     return {
       docsRepo: {
-        enabled: true, path: p, branch, stage: state?.stage ?? null, worktree, managed,
+        enabled: true, path: p, branch, stage: state?.stage ?? null, worktree, worktrees_dir: cfg.worktreesDir, managed,
         in_main_checkout: worktree === realOr(ctx.mainRoot), can_start_run: canStart,
         rules: `Docs repo: commit documentation only in ${worktree}/${p} on branch ${branch ?? "(detached)"} as 'docs: <slug>' commits; stage code with git add -A -- . ':(exclude)${p}'; never commit the ${p} gitlink.`,
       },
