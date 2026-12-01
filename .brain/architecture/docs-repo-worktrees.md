@@ -17,11 +17,12 @@ source: ADR-0044
     <branch-dir>/               task worktree, one per branch; feat/login -> feat-login
       <docs path>/              real submodule checkout, own docs branch
       docs/plans/<slug>/        plain git-ignored run directory (D31)
-    _integration/               detached at <remote>/<base_branch>, used only by land (D3)
+    _integration/               detached at <remote>/<base_branch>, used only by land and archive (D3, D32)
   <git-common-dir>/
     sdlc-merge.lock             global lock (D8)
     sdlc/land/<encodeURIComponent(branch)>.json  machine state, SSOT (D17)
     sdlc/land/<encodeURIComponent(branch)>.md    handoff render (D16)
+    sdlc/runs/<encodeURIComponent(branch)>/<slug>/  run records waiting for the next archive
 ```
 
 The tool is `plugins/sdlc/tools/land/cli.mjs` with verbs `setup | mark | land | status | abandon |
@@ -160,16 +161,16 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
   outside `<remote>/<main_branch>`. The delete uses `--force-with-lease` on the tip it checked.
   Otherwise the branch is kept with a warning, so a commit pushed there after landing survives.
   Cleanup ends in `cleaned`.
-- **Run records survive worktree removal (R38, D30).** Until `land archive` ships, both verbs copy
+- **Run records survive worktree removal (R38, D30).** Both verbs copy
   each `<wt>/docs/plans/<slug>/` of a non-adopted worktree to
   `<git-common-dir>/sdlc/runs/<encodeURIComponent(branch)>/<slug>/` (usually `.git/sdlc/runs/`; keyed
-  by branch so the same slug on two branches keeps both, R40) right before removing it, with one warning naming the target. An
-  existing target is never overwritten (warning); the newer record goes to the first free
-  `<slug>.<n>` (n = 2, 3, ...) beside it, so a re-setup run with the same slug survives (R58). A
-  failed copy refuses before anything is removed.
-  `land` gets this through `cleanupBranch`. This is a holding area, not a second archive: when
-  `land archive` ships it must also drain `.git/sdlc/runs/<branch-key>/<slug>/` into the run archive,
-  not just stop preserving there.
+  by branch so the same slug on two branches keeps both, R40) right before removing it, with one warning naming the target. A
+  copy of the same run (equal `.checkpoint/_started_at`, else equal telemetry `started_at`) is
+  replaced; any other existing target is never overwritten (warning) and the newer record goes to
+  the first free `<slug>.<n>` (n = 2, 3, ...) beside it, so a re-setup run with the same slug
+  survives (R58). A failed copy refuses before anything is removed.
+  `land` gets this through `cleanupBranch`. This is a holding area, not a second archive: every
+  `land archive` call drains it into the run archive (see below).
 - Re-setup (R33, R46): a reused kept code branch loses an upstream that points at base or docs
   main. On re-setup only (a prior state exists), whenever `<remote>/<branch>` exists in the docs
   remote and there is no local docs branch, the docs branch is recreated from it and the new state
@@ -403,6 +404,37 @@ with one retry. `run.md` carries the flat Dataview frontmatter and the session-r
 shared append-only files remain; `_journal.md` and `_index.md` become Dataview queries.
 `/sdlc:report` and `/sdlc:aar` read the archive after a `fetch`, deduplicated by slug.
 
+### Archive mechanics (R74)
+
+- **Who calls it.** `run/cli.mjs finish` calls `archiveRun` after the seal marker is written, when
+  the run lives at `<root>/docs/plans/<slug>` and docs_repo is enabled. It is best-effort: a
+  failure is a `WARN:` line and the run stays sealed. In docs_repo mode the session-recorder writes
+  `docs/plans/<slug>/_note.md` and calls `land archive <slug>` again, which picks the note into
+  `run.md`. Outside docs_repo it still appends `docs/plans/_journal.md`.
+- **Where.** Under the merge lock (30 s wait), `prepareIntegration` resets the `_integration`
+  worktree and its docs checkout to detached `<remote>/<main_branch>`. The run is copied to
+  `<runs_archive>/<YYYY-MM-DD>-<slug>/` (date from `_telemetry.json` `started_at`, else
+  `.checkpoint/_started_at`, else today), `run.md` is written beside it, `git add -A -f` stages it
+  (a docs `.gitignore` cannot drop run files), and the commit is pushed to `<main_branch>` after a
+  `stillHeld` fence. A rejected push fetches, resets and redoes the copy once. The user's checkout
+  is never touched.
+- **Idempotent.** Re-archiving replaces the copy and rewrites `run.md`; nothing is committed when
+  the staged tree is unchanged. A different run already at the target (different start) goes to
+  `<date>-<slug>.<n>`. A re-archive never moves a `landed`/`abandoned` status back to `sealed`.
+- **Status.** `run.md` starts `sealed`. `land` (after cleanup) and `abandon` call `setRunStatus`
+  for the state's `runs`, which rewrites the `status:` line of the branch's archived runs in one
+  `docs(runs): mark <slugs> <status>` commit; a failure is a warning in the verb's report.
+- **Drain.** Every archive call (also `archive` with no slug) archives each run under
+  `<git-common-dir>/sdlc/runs/<branch-key>/` with the status from that branch's state
+  (`landed`/`cleaned` → `landed`, `abandoned` → `abandoned`, else `sealed`), and deletes a copy only
+  after its commit is pushed (or found unchanged on main).
+- **Fallback.** Lock busy, or a failure in prepare/commit/push, resets the docs checkout, copies the
+  run into that store and returns a warning with exit `0`, so neither `finish` nor the recorder
+  fails; the next archive drains it.
+- **Journal note.** The first archive commit adds `<dirname(runs_archive)>/_journal.md` (default
+  `sdlc/_journal.md`), a Dataview `TABLE ... FROM "<runs_archive>" WHERE file.name = "run"` query.
+  `/sdlc:init` does not create it: it cannot commit docs main safely.
+
 ## Config (D12)
 
 ```yaml
@@ -412,9 +444,8 @@ docs_repo:
   remote: origin
 worktrees_dir: .worktrees   # must be git-ignored
 base_branch: develop        # default: origin/HEAD
+runs_archive: sdlc/runs     # inside the docs repo; relative, ref-safe, no '..'
 ```
-
-`runs_archive` (default `sdlc/runs`) is added with the run archive and is not yet a known key.
 
 The feature is active only when `docs_repo` is present. When `base_branch` is unset and
 `refs/remotes/<remote>/HEAD` is missing, it defaults to `main` with a warning. The old worktree

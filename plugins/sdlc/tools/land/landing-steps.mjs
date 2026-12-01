@@ -72,7 +72,7 @@ export function fetchDocs(I) {
   git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.docs);
 }
 
-function resetDocs(I) {
+export function resetDocs(I) {
   runGit(["merge", "--abort"], { cwd: I.docs });
   git("integration", ["checkout", "--no-recurse-submodules", "--detach", "--force", I.docsMain], I.docs);
   git("integration", ["clean", "-fdx"], I.docs);

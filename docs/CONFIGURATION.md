@@ -148,12 +148,14 @@ docs_repo:
   remote: origin           # default: origin
 worktrees_dir: .worktrees  # default: .worktrees
 base_branch: develop       # default: the branch origin/HEAD points to, else main
+runs_archive: sdlc/runs    # default: sdlc/runs, inside the docs repo
 ```
 
 The feature is active only when `docs_repo` is present and valid. Otherwise it is disabled and
 `tools/land` prints the reason as a warning; an absent key is silent.
 
-`tools/land` implements `setup`, `mark`, `land`, `abandon`, `cleanup`, `doctor` and `status`.
+`tools/land` implements `setup`, `mark`, `land`, `abandon`, `cleanup`, `doctor`, `status` and
+`archive`.
 `/sdlc:init` scaffolds a commented `docs_repo:` block when `.gitmodules` exists, and
 `/sdlc:doctor` runs the doctor verb. The minimum git version is
 2.33.0, the lowest version the probe tests were run on; doctor flags anything older.
@@ -173,8 +175,29 @@ The configuration rules:
   directory in the task worktree and must never sit inside the submodule.
 - `worktrees_dir` must be a relative path inside the repository, and must be git-ignored
   (add `.worktrees/` to `.gitignore`); `setup` refuses otherwise.
+- `runs_archive` must be a relative, ref-safe path inside the docs repo (no `..`, no segment
+  starting with `-`); otherwise docs_repo is disabled with a warning.
 - An explicit `base_branch`, `main_branch` or `remote` always wins over the derived default.
 - Unparseable YAML or a `docs_repo` that is not a mapping disables the feature with a warning.
+
+Run archive (`archive [<slug>] [--wait <sec>]`):
+
+- `run/cli.mjs finish` archives every sealed run it seals: the run directory is copied to
+  `<docs_repo.path>/<runs_archive>/<YYYY-MM-DD>-<slug>/` (date from the telemetry's `started_at`)
+  with a generated `run.md`, committed straight onto the docs `main_branch` and pushed. The commit
+  is made in the `_integration` worktree's docs checkout under the merge lock, never in your
+  checkout.
+- `run.md` has flat frontmatter for Dataview (`slug, branch, date, status, stack, workflow, phases,
+  cost_usd, wall_clock_seconds, pr_url, change_note`). `status` is `sealed`, then `landed` or
+  `abandoned` once `land` or `abandon` finishes the branch (one extra commit).
+- The first archive commit adds `<dirname(runs_archive)>/_journal.md` (default `sdlc/_journal.md`),
+  a Dataview query over the archive. In docs_repo mode it replaces `docs/plans/_journal.md`; the
+  session-recorder writes its note to `docs/plans/<slug>/_note.md` and re-archives the run.
+- Re-archiving a run is idempotent: nothing is committed when nothing changed.
+- When the lock stays busy for 30 s or the push fails twice, the run is copied to
+  `.git/sdlc/runs/<branch>/<slug>/` with a warning, and the next `archive` call (with or without a
+  slug) archives it and removes the copy. `abandon`, `cleanup` and `land` copy runs there too
+  before removing a worktree.
 
 `setup` behaviour:
 
@@ -199,7 +222,7 @@ A typo used to be ignored in complete silence, which is how a dead `frameworks:`
 honoured for seven releases. The supported set is exactly: `active_workflow`,
 `base_branch`, `convention_skills_extra`, `cost_caps`, `default_variant`, `docs_repo`,
 `extensions`, `extra_phase_prompts`, `frameworks`, `heal_checks`, `phase_command_overrides`,
-`post_pipeline_checks`, `skip_phases`, `worktrees_dir`.
+`post_pipeline_checks`, `runs_archive`, `skip_phases`, `worktrees_dir`.
 
 [#197]: https://github.com/Nuclominus/agentic-sdlc-pluguin/issues/197
 

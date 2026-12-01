@@ -1895,7 +1895,9 @@ the final summary.
 
 The command writes the run clock from the machine anchor, rewrites every phase's cost from its
 subagent transcript (the authoritative cost path — ADR-0005), reconciles the cap verdict and the run
-window, and renders `report.html`. It resolves the orchestrator's session transcript by itself;
+window, and renders `report.html`. In docs_repo mode it then archives the sealed run into the docs
+repository's main branch (`land archive`, ADR-0044 D32) — best-effort, a failure is a `WARN:` line
+and the run stays sealed. It resolves the orchestrator's session transcript by itself;
 there is no path for you to supply and no glob for you to run. The tool is shipped inside this
 plugin (`plugins/sdlc/tools/run/`, dependency-free), so it is present on every install — do NOT
 invoke the repo-local `tools/sdlc-lint/` path, which is not part of the shipped payload.
@@ -1958,7 +1960,10 @@ here — with:
 - `prompt` (per-call context): `task_slug`, `journal_path: docs/plans/_journal.md`,
   `telemetry_path: docs/plans/{task_slug}/_telemetry.json`, plus the 3b-1
   `handoff_write_workaround:` block when `CONTEXT.worktree_guard` is set (the journal sits under
-  `docs/plans/`).
+  `docs/plans/`). When `CONTEXT.docs_repo.managed`, also pass
+  `docs_repo: { worktree: "{CONTEXT.docs_repo.worktree}" }` (absolute path): the recorder then
+  writes `docs/plans/{task_slug}/_note.md` and re-runs `land archive {task_slug}` instead of
+  appending the journal (ADR-0044 D34). Step 5b's `finish` already archived the sealed run.
 
 Rules:
 - Runs on both normal and `--resume` completions (each close appends/refreshes its entry;
@@ -1966,8 +1971,9 @@ Rules:
 - **Skipped entirely under `--dry-run`** (nothing ran — consistent with Step 5 / Step 5b).
 - **Best-effort:** a recorder failure NEVER fails the pipeline (the run already succeeded). On
   failure, print `Journal: failed — {reason}` and continue to the final summary.
-- On success, add `docs/plans/_journal.md` to the final-summary **Artifacts** block and print the
-  agent's returned `JOURNAL:` line.
+- On success, add `docs/plans/_journal.md` (docs_repo mode: the archived run path from the
+  `JOURNAL:` line) to the final-summary **Artifacts** block and print the agent's returned
+  `JOURNAL:` line.
 
 ### Step 6b — Docs repo handoff and land question
 

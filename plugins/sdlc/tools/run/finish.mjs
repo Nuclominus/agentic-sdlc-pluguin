@@ -12,6 +12,7 @@ import { enrichTelemetry } from "../usage/usage.mjs";
 import { renderReportFile } from "../report/report.mjs";
 import { auditRunSkillScope } from "../usage/skill-scope.mjs";
 import { resolveSkillScope } from "../resolve/plan.mjs";
+import { archiveSealedRun } from "../land/archive.mjs";
 
 /** `<project>/docs/plans/<slug>` → `<project>`; any other layout → the process cwd. */
 function projectRootOf(runDir) {
@@ -34,6 +35,8 @@ function projectRootOf(runDir) {
  * @param {Function} [opts.renderReport]  TEST SEAM — replaces renderReportFile
  * @param {Function} [opts.skillScope]    TEST SEAM — `(runDir, tel) => scope | null`, replaces the
  *                                        read-only resolve of the project's skill-set matrix
+ * @param {Function|false} [opts.archive] TEST SEAM — `(runDir) => result | null`, replaces the
+ *                                        docs_repo run archive (ADR-0044 D32); false skips it
  *
  * There is deliberately no `session` option. The enricher recovers the orchestrator
  * session from a resolved phase transcript by itself, which is why the model no longer
@@ -175,5 +178,18 @@ export function finishRun(runDir, opts = {}) {
       "this run may be sealed a second time and its duration inflated");
   }
 
-  return { runDir, telPath, clock, enrich, report, skill_scope_audit: scopeAudit, sealed, warnings };
+  // 5. Run archive (ADR-0044 D32) — only after a recorded seal, and best-effort: the run stays
+  //    sealed in docs/plans whatever happens here.
+  let archive = null;
+  if (sealed && opts.archive !== false) {
+    try {
+      archive = (typeof opts.archive === "function" ? opts.archive : archiveSealedRun)(runDir);
+      for (const w of archive?.warnings ?? []) warnings.push(`WARN: run archive — ${w}`);
+    } catch (e) {
+      archive = { ok: false, error: e.message };
+      warnings.push(`WARN: run archive failed — ${e.message}; the run stays sealed in ${runDir}`);
+    }
+  }
+
+  return { runDir, telPath, clock, enrich, report, skill_scope_audit: scopeAudit, sealed, archive, warnings };
 }

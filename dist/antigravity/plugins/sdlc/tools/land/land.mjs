@@ -5,7 +5,7 @@ import { runGit, projectContext } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { readState, writeState, listStates, transition, LOCAL_LANDING, IllegalTransition } from "./state.mjs";
 import { acquireLock, stillHeld } from "./lock.mjs";
-import { Refusal, LockBusy, cleanupBranch, docsLosses, codeLosses } from "./retire.mjs";
+import { Refusal, LockBusy, cleanupBranch, docsLosses, codeLosses, markRuns } from "./retire.mjs";
 import { stageLabel, docsPushedStage, codeNotPushed, docsShas, unsealedRuns } from "./guards.mjs";
 import {
   StepFailed, integrationOf, isAncestor, hasCommit, prepareIntegration, resetIntegration, fetchCode, fetchDocs, resetCode,
@@ -238,6 +238,7 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
       report.warnings.push(`cleanup refused: ${e.message}; run cleanup after resolving`);
     }
   }
+  if (markRuns(ctx, state, "landed", lock, report.warnings)) step(`marked run(s) ${state.runs.join(", ")} landed in the run archive`);
   return report;
 }
 

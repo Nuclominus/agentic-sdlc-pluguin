@@ -12,6 +12,7 @@ export const VERBS = {
   abandon: "retire.mjs",
   cleanup: "retire.mjs",
   doctor: "doctor.mjs",
+  archive: "archive.mjs",
 };
 
 export function render(out, json) {

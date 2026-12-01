@@ -1,0 +1,281 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, writeFileSync, mkdirSync, readFileSync, mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { landHarness, DOCS, CLI } from "./helpers/land-harness.mjs";
+import { run as archiveVerb, archiveRun, renderRunMd } from "../../../plugins/sdlc/tools/land/archive.mjs";
+import { VERBS } from "../../../plugins/sdlc/tools/land/cli.mjs";
+import { readState, writeState, stateKey } from "../../../plugins/sdlc/tools/land/state.mjs";
+import { acquireLock } from "../../../plugins/sdlc/tools/land/lock.mjs";
+import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
+import { finishRun } from "../../../plugins/sdlc/tools/run/finish.mjs";
+
+const { fx, common, wtOf, docsR, commitFile, setup, prepared, land, abandon, mark } = landHarness();
+
+const D33 = ["slug", "branch", "date", "status", "stack", "workflow", "phases", "cost_usd", "wall_clock_seconds", "pr_url", "change_note"];
+const RECORDER = fileURLToPath(new URL("../../../plugins/sdlc/agents/session-recorder.md", import.meta.url));
+
+function sealedRun(b, slug, { started = "2026-11-30T10:00:00Z", note, sealed = true } = {}) {
+  const dir = join(wtOf(b), "docs", "plans", slug);
+  mkdirSync(join(dir, ".checkpoint"), { recursive: true });
+  if (sealed) writeFileSync(join(dir, ".checkpoint", "_sealed"), "{}\n");
+  writeFileSync(join(dir, "_telemetry.json"), `${JSON.stringify({
+    task_slug: slug, workflow: "feature", stack: "generic", started_at: started,
+    wall_clock_seconds: 187, total_cost_usd: 0.2, phases: [{ phase: "a" }, { phase: "b" }],
+    touched_files: ["app.txt", `${DOCS}/modules/billing.md`],
+  }, null, 2)}\n`);
+  writeFileSync(join(dir, "01-analysis.md"), `facts of ${slug}\n`);
+  if (note) writeFileSync(join(dir, "_note.md"), note);
+  return dir;
+}
+
+const archive = (args, cwd) => archiveVerb(args, { cwd, json: false, verb: "archive" });
+const onMain = (p) => docsR("show", `main:${p}`);
+const hasOnMain = (p) => {
+  try {
+    docsR("cat-file", "-e", `main:${p}`);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const frontmatter = (md) => parseYaml(/^---\n([\s\S]*?)\n---\n/.exec(md)[1]);
+const interim = (b, slug) => join(common(), "sdlc", "runs", stateKey(b), slug);
+
+test("archive is a registered verb", () => {
+  assert.equal(VERBS.archive, "archive.mjs");
+});
+
+test("archive copies run dir and pushes to docs main", async () => {
+  await setup(["feat/a"]);
+  sealedRun("feat/a", "r1");
+  const docsHeadBefore = fx.git(join(fx.clone, DOCS), "rev-parse", "HEAD");
+  const statusBefore = fx.git(fx.clone, "status", "--porcelain");
+  const r = await archive(["r1"], wtOf("feat/a"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.path, "sdlc/runs/2026-11-30-r1");
+  assert.equal(r.result.commit, docsR("rev-parse", "main"));
+  assert.equal(onMain("sdlc/runs/2026-11-30-r1/01-analysis.md"), "facts of r1");
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-r1/_telemetry.json"));
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-r1/.checkpoint/_sealed"));
+  assert.match(onMain("sdlc/runs/2026-11-30-r1/run.md"), /^---\nslug: "r1"/);
+  assert.match(onMain("sdlc/_journal.md"), /```dataview[\s\S]*FROM "sdlc\/runs"/);
+  assert.equal(docsR("log", "-1", "--format=%s", "main"), "docs(runs): archive r1");
+  assert.equal(fx.git(fx.clone, "status", "--porcelain"), statusBefore);
+  assert.equal(fx.git(join(fx.clone, DOCS), "rev-parse", "HEAD"), docsHeadBefore);
+});
+
+test("run.md frontmatter is flat scalars with the D33 keys", async () => {
+  await setup(["feat/fm"]);
+  writeState(common(), "feat/fm", { ...readState(common(), "feat/fm"), pr: { url: "https://github.com/o/r/pull/7", number: 7 } });
+  sealedRun("feat/fm", "fm", { note: "Added billing: repository and paywall screen.\n" });
+  const r = await archive(["fm"], wtOf("feat/fm"));
+  assert.equal(r.code, 0, r.text);
+  const md = onMain("sdlc/runs/2026-11-30-fm/run.md");
+  const fm = frontmatter(`${md}\n`);
+  assert.deepEqual(Object.keys(fm), D33);
+  for (const [k, v] of Object.entries(fm)) assert.ok(v === null || typeof v !== "object", `${k} is not a scalar`);
+  assert.equal(fm.slug, "fm");
+  assert.equal(fm.branch, "feat/fm");
+  assert.equal(String(fm.date), "2026-11-30");
+  assert.equal(fm.status, "sealed");
+  assert.equal(fm.stack, "generic");
+  assert.equal(fm.workflow, "feature");
+  assert.equal(fm.phases, 2);
+  assert.equal(fm.cost_usd, 0.2);
+  assert.equal(fm.wall_clock_seconds, 187);
+  assert.equal(fm.pr_url, "https://github.com/o/r/pull/7");
+  assert.equal(fm.change_note, "[[changes/fm]]");
+  assert.match(md, /Added billing: repository and paywall screen\./);
+  assert.match(md, /\[\[changes\/fm\]\]/);
+  assert.match(md, /\[\[modules\/billing\]\]/);
+});
+
+test("renderRunMd is deterministic and defaults status to sealed", () => {
+  const tel = { task_slug: "x", started_at: "2026-01-02T03:04:05Z", phases: [], total_cost_usd: null };
+  const a = renderRunMd(tel, { branch: "b" }, "");
+  assert.equal(a, renderRunMd(tel, { branch: "b" }, ""));
+  const fm = frontmatter(a);
+  assert.equal(fm.status, "sealed");
+  assert.equal(fm.cost_usd, null);
+  assert.equal(fm.phases, 0);
+});
+
+test("archive works without a PR", async () => {
+  await setup(["feat/np"]);
+  sealedRun("feat/np", "np");
+  const r = await archive(["np"], wtOf("feat/np"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-np/run.md")).pr_url, null);
+});
+
+test("re-archive is idempotent: no commit when unchanged, one commit when the note changed", async () => {
+  await setup(["feat/id"]);
+  const dir = sealedRun("feat/id", "id");
+  const first = await archive(["id"], wtOf("feat/id"));
+  assert.equal(first.code, 0, first.text);
+  const tip = docsR("rev-parse", "main");
+  const again = await archive(["id"], wtOf("feat/id"));
+  assert.equal(again.code, 0, again.text);
+  assert.equal(again.result.changed, false);
+  assert.equal(docsR("rev-parse", "main"), tip);
+  writeFileSync(join(dir, "_note.md"), "Wrote the note after sealing.\n");
+  const noted = await archive(["id"], wtOf("feat/id"));
+  assert.equal(noted.code, 0, noted.text);
+  assert.equal(noted.result.changed, true);
+  assert.equal(docsR("rev-parse", "main^"), tip);
+  assert.match(onMain("sdlc/runs/2026-11-30-id/run.md"), /Wrote the note after sealing\./);
+});
+
+test("an unsealed run is refused", async () => {
+  await setup(["feat/us"]);
+  sealedRun("feat/us", "us", { sealed: false });
+  const r = await archive(["us"], wtOf("feat/us"));
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /not sealed/);
+});
+
+test("two parallel archives both land", async () => {
+  await setup(["feat/p1"]);
+  await setup(["feat/p2"]);
+  sealedRun("feat/p1", "p1");
+  sealedRun("feat/p2", "p2");
+  const go = (b, slug) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, "archive", slug, "--json"], { cwd: wtOf(b), env: process.env });
+    let out = "";
+    child.stdout.on("data", (d) => { out += d; });
+    child.on("close", (code) => resolve({ code, out }));
+  });
+  const [a, b] = await Promise.all([go("feat/p1", "p1"), go("feat/p2", "p2")]);
+  assert.equal(a.code, 0, a.out);
+  assert.equal(b.code, 0, b.out);
+  for (const o of [a, b]) assert.notEqual(JSON.parse(o.out).deferred, true, o.out);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-p1/run.md"));
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-p2/run.md"));
+});
+
+test("a rejected docs push is retried once on the moved docs main", async () => {
+  await setup(["feat/rj"]);
+  sealedRun("feat/rj", "rj");
+  const other = join(fx.root, "docs-other");
+  fx.git(fx.root, "clone", fx.docsRemote, other);
+  let calls = 0;
+  const r = archiveRun({ cwd: wtOf("feat/rj"), slug: "rj" }, {
+    beforeDocsPush: () => {
+      calls += 1;
+      if (calls === 1) {
+        commitFile(other, "elsewhere.md", "x\n", "docs: elsewhere");
+        fx.git(other, "push", "origin", "HEAD:main");
+      }
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(r.deferred, false);
+  assert.ok(hasOnMain("elsewhere.md"));
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-rj/run.md"));
+});
+
+test("lock busy: the run goes to the interim store with a warning, exit 0; the next archive drains it", async () => {
+  await setup(["feat/lb"]);
+  sealedRun("feat/lb", "lb");
+  const before = docsR("rev-parse", "main");
+  const lock = acquireLock(common(), { branch: "someone-else" });
+  assert.ok(lock.ok);
+  let r;
+  try {
+    r = await archive(["lb", "--wait", "0"], wtOf("feat/lb"));
+  } finally {
+    lock.release();
+  }
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.deferred, true);
+  assert.match(r.text, /warning: .*lock/);
+  assert.equal(readFileSync(join(interim("feat/lb", "lb"), "01-analysis.md"), "utf8"), "facts of lb\n");
+  assert.equal(docsR("rev-parse", "main"), before);
+  const drained = await archive([], fx.clone);
+  assert.equal(drained.code, 0, drained.text);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-lb/run.md"));
+  assert.equal(existsSync(interim("feat/lb", "lb")), false);
+});
+
+test("abandoned run is archived with status abandoned", async () => {
+  await setup(["feat/ab"]);
+  assert.equal((await mark(["feat/ab", "in-progress", "--run", "ab"])).code, 0);
+  sealedRun("feat/ab", "ab");
+  assert.equal((await archive(["ab"], wtOf("feat/ab"))).code, 0);
+  const r = await abandon(["feat/ab"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(docsR("log", "-1", "--format=%s", "main"), "docs(runs): mark ab abandoned");
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-ab/run.md")).status, "abandoned");
+  const tip = docsR("rev-parse", "main");
+  const drained = await archive([], fx.clone);
+  assert.equal(drained.code, 0, drained.text);
+  assert.equal(existsSync(interim("feat/ab", "ab")), false);
+  assert.equal(docsR("rev-parse", "main"), tip);
+});
+
+test("preserved runs under .git/sdlc/runs are archived and removed", async () => {
+  await setup(["feat/pv"]);
+  sealedRun("feat/pv", "pv");
+  assert.equal((await abandon(["feat/pv"])).code, 0);
+  assert.ok(existsSync(interim("feat/pv", "pv")));
+  const p = await prepared("feat/pl");
+  sealedRun("feat/pl", "pl", { started: "2026-11-29T23:00:00Z" });
+  const landed = await land(["feat/pl"]);
+  assert.equal(landed.code, 0, landed.text);
+  assert.equal(existsSync(p.wt), false);
+  assert.ok(existsSync(interim("feat/pl", "pl")));
+  const r = await archive([], fx.clone);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-pv/run.md")).status, "abandoned");
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-29-pl/run.md")).status, "landed");
+  assert.equal(existsSync(interim("feat/pv", "pv")), false);
+  assert.equal(existsSync(interim("feat/pl", "pl")), false);
+});
+
+test("land flips status to landed in one extra commit", async () => {
+  const b = "feat/lf";
+  await prepared(b);
+  writeState(common(), b, { ...readState(common(), b), runs: ["lf"] });
+  sealedRun(b, "lf");
+  assert.equal((await archive(["lf"], wtOf(b))).code, 0);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(docsR("log", "-1", "--format=%s", "main"), "docs(runs): mark lf landed");
+  assert.equal(docsR("log", "-1", "--format=%s", "main^"), `Merge docs branch '${b}'`);
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-lf/run.md")).status, "landed");
+});
+
+test("finish archives the sealed run when docs_repo is enabled", async () => {
+  await setup(["feat/fi"]);
+  const dir = sealedRun("feat/fi", "fi", { sealed: false });
+  const r = finishRun(dir, { enrich: () => ({}), renderReport: () => ({ htmlPath: "x.html" }), skillScope: () => null });
+  assert.ok(r.sealed);
+  assert.equal(r.archive.path, "sdlc/runs/2026-11-30-fi");
+  assert.ok(hasOnMain(`${r.archive.path}/run.md`));
+});
+
+test("finish seals even when archive fails", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fin-"));
+  writeFileSync(join(dir, "_telemetry.json"), `${JSON.stringify({ task_slug: "z", phases: [] })}\n`);
+  const r = finishRun(dir, {
+    enrich: () => ({}), renderReport: () => ({ htmlPath: "x.html" }), skillScope: () => null,
+    archive: () => { throw new Error("boom"); },
+  });
+  assert.ok(r.sealed);
+  assert.ok(existsSync(join(dir, ".checkpoint", "_sealed")));
+  assert.ok(r.warnings.some((w) => /archive/.test(w) && /boom/.test(w)), r.warnings.join("\n"));
+});
+
+test("session-recorder keeps the journal outside docs_repo and archives the note inside it", () => {
+  const md = readFileSync(RECORDER, "utf8");
+  assert.match(md, /JOURNAL: docs\/plans\/_journal\.md \(entry: \{task_slug\}\)/);
+  assert.match(md, /\*\*Missing file\*\* → `Write` it with the stable header/);
+  assert.match(md, /# SDLC Run Journal/);
+  assert.match(md, /docs\/plans\/\{task_slug\}\/_note\.md/);
+  assert.match(md, /node "\$\{CLAUDE_PLUGIN_ROOT\}\/tools\/land\/cli\.mjs" archive \{task_slug\}/);
+  assert.match(md, /never .*_journal\.md.* in docs_repo mode|docs_repo mode.*never.*_journal\.md/i);
+});

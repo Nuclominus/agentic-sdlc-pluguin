@@ -98,7 +98,7 @@ if (cmd !== "finish" && cmd !== "seal-stale" && cmd !== "resume-check") {
       });
       if (jsonOut) {
         console.log(JSON.stringify({ command: "finish", ok: true, run_dir: r.runDir,
-          clock: r.clock, enrich: r.enrich, report: r.report, warnings: r.warnings }));
+          clock: r.clock, enrich: r.enrich, report: r.report, archive: r.archive, warnings: r.warnings }));
       } else {
         console.log(`finish: ${r.runDir}`);
         const c = r.clock;
@@ -119,6 +119,8 @@ if (cmd !== "finish" && cmd !== "seal-stale" && cmd !== "resume-check") {
         if (r.report.ok) console.log(`  report:  ${r.report.html_path}`);
         else if (r.report.skipped) console.log(`  report:  skipped (${r.report.skipped})`);
         else console.log(`  report:  failed`);
+        if (r.archive?.path && !r.archive.deferred) console.log(`  archive: ${r.archive.path} (${r.archive.status})`);
+        else if (r.archive?.deferred) console.log(`  archive: deferred`);
       }
       // Warnings always go to stderr, including under --json where they also ride
       // inside the JSON: a headless consumer parses stdout, a human reads the log.

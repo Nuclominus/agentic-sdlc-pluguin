@@ -66,6 +66,13 @@ export function loadDocsRepoConfig(repoRoot) {
     warnings.push(`worktrees_dir '${worktreesDir}' must not have a path segment starting with '-' — docs_repo disabled`);
     return off();
   }
+  const rawArchive = doc.runs_archive ?? "sdlc/runs";
+  const runsArchive = typeof rawArchive === "string" ? norm(rawArchive) : "";
+  if (typeof rawArchive !== "string" || isAbsolute(runsArchive) || runsArchive === "" || runsArchive === "." ||
+      rawArchive.split(/[\\/]/).includes("..") || !refSafe(runsArchive) || dashSegment(runsArchive)) {
+    warnings.push(`runs_archive '${rawArchive}' must be a relative, ref-safe path inside the docs repo — docs_repo disabled`);
+    return off();
+  }
   const submoduleName = submoduleNameFor(repoRoot, path);
   if (!submoduleName) {
     warnings.push(`docs_repo.path '${path}' is not a submodule path in .gitmodules — docs_repo disabled`);
@@ -92,5 +99,5 @@ export function loadDocsRepoConfig(repoRoot) {
     warnings.push("base_branch must be a non-empty ref-safe string without a leading '-' — docs_repo disabled");
     return off();
   }
-  return { enabled: true, path, mainBranch, remote, worktreesDir, baseBranch, submoduleName, warnings };
+  return { enabled: true, path, mainBranch, remote, worktreesDir, baseBranch, submoduleName, runsArchive, warnings };
 }
