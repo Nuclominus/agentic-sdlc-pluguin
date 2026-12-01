@@ -305,4 +305,6 @@ two-holder window described in [[architecture/docs-repo-worktrees]]. A lost lock
 `land --docs-only` requires the code branch to be an ancestor of `<remote>/<base>`. A PR merged
 externally by squash or rebase never satisfies that, so the D19 next action (`land --docs-only`)
 cannot land the docs. The design needs a path for it, for example comparing trees or accepting the
-PR's merge commit from `gh`.
+PR's merge commit from `gh`. Since #278, `status` offers `--docs-only` only when the branch tip is
+already in the remote base, so the handoff falls back to a plain `land` instead of a step that
+would be refused; the docs-only path itself is still missing.
