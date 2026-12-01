@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-01 | #280 | `feat` | — | [[changes/2026-12-01-PR-280-docs-repo-mode-in-the-pipeline]] |
 | 2026-12-01 | #278 | `feat` | — | [[changes/2026-12-01-PR-278-status-per-branch-handoff-and-the-sdlc-land-command]] |
 | 2026-12-01 | #276 | `feat` | — | [[changes/2026-12-01-PR-276-land-abandon-and-cleanup-for-docs-repo-worktrees]] |
 | 2026-11-30 | #274 | `feat` | — | [[changes/2026-11-30-PR-274-setup-mark-and-doctor-for-docs-repo-worktrees]] |

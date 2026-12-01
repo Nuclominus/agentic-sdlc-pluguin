@@ -25,6 +25,7 @@ Step 4  · Run post-pipeline checks
 Step 5  · Telemetry + final summary (measured wall_clock_seconds from Step 2 clock; stack, frameworks, phases, cost, PR link)
 Step 5b · Render HTML run-report
 Step 6  · Close the session: dispatch `session-recorder` → append entry to docs/plans/_journal.md
+Step 6b · docs_repo only: mark awaiting-decision → show the land handoff → "land now?"
 ```
 
 **Run start is one command (ADR-0019).** Steps 0 → 1d above now run inside
@@ -33,6 +34,12 @@ Step 6  · Close the session: dispatch `session-recorder` → append entry to do
 private `plan_file`, read per agent at dispatch with `resolve/cli.mjs block` — and the Step 2a
 worktree guard is computed by the resolver, so the measured start window is Skill → resolve →
 `_started_at` anchor. See [[decisions/ADR-0019-the-run-start-is-one-command]].
+
+**Docs-repo mode (ADR-0044).** When `.sdlc/sdlc.local.yaml` sets `docs_repo`, the plan's
+`docs_repo` field drives the run: the resolver halts a run that cannot start safely, Step 2 adopts
+the worktree and marks `in-progress`, the documentation phase marks `docs-committed`, `pr-open`
+and `awaiting-decision`, and Step 6b shows the handoff and asks whether to land. Agents get the
+docs-repo rules in their per-call trailer. See [[architecture/docs-repo-worktrees]].
 
 **Skip-rules and an unknown size (Step 0c).** The diff signals are measured at run start, from
 the merge base to the working tree plus untracked files, excluding `.sdlc/` and `docs/plans/`. A
