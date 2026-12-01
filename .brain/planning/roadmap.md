@@ -31,7 +31,7 @@ status: in-progress
 | H5-D2 | the run start is one command (`resolve/cli.mjs plan`, ADR-0019) | landed, digest + worktree guard folded into the command (2026-11-28), DoD awaits run 6 | #119, #121, #125, #266 |
 | H6 | `Stop` hook sealing the run (deterministic tail) | done | #107 |
 | I1 | agents in the core, expertise in the foundations (`role_expertise`, ADR-0021) | done, validated on a real run | #139, #140, #141, #142 |
-| J1 | multi-host portability — one SSOT, emitted host packages (ADR-0029) | muted (ADR-0046, 2026-12-01) — Antigravity support is outdated: `dist/antigravity/` deleted and the `emit` gate dropped; emitter, host descriptor and overlays kept dormant. Phases 1 and 3 had been met on `agy` 1.1.27/1.1.28. Codex (Phase 2) never started | — |
+| J1 | multi-host portability — one SSOT, emitted host packages (ADR-0029) | muted (ADR-0046, 2026-12-01) — Antigravity support is outdated: `dist/antigravity/` deleted and the `emit` gate dropped; emitter, host descriptor and overlays kept dormant. Phases 1 and 3 had been met on `agy` 1.1.27/1.1.28. Codex (Phase 2) never started | #282 |
 | K1 | standalone brief intake `/sdlc:brief` + `/sdlc:start --brief` (ADR-0042) | done | #258 |
 | K2 | project Q&A `/sdlc:ask-me` + read-only `project-researcher` agent (ADR-0043) | done | #260 |
 | K3 | docs repo as a submodule, parallel worktrees, lock-guarded local landing `land` (ADR-0044) | in-progress | — |

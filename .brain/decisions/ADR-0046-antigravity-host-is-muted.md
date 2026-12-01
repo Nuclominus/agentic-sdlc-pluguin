@@ -31,9 +31,10 @@ deactivation over removal.
 - **Delete the generated package.** `dist/antigravity/` is build output and can be rebuilt from
   the emitter at any time.
 - **Drop the gate.** `sdlc-lint all` no longer runs the `emit` check, so CI no longer requires
-  `dist/` to exist or match. The tests in `tools/sdlc-lint/test/emit.test.mjs` that read the
-  committed package from disk are skipped with the reason `Antigravity host muted (ADR-0046)`.
-  The tests that exercise the emitter in memory still run.
+  `dist/` to exist or match, and `dist/` is git-ignored. In `tools/sdlc-lint/test/emit.test.mjs`
+  only "the committed dist/ is in sync with the SSOT" is skipped (`Antigravity host muted
+  (ADR-0046)`). The tests that used to read the committed package now run against a fresh
+  emission in a temp dir, and a new test asserts the live tree still emits without errors.
 - **Keep the tooling dormant.** The `emit` subcommand, `tools/sdlc-lint/lib/emit/*`,
   `tools/sdlc-lint/hosts/antigravity.json`, `plugins/sdlc/hosts/antigravity/overlays/**`,
   `plugins/sdlc/config/models/antigravity.yaml`, and the host branches in the resolver
@@ -43,16 +44,17 @@ deactivation over removal.
 ## Consequences
 
 - A change under `plugins/` no longer needs an `emit` re-run or a `dist/` diff.
-- The dormant code can rot: nothing gates the overlay anchors against the live orchestrator except
-  the in-memory emitter tests, and the host branches in the resolver are no longer exercised
-  against a real package.
+- The dormant code is still exercised: the emitter, the overlay anchors and the resolver's host
+  branches run in `npm test` against a temp emission. What is no longer checked is the host
+  itself: nothing re-probes `agy`, so the host facts and `hosts/antigravity.json` go stale.
 - **To revive the host:** re-probe the current `agy` CLI and update the host facts and
-  `hosts/antigravity.json`; run `node tools/sdlc-lint/cli.mjs emit --host antigravity`; remove the
-  `MUTED` skips in `emit.test.mjs`; put the `emit` check back into `runAll` in
-  `tools/sdlc-lint/cli.mjs`; then supersede this ADR.
+  `hosts/antigravity.json`; drop `dist/` from `.gitignore`; run
+  `node tools/sdlc-lint/cli.mjs emit --host antigravity`; remove the `MUTED` skip in
+  `emit.test.mjs`; put the `emit` check back into `runAll` in `tools/sdlc-lint/cli.mjs`; then
+  supersede this ADR.
 - Codex (J1 Phase 2) was never started and is not affected; it would reuse the same dormant
   emitter.
 
 ## Related
-- Implemented by: the PR that removes `dist/antigravity/` (see the change note).
+- Implemented by: #282
 - Relates to: [[decisions/ADR-0029-one-ssot-emitted-host-packages]], [[planning/j1-multi-host]], [[planning/roadmap]]

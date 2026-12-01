@@ -14,8 +14,8 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 ### Removed
 
 - **The Antigravity host package is no longer maintained** (ADR-0046). `dist/antigravity/` is
-  deleted and `sdlc-lint all` no longer checks it, so a change under `plugins/` no longer needs an
-  `emit` re-run. The emitter (`sdlc-lint emit`), the host descriptor and the overlays stay in the
+  deleted (and git-ignored) and `sdlc-lint all` no longer checks it, so a change under `plugins/`
+  no longer needs an `emit` re-run. The emitter (`sdlc-lint emit`), the host descriptor and the overlays stay in the
   repo, dormant, so the package can be rebuilt if the host is revived.
 
 ## [4.4.1] — 2026-11-28
