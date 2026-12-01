@@ -35,7 +35,7 @@ status: in-progress
 | K1 | standalone brief intake `/sdlc:brief` + `/sdlc:start --brief` (ADR-0042) | done | #258 |
 | K2 | project Q&A `/sdlc:ask-me` + read-only `project-researcher` agent (ADR-0043) | done | #260 |
 | K3 | docs repo as a submodule, parallel worktrees, lock-guarded local landing `land` (ADR-0044) | in-progress | — |
-| L1 | orchestration policies — `--policy=NAME`, `standard` + strict `goal` (ADR-0045) | in-progress — PR-1 resolution | — |
+| L1 | orchestration policies — `--policy=NAME`, `standard` + strict `goal` (ADR-0045) | in-progress — PR-1 (resolution) merged; PR-2 (orchestrator acts on the policy) next | #281 |
 
 _Open: E1, E3, E4, E7, E8, F1, F2, G2, and the two Track H re-measurements. (`kotlinx.serialization`
 stays deferred under C2 — it needs a `serialization` aspect decision before it can land as a

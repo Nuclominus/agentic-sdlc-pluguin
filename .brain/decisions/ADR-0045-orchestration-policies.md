@@ -114,7 +114,7 @@ hand-off rules are what actually differ, and today they are scattered and mostly
 
 ## Related
 
-- Implemented by: (PR-1 open)
+- Implemented by: #281 (PR-1, resolution). PR-2 and PR-3 pending.
 - Relates to:
   - [[decisions/ADR-0018-reviewers-do-not-write-code]]: `security.mode: loop` amends its one-way
     hand-off.

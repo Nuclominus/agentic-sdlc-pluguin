@@ -28,7 +28,10 @@ dependency preflight, read-only (no stamp, no enforcement), plus a per-catalog r
 (`run/finish.mjs`) also audits every catalog `Skill` call against the static role matrix
 (`usage/skill-scope.mjs`, [[decisions/ADR-0037-off-matrix-skill-use-is-audited-not-blocked]]). The
 compliance contract `3b-1a-skill-scope` and the AAR's scope-leak finding read that audit, and it
-never blocks. Slash command: `/sdlc:start "<feature>"`. Ships its own vanilla `manifest.yaml`
+never blocks. Slash command: `/sdlc:start "<feature>"`. A run is recipe × **orchestration policy**
+([[decisions/ADR-0045-orchestration-policies]], #281): the recipe picks the phases, the policy
+(`--policy=NAME` → `active_policy` → `standard`, from `policies/` or `.sdlc/sdlc-policies/`) sets how
+control passes between them, resolved by `resolve/policy.mjs` into `plan.policy`. Ships its own vanilla `manifest.yaml`
 (`kind: foundation`, `priority: 0`) as the always-matching fallback profile when no specialized
 foundation claims the project, but the core pipeline logic itself never forks per stack — it
 reads whichever foundation manifest wins. Beyond the phase agents it ships `session-recorder`,
@@ -108,6 +111,8 @@ control neither, a constraint stated in Step 0a-1 and enforced doc-wide by sdlc-
   the orchestrator's whole Step 5b, see [[decisions/ADR-0014-the-run-tail-is-one-command]])
 - `plugins/sdlc/tools/resolve/digest.mjs` (`plan --digest`, `block`, `digest --from`) and
   `plugins/sdlc/tools/resolve/guard.mjs` (the worktree-guard check)
+- `plugins/sdlc/tools/resolve/policy.mjs` + `schemas/policy.schema.json` + `plugins/sdlc/policies/`
+  (orchestration policies, ADR-0045)
 - `plugins/sdlc/tools/resolve/brief.mjs` (`readBrief` / `briefArgs`, the `--brief` contract) and
   `plugins/sdlc/skills/brief/SKILL.md` (the intake interview)
 - `plugins/sdlc/skills/ask/SKILL.md` + `plugins/sdlc/agents/project-researcher.md` (project Q&A) and
