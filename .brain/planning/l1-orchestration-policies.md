@@ -21,7 +21,7 @@ consumer is `goal`, a strict policy:
 | PR | Scope | Status |
 |----|-------|--------|
 | PR-1 | `schemas/policy.schema.json`, `resolve/policy.mjs`, `--policy` / `active_policy`, the `policy` block in `plan --json` and the dry run, `cost_cap_multiplier`, `standard.yaml`, `_run.json.policy` for `--resume`. No runtime change without a policy; with one, only `review.max_rounds`, `security.min_severity` and the cap multiplier take effect. | merged #281 |
-| PR-2 | The orchestrator acts on the policy:<br>• counters instead of prose (`run/cli.mjs loop`, `.checkpoint/_loops.json` → `loop_rounds`)<br>• review/test/security loops with resolved limits<br>• stall detection and `on_cap`<br>• QA `on_findings` gate<br>• delta review and `WONT_FIX` (`run/cli.mjs delta`)<br>• hard-coded caps removed from agents<br>• ADR-0018 amended for `security.mode: loop` | open |
+| PR-2 | The orchestrator acts on the policy:<br>• counters instead of prose (`run/cli.mjs loop`, `.checkpoint/_loops.json` → `loop_rounds`)<br>• review/test/security loops with resolved limits<br>• stall detection and `on_cap`<br>• QA `on_findings` gate<br>• delta review and `WONT_FIX` (`run/cli.mjs delta`)<br>• hard-coded caps removed from agents<br>• ADR-0018 amended for `security.mode: loop` | open #288 |
 | PR-3 | `goal.yaml`, telemetry and `/sdlc:report` by policy, evals, docs | planned |
 
 ## `goal` values (decided)

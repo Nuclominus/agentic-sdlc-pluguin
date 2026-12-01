@@ -101,5 +101,5 @@ reached. Reviewers still never write code; findings still reach code only throug
 `gate` (the default, and `standard`) is this ADR's one-way hand-off unchanged.
 
 ## Related
-- Implemented by: #110
+- Implemented by: #110; amended by #288 (ADR-0045 `security.mode: loop`)
 - Relates to: [[decisions/ADR-0010-self-healing-micro-loop]] / [[architecture/pipeline-orchestrator]]
