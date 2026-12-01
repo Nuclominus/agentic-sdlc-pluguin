@@ -1,6 +1,8 @@
 import { parseArgs } from "node:util";
 import { projectContext } from "./git.mjs";
 import { readState, writeState, transition, canStartRun } from "./state.mjs";
+import { loadDocsRepoConfig } from "./config.mjs";
+import { docsRepoFor, refuseIfDocsOnMain } from "./guards.mjs";
 
 const MARKABLE = ["in-progress", "docs-committed", "pr-open", "awaiting-decision"];
 
@@ -18,6 +20,11 @@ export async function markStage({ cwd, branch, stage, run = null, pr = null }) {
   if (stage === "in-progress") {
     const can = canStartRun(state);
     if (!can.ok) throw new Error(can.reason);
+    if (state.docs_commit || state.docs_published) {
+      const cfg = loadDocsRepoConfig(ctx.mainRoot);
+      if (!cfg.enabled) throw new Error(`cannot verify whether docs merge ${state.docs_published ?? state.docs_commit} reached the docs main branch: docs_repo is not configured`);
+      refuseIfDocsOnMain(cfg, state, docsRepoFor(ctx, cfg, state));
+    }
   }
   const extra = {};
   if (run) extra.run = run;

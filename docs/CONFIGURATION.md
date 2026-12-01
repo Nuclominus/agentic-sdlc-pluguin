@@ -153,19 +153,21 @@ base_branch: develop       # default: the branch origin/HEAD points to, else mai
 The feature is active only when `docs_repo` is present and valid. Otherwise it is disabled and
 `tools/land` prints the reason as a warning; an absent key is silent.
 
-Today `tools/land` implements `setup`, `mark` and `doctor`; `land`, `status`, `abandon` and
-`cleanup` arrive in later releases. `/sdlc:init` scaffolds a commented `docs_repo:` block when
+Today `tools/land` implements `setup`, `mark`, `land`, `abandon`, `cleanup` and `doctor`;
+`status` arrives in a later release. `/sdlc:init` scaffolds a commented `docs_repo:` block when
 `.gitmodules` exists, and `/sdlc:doctor` runs the doctor verb. The minimum git version is
 2.33.0, the lowest version the probe tests were run on; doctor flags anything older.
 
-Doctor finding ids: `git-version`, `worktrees-ignored`, `gitmodules-without-config`,
+Doctor finding ids: `git-version`, `worktrees-ignored`, `plans-not-ignored`, `gitmodules-without-config`,
 `docs-plans-overlap`, `config-warnings`, `lock-held` (ok), `lock-unreadable`, `stale-lock`,
-`parked-live-lock` (error, manual fix only), `stale-leftovers`, `failed-branches`, `corrupt-state`. Its fix commands use the absolute path of
+`parked-live-lock` (error, manual fix only), `stale-leftovers`, `failed-branches`, `docs-without-code` (error: docs on main without code), `corrupt-state`. Its fix commands use the absolute path of
 `cli.mjs`.
 
 The configuration rules:
 
 - `docs_repo.path` must be a submodule path in `.gitmodules`.
+- `docs/plans` must be git-ignored (`/docs/plans/` in `.gitignore`): run records are never
+  committed in docs_repo mode, and `setup` refuses otherwise.
 - `docs_repo.path` must not overlap `docs/plans`: not `docs/plans`, not inside it, and not an
   ancestor of it (`docs`, `.`). During a run `docs/plans/<slug>` is a plain git-ignored
   directory in the task worktree and must never sit inside the submodule.

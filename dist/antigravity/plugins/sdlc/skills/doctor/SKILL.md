@@ -175,9 +175,9 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
    It prints `{findings[], actions[], warnings[]}`, each finding `{id, level: ok|warn|error, message,
    fix}`, and exits 0 even when a finding is an error. Render the findings under a "Docs repository"
    section; with only the `git-version` finding, say that nothing else applies (no `.gitmodules`, no
-   `docs_repo`). The ids are `git-version`, `worktrees-ignored`, `gitmodules-without-config`,
+   `docs_repo`). The ids are `git-version`, `worktrees-ignored`, `plans-not-ignored`, `gitmodules-without-config`,
    `docs-plans-overlap`, `config-warnings`, `lock-held`, `lock-unreadable`, `stale-lock`,
-   `parked-live-lock`, `stale-leftovers`, `failed-branches` and `corrupt-state`; print each `fix`
+   `parked-live-lock`, `stale-leftovers`, `failed-branches`, `docs-without-code` and `corrupt-state`; print each `fix`
    verbatim.
 
    Two findings have a write-capable fix. In an interactive session, and only after an explicit

@@ -383,3 +383,44 @@ test("parked-live-lock: a live parking pid is an in-flight claim, not reported a
   assert.deepEqual(r.result.actions, []);
   assert.ok(existsSync(p));
 });
+
+test("plans-not-ignored: error with the .gitignore line only when docs_repo is enabled and docs/plans is not ignored", () => {
+  writeConfig();
+  assert.equal(find(doctorChecks(fx.clone), "plans-not-ignored").length, 0);
+  writeFileSync(join(fx.clone, ".gitignore"), ".worktrees/\n");
+  const [f] = find(doctorChecks(fx.clone), "plans-not-ignored");
+  assert.equal(f.level, "error");
+  assert.equal(f.fix, "/docs/plans/");
+  rmSync(join(fx.clone, ".sdlc"), { recursive: true, force: true });
+  assert.equal(find(doctorChecks(fx.clone), "plans-not-ignored").length, 0);
+});
+
+test("docs-without-code: error for a branch whose docs are on main without its code, unless it holds the lock", () => {
+  writeConfig();
+  writeState(common(), "dp", { branch: "dp", stage: "docs-pushed", runs: [], history: [] });
+  writeState(common(), "fp", { branch: "fp", stage: "failed", failed_at: "docs-pushed", reason: "x", next_action: "land fp", runs: [], history: [] });
+  writeState(common(), "lp", { branch: "lp", stage: "failed", failed_at: "landing:gitlink-bumped", runs: [], history: [] });
+  const fs = find(doctorChecks(fx.clone), "docs-without-code");
+  assert.deepEqual(fs.map((f) => f.fix).sort(), ["land dp", "land fp"]);
+  assert.ok(fs.every((f) => f.level === "error"));
+  writeFileSync(lockPath(), JSON.stringify({ pid: process.pid, host: hostname(), branch: "dp", started_at: "2026-01-01T00:00:00Z" }));
+  assert.deepEqual(find(doctorChecks(fx.clone), "docs-without-code").map((f) => f.fix), ["land fp"]);
+});
+
+test("docs-without-code: error for an earlier stage whose recorded docs merge is already on docs main", () => {
+  writeConfig();
+  const docs = join(fx.clone, DOCS);
+  const onMain = fx.git(docs, "rev-parse", "origin/main");
+  writeFileSync(join(docs, "local.md"), "local\n");
+  fx.git(docs, "add", "local.md");
+  fx.git(docs, "commit", "-m", "docs: local only");
+  const local = fx.git(docs, "rev-parse", "HEAD");
+  const base = { runs: [], history: [], worktree: join(fx.root, "gone"), docs_path: DOCS };
+  writeState(common(), "cb", { ...base, branch: "cb", stage: "landing:gitlink-bumped", docs_commit: onMain });
+  writeState(common(), "ad", { ...base, branch: "ad", stage: "awaiting-decision", docs_published: onMain, docs_commit: local });
+  writeState(common(), "lo", { ...base, branch: "lo", stage: "failed", failed_at: "landing:gitlink-bumped", docs_commit: local });
+  writeState(common(), "ld", { ...base, branch: "ld", stage: "landed", docs_commit: onMain });
+  const fs = find(doctorChecks(fx.clone), "docs-without-code");
+  assert.deepEqual(fs.map((f) => f.fix).sort(), ["land ad", "land cb"]);
+  assert.ok(fs.some((f) => f.message.includes("stage awaiting-decision")));
+});

@@ -7,6 +7,7 @@ import { runGit, projectContext, isDirIgnored, gitVersion as realGitVersion } fr
 import { loadDocsRepoConfig, overlapsPlans } from "./config.mjs";
 import { listStates } from "./state.mjs";
 import { LOCK_NAME, defaultPidAlive, isStale, releaseStaleLock as releaseStale } from "./lock.mjs";
+import { isRepo, docsRepoFor, stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
 
 export const MIN_GIT = [2, 33, 0];
 
@@ -118,6 +119,9 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
         ? finding("worktrees-ignored", "ok", `${dir}/ is git-ignored`)
         : finding("worktrees-ignored", "error", `${dir}/ is not git-ignored; setup refuses to create worktrees`, `/${dir}/`),
     );
+    if (!isDirIgnored(ctx.mainRoot, "docs/plans")) {
+      findings.push(finding("plans-not-ignored", "error", "docs/plans is not git-ignored; run records must never be committed in docs_repo mode (D31) and setup refuses", "/docs/plans/"));
+    }
   }
 
   for (const w of cfg.warnings) {
@@ -145,7 +149,11 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
       const names = [...left.stale, ...(left.reclaim ? [left.reclaim] : [])].map((p) => p.slice(ctx.commonDir.length + 1));
       findings.push(finding("stale-leftovers", "warn", `leftover lock files: ${names.join(", ")}`, `${CLI} --sweep-stale`));
     }
+    const liveHolder = h && !h.corrupt && !isStale(h) ? h.branch : null;
     for (const s of listStates(ctx.commonDir)) {
+      if (!s.corrupt && s.branch !== liveHolder && (docsPushedStage(s) || (cfg.enabled && codeNotPushed(s) && docsOnMainLocally(ctx, cfg, s)))) {
+        findings.push(finding("docs-without-code", "error", `${s.branch} has its docs on the docs main branch but its code is not landed (stage ${stageLabel(s)})`, `land ${s.branch}`));
+      }
       if (s.corrupt) findings.push(finding("corrupt-state", "warn", `corrupt land state file ${s.file}: ${s.error}`));
       else if (s.stage === "failed") {
         findings.push(finding("failed-branches", "warn", `${s.branch} failed at ${s.failed_at}${s.reason ? `: ${s.reason}` : ""}`, s.next_action ?? null));
@@ -153,6 +161,17 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
     }
   }
   return { findings, warnings: cfg.warnings };
+}
+
+function docsOnMainLocally(ctx, cfg, state) {
+  const shas = docsShas(state);
+  if (!shas.length) return false;
+  const integ = join(ctx.mainRoot, cfg.worktreesDir, "_integration", cfg.path);
+  const repo = isRepo(integ) ? integ : docsRepoFor(ctx, cfg, state);
+  if (!repo) return false;
+  const target = `${cfg.remote}/${cfg.mainBranch}`;
+  return shas.some((sha) => runGit(["cat-file", "-e", `${sha}^{commit}`], { cwd: repo }).code === 0 &&
+    runGit(["merge-base", "--is-ancestor", sha, target], { cwd: repo }).code === 0);
 }
 
 export const doctorChecks = (cwd, opts) => inspect(cwd, opts).findings;

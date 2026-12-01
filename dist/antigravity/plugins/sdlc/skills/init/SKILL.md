@@ -94,13 +94,15 @@ file uses only the neutral override fields.
    The block stays commented: init never switches the feature on. Like the rest of the file it is
    written only when the file is created.
 
-3b. **(`.gitmodules` exists) Offer the `.gitignore` entry.** Worktrees live in the configured `worktrees_dir`
+3b. **(`.gitmodules` exists) Offer the `.gitignore` entries.** Worktrees live in the configured `worktrees_dir`
     (the value in `.sdlc/sdlc.local.yaml` when it already sets one, else `.worktrees/`; call it
-    `<dir>`) and `tools/land setup` refuses unless that directory is git-ignored. If
-    `git check-ignore -q <dir>/` already succeeds, say so and skip. Otherwise ask the user;
-    only on an explicit yes in an interactive session append the line `/<dir>/` to
-    `.gitignore` (create the file if absent, never duplicate the line, never touch other lines).
-    On no, or in a non-interactive session, skip the write and print the line for the user to add.
+    `<dir>`), and run records live in `docs/plans/`, which must never be committed in docs_repo
+    mode. `tools/land setup` refuses unless both are git-ignored. Check each with
+    `git check-ignore -q <dir>/` and `git check-ignore -q docs/plans/`; if both already succeed,
+    say so and skip. Otherwise ask the user once for the missing lines (`/<dir>/`, `/docs/plans/`);
+    only on an explicit yes in an interactive session append them to `.gitignore` (create the
+    file if absent, never duplicate a line, never touch other lines). On no, or in a
+    non-interactive session, skip the write and print the lines for the user to add.
 
 4. **(optional, `--seed-claude-md`)** If the project's agent-instructions file (`CLAUDE.md` on
    Claude Code, `AGENTS.md` on hosts that use it) is absent, or present but has no SDLC section,

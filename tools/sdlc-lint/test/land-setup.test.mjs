@@ -452,3 +452,79 @@ test("adopt leaves the upstream alone when the state write fails", async () => {
   assert.equal(r.code, 1);
   assert.equal(fx.git(fx.clone, "config", "branch.up-fail.merge"), "refs/heads/main");
 });
+
+test("re-setup reusing a kept branch unsets an upstream pointing at base, warns", async () => {
+  await abandonKeepingBranch("ku");
+  fx.git(fx.clone, "branch", "--set-upstream-to=origin/main", "ku");
+  const r = await setup(["ku"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(spawnSync("git", ["config", "branch.ku.merge"], { cwd: fx.clone }).status, 1);
+  assert.ok(r.result.warnings.some((w) => /upstream/.test(w)));
+});
+
+test("re-setup after a docs push restores the docs branch from the remote", async () => {
+  await setup(["rd"]);
+  const docs = join(fx.clone, ".worktrees", "rd", DOCS);
+  writeFileSync(join(docs, "n.md"), "n\n");
+  fx.git(docs, "add", "n.md");
+  fx.git(docs, "commit", "-m", "docs: n");
+  fx.git(docs, "push", "origin", "rd");
+  const tip = fx.git(docs, "rev-parse", "HEAD");
+  writeState(common(), "rd", { ...readState(common(), "rd"), stage: "abandoned", docs_branch_pushed: true });
+  fx.git(fx.clone, "worktree", "remove", "--force", join(fx.clone, ".worktrees", "rd"));
+  const r = await setup(["rd"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(fx.git(join(fx.clone, ".worktrees", "rd", DOCS), "rev-parse", "HEAD"), tip);
+  assert.ok(r.result.warnings.some((w) => /restored docs branch rd from origin/.test(w)));
+});
+
+test("setup and adopt refuse unless docs/plans is git-ignored (D31)", async () => {
+  writeFileSync(join(fx.clone, ".gitignore"), ".worktrees/\n");
+  const msg = "docs/plans must be git-ignored in docs_repo mode (D31): add /docs/plans/ to .gitignore";
+  const r = await setup(["np"]);
+  assert.equal(r.code, 1);
+  assert.equal(r.result.error, msg);
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "np")), false);
+  const outside = join(fx.root, "adopt-np");
+  fx.git(fx.clone, "worktree", "add", outside, "-b", "anp", "origin/main");
+  const r2 = await setup(["--adopt", outside]);
+  assert.equal(r2.code, 1);
+  assert.equal(r2.result.error, msg);
+  assert.equal(readState(common(), "anp"), null);
+});
+
+test("a fresh branch name whose remote docs branch exists is refused before anything is created", async () => {
+  const docs = join(fx.root, "docs-other");
+  fx.git(fx.root, "clone", fx.docsRemote, docs);
+  fx.git(docs, "switch", "-c", "lo");
+  fx.git(docs, "commit", "--allow-empty", "-m", "docs: teammate");
+  fx.git(docs, "push", "origin", "lo");
+  const r = await setup(["lo"]);
+  assert.equal(r.code, 1);
+  assert.equal(r.result.error, "remote docs branch origin/lo already exists; pick another branch name, or delete that remote branch first");
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "lo")), false);
+  assert.equal(spawnSync("git", ["show-ref", "--verify", "--quiet", "refs/heads/lo"], { cwd: fx.clone }).status, 1);
+  assert.equal(readState(common(), "lo"), null);
+});
+
+test("a worktree created from a ref that does not ignore docs/plans warns", async () => {
+  fx.git(fx.clone, "switch", "-q", "-c", "old");
+  writeFileSync(join(fx.clone, ".gitignore"), ".worktrees/\n");
+  fx.git(fx.clone, "commit", "-q", "-am", "chore: old ignore");
+  fx.git(fx.clone, "switch", "-q", "main");
+  const r = await setup(["np2", "--from", "old"]);
+  assert.equal(r.code, 0, r.text);
+  const wt = join(fx.clone, ".worktrees", "np2");
+  assert.ok(r.result.warnings.some((w) => w.includes("docs/plans") && w.includes(wt)), r.result.warnings.join("\n"));
+  const ok = await setup(["np3"]);
+  assert.ok(!ok.result.warnings.some((w) => w.includes("docs/plans")), ok.result.warnings.join("\n"));
+});
+
+test("adopt refuses the integration worktree path", async () => {
+  const int = join(fx.clone, ".worktrees", "_integration");
+  fx.git(fx.clone, "worktree", "add", int, "-b", "intb", "origin/main");
+  const r = await setup(["--adopt", int]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /_integration/);
+  assert.equal(readState(common(), "intb"), null);
+});

@@ -296,6 +296,13 @@ propose the repair after PR-2 of the series.
 older than 10 s), with a `.stale` that still holds a running process's lock reported as
 `parked-live-lock` instead of swept.
 
-### K3-e — Fence the merge lock before each push *(correctness; D8, D9)*
-`land` re-reads the merge lock (pid + `started_at`) before each push step (fencing), bounding the
-residual two-holder window described in [[architecture/docs-repo-worktrees]].
+### K3-e — Fence the merge lock before each push *(correctness; D8, D9)* — done in PR-3
+`land` checks that the merge lock file still holds exactly the string it wrote (`stillHeld`)
+immediately before the docs push and before every code push attempt, bounding the residual
+two-holder window described in [[architecture/docs-repo-worktrees]]. A lost lock pushes nothing.
+
+### K3-f — `--docs-only` after a squash or rebase merge *(correctness; D19)*
+`land --docs-only` requires the code branch to be an ancestor of `<remote>/<base>`. A PR merged
+externally by squash or rebase never satisfies that, so the D19 next action (`land --docs-only`)
+cannot land the docs. The design needs a path for it, for example comparing trees or accepting the
+PR's merge commit from `gh`.

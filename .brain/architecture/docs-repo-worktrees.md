@@ -34,10 +34,17 @@ cleanup | doctor | archive | migrate-runs`. `/sdlc:land` fronts the user-facing 
   checkout only.
 - Refused, on create and on `--adopt`: a branch equal to the docs main branch, to `base_branch`, or
   named `_integration` (the integration worktree directory). `--from` must not start with `-`.
+  `--adopt` also refuses the path `<main root>/<worktrees_dir>/_integration` (R52).
+- Refused, on create and on `--adopt`, unless `docs/plans` is git-ignored (R43, D31). Doctor
+  reports it as `plans-not-ignored` (error, fix `/docs/plans/`), and `/sdlc:init` offers that line
+  together with the worktrees line. Loss guards that find untracked paths under `docs/plans` say to
+  ignore them (D31), not to commit them. After creating or reusing a worktree, setup warns when
+  `docs/plans` is not ignored inside it (R48), which happens with an old `--from` or a reused
+  branch that predates the ignore line.
 - New branches are created with `--no-track`: a bare `git push` must never target the base branch.
 - Re-setup of a branch is allowed only once its state is `cleaned` or `abandoned` (R11). The new
-  state keeps the replaced one in `previous_attempts` (stage, runs, pr, history, created_at,
-  updated_at), so `status --all` history survives; no extra `.json` is written.
+  state keeps the replaced one in `previous_attempts` (stage, runs, pr, docs_branch_pushed, history,
+  created_at, updated_at), so `status --all` history survives; no extra `.json` is written.
 - When the branch of a `cleaned`/`abandoned` state still exists locally (abandon keeps it), re-setup
   reuses it (`worktree add <wt> <branch>`, commits kept) with a warning; `--from` then is refused.
   A failed setup deletes only a branch that setup itself created.
@@ -98,25 +105,180 @@ none found it uses the cwd's own toplevel. A docs repo that commits its own `.sd
 runs inside the docs submodule, but never escapes into an outer repo that merely embeds the project, and `list` of state files reports unreadable files as
 `corrupt` entries instead of failing.
 
-## Landing sequence (D3, D7, D9, D4)
+## Abandon and cleanup (D7, D14, R33, R35-R37, R42, R44)
 
-1. **Preconditions.** No unsealed run in the worktree (D23). Take the lock (D8).
-2. **Docs merge, local.** In `_integration`, fetch the docs branch from `<wt>/<docs path>` (D7) and
-   merge it into the docs `main_branch` of the integration worktree's submodule. Stage
-   `landing:docs-merged-local`. Zero commits ahead means skip this and the bump.
-3. **Code merge, local.** Merge the code branch into the detached integration HEAD. Before the
-   merge, **neutralise the gitlink** (D4): any gitlink change the branch carries is discarded, so
-   the branch can never move the pointer. Stage `landing:code-merged-local`.
-4. **Gitlink bump.** The integration worktree records the new docs commit as the gitlink. Stage
-   `landing:gitlink-bumped`.
-5. **Push, only when 2-4 are clean.** Docs `main` first (`docs-pushed`), then code with
-   `HEAD:<branch>` (`code-pushed`). A rejected code push gets one retry: fetch, re-merge, re-bump,
-   push. If that also fails the state is `failed` with `failed_at: docs-pushed`; a rerun of `land`
-   resumes there without re-merging docs.
-6. **Finish.** `landed`; update the archived `run.md` status (D33); clean up the worktree and
-   branches unless `--keep` (D14), reaching `cleaned`. Release the lock.
+- `abandon` is allowed wherever the stage machine permits `-> abandoned` (R35); the transition
+  check runs before any side effect. Both verbs hold the merge lock for their whole run (busy exits
+  3 with the holder); `land` calls the lock-free forms (`cleanupBranch(..., {locked: true})`).
+- Before removing the worktree, `abandon` fetches the docs remote in `<wt>/<docs path>` and, if the
+  docs branch has commits on no `<remote>/*` ref, runs `push -u` and sets `docs_branch_pushed`.
+  A failed push refuses with worktree and state untouched unless `--discard-docs` (warning). A
+  missing worktree or docs checkout skips the push with a warning. The code branch is never deleted.
+- Before removing, `abandon` also refuses (listing the paths or commits) uncommitted changes in the
+  docs checkout or the code worktree; docs HEAD commits that are detached or off `<branch>` and on
+  no remote ref; code HEAD commits (detached or on another branch) on neither `<remote>/<base>` nor
+  `<branch>`; and, because the docs gitdir is per worktree and dies with it (R42), commits on other
+  local docs branches, or local tags absent from `ls-remote --tags <remote>` (R48; a tag the
+  remote has never blocks), that are on no `<remote>` ref, and a non-empty docs `stash list`.
+  The flags are split (R54): `--discard-docs` overrides only the docs losses (and a failed docs
+  push), `--discard-changes` only the code-worktree losses (uncommitted changes, detached or
+  off-branch code commits); each override leaves a warning. `--keep-worktree` skips these guards.
+  They run before the docs pushes below (R59), so a refused abandon pushes nothing and leaves
+  `docs_branch_pushed` as it was.
+  A missing docs branch ref warns. The ahead-check runs even if `docs_branch_pushed` is already true.
+- **The land ref is never the last copy (R49).** A failed local land can leave the docs branch's
+  commits only in `refs/sdlc/land/<key>` of the integration docs repo, for example once the task
+  worktree has been removed. Before anything is removed, `abandon` fetches `<remote>` there; if
+  `rev-list refs/sdlc/land/<key> --not --remotes=<remote>` is non-empty, it pushes the ref to
+  `<remote>/<branch>` and sets `docs_branch_pushed`. A failed fetch or push refuses unless
+  `--discard-docs`. Only after that is the ref deleted.
+- **Docs already on main (R44, R55).** When the state carries `docs_commit` (a local docs merge)
+  or `docs_published`, `abandon` and `mark <branch> in-progress` fetch the docs remote (worktree docs checkout, else the
+  integration or main checkout's submodule) and refuse with "docs already on main; only land may
+  continue" if either sha is an ancestor of `<remote>/<main_branch>`. `docs_published` exists
+  because a later run can overwrite `docs_commit` with a fresh, unpushed merge while an earlier
+  merge is already on docs main (R55). Land sets it before every docs push and when it reuses a
+  landed docs merge; it is replaced only when the recorded one is not on docs main, and cleared
+  only on `landed`. That happens when a docs
+  push succeeded on the server but `docs-pushed` was never persisted. A failed fetch refuses as
+  "cannot verify". Abandoning there would leave docs on main describing code that never lands.
+- `abandon` also deletes `refs/sdlc/land/<key>` in the integration docs repo if present.
+- An adopted worktree is never removed by either verb (R36): a warning names it, and `cleanup`
+  keeps the code branch while it is still checked out there.
+- `cleanup` needs `landed`, fetches, and refuses unless the branch is an ancestor of
+  `<remote>/<base>` (nothing removed). It also refuses (R39, R41, no override flag, state stays
+  `landed`) while a non-adopted worktree holds work that removal would destroy: uncommitted code
+  changes; a code HEAD (detached or on another branch) with commits on neither `<remote>/<base>` nor
+  `<branch>`; uncommitted or off-branch docs work (`docsLosses`); commits on other local docs
+  branches or tags on no `<remote>` ref, or a docs stash (R42); or commits on the docs branch made
+  after landing. For the last check it first fetches `<remote>` in the worktree's docs checkout,
+  whose remote-tracking refs are stale because land pushed from the integration submodule, then
+  looks for `<branch>` commits on no `<remote>/*` ref. A failed fetch refuses as "cannot verify".
+  The user commits, pushes or discards by hand and reruns `cleanup`. It then removes the worktree
+  and branch, deletes `refs/sdlc/land/<key>` in the integration docs repo if present, and, when
+  `docs_branch_pushed`, deletes the remote docs branch only if, after a fetch, it holds no commits
+  outside `<remote>/<main_branch>`. The delete uses `--force-with-lease` on the tip it checked.
+  Otherwise the branch is kept with a warning, so a commit pushed there after landing survives.
+  Cleanup ends in `cleaned`.
+- **Run records survive worktree removal (R38, D30).** Until `land archive` ships, both verbs copy
+  each `<wt>/docs/plans/<slug>/` of a non-adopted worktree to
+  `<git-common-dir>/sdlc/runs/<encodeURIComponent(branch)>/<slug>/` (usually `.git/sdlc/runs/`; keyed
+  by branch so the same slug on two branches keeps both, R40) right before removing it, with one warning naming the target. An
+  existing target is never overwritten (warning); the newer record goes to the first free
+  `<slug>.<n>` (n = 2, 3, ...) beside it, so a re-setup run with the same slug survives (R58). A
+  failed copy refuses before anything is removed.
+  `land` gets this through `cleanupBranch`. This is a holding area, not a second archive: when
+  `land archive` ships it must also drain `.git/sdlc/runs/<branch-key>/<slug>/` into the run archive,
+  not just stop preserving there.
+- Re-setup (R33, R46): a reused kept code branch loses an upstream that points at base or docs
+  main. On re-setup only (a prior state exists), whenever `<remote>/<branch>` exists in the docs
+  remote and there is no local docs branch, the docs branch is recreated from it and the new state
+  records `docs_branch_pushed: true`. This holds whatever the replaced state's flag said, so
+  repeated abandon and re-setup cycles keep the docs work. A fresh branch name, with no prior
+  state, whose `<remote>/<branch>` already exists is refused before anything is created (checked
+  with `ls-remote` through the main checkout's docs submodule or the configured submodule URL;
+  `wireDocs` re-checks after the clone and rolls back). Otherwise a teammate's or a stale docs
+  branch would be resumed silently and merged by the next land.
 
-`land` is idempotent and resumes from the last completed stage. There are no revert commits.
+## Landing sequence (D3, D7, D9, D4, R32, R34)
+
+`land <branch> [--docs-only] [--keep] [--wait <sec>]`. Every stage is persisted before the next step.
+
+1. **Preconditions** (checked before the lock and again under it). The stage is `awaiting-decision`,
+   `failed`, a `landing:*` stage (a crashed run), `docs-pushed` or `code-pushed`; a `code-pushed`
+   resume skips the worktree checks below. No unsealed run in
+   `<wt>/docs/plans/*` (D23), no uncommitted or untracked changes in the code worktree (they would be
+   left out of the merge, and cleanup would remove them), no code HEAD commits (detached or on
+   another branch) outside `<remote>/<base>` and `<branch>`, and no docs work outside the docs branch:
+   the docs checkout is clean and its HEAD has no commits outside `<branch>` and `<remote>/*` (the
+   superproject's status never shows the submodule, because `ignore=all` is scoped to the worktree,
+   and land fetches only `refs/heads/<branch>`). The refusal lists the paths or commits and says to
+   commit to the docs branch first; land has no `--discard-docs`. The local code branch exists, and the docs
+   branch is available: the docs checkout in the worktree, or `<remote>/<branch>` when
+   `docs_branch_pushed` (an adopted worktree that was removed). Then take the lock (D8); busy exits 3.
+2. **Integration worktree.** `<worktrees_dir>/_integration` is created once with
+   `worktree add --detach` (never a branch) and its docs submodule initialised, then reused. An
+   existing `_integration` is used only if `git worktree list --porcelain` of this repository lists
+   it as a detached worktree (R52); anything else is refused, and land never runs `checkout --force`
+   or `clean` there (failure resets skip it too). Each land
+   fetches both repos, detaches the code side at `<remote>/<base>` and the docs side at
+   `<remote>/<main_branch>`, and runs `clean -fdx` in those two checkouts only. `--docs-only` is
+   refused here unless the branch is already an ancestor of `<remote>/<base>`.
+   After the fetch, land refuses (R50, no auto-merge) when `<remote>/<branch>` in the code repo has
+   commits the local `<branch>` lacks (for example applied review suggestions), and, when
+   `docs_branch_pushed`, when `<remote>/<branch>` in the docs repo has commits the local docs branch
+   lacks: "the remote branch has commits your local branch lacks; update it first".
+   Under the lock, land also refuses while any other branch is at `docs-pushed` or
+   `failed@docs-pushed` (R51, cross-branch D9): its docs are on main without its code, and this
+   land's gitlink bump would publish them. The stage alone misses a docs push whose stage was never
+   persisted, so after the fetch land also refuses while any other branch whose code is not pushed
+   (any stage before `code-pushed`, `landing:gitlink-bumped` and `awaiting-decision` included) has
+   a `docs_published` or `docs_commit` that is an ancestor of `<remote>/<main_branch>` (R56). The message says to finish `land <other>` first and
+   adds: "if that branch cannot land, resolve its cause (update it from base or remote, retry the
+   push); as a last resort a human may edit its state file". Doctor reports such a branch as
+   `docs-without-code` (error, fix `land <branch>`) unless it holds the live lock; for the sha rule
+   it checks the integration docs repo (else another docs checkout) offline, against the
+   remote-tracking ref of the last fetch.
+3. **Docs merge, local.** The docs branch is fetched into `refs/sdlc/land/<key>` (D7) and merged
+   with `--no-ff` (`Merge docs branch '<branch>'`); the merge sha is kept as `docs_commit`. Stage
+   `landing:docs-merged-local`. Zero commits ahead skips this, the bump and the docs push.
+4. **Code merge, local** (skipped by `--docs-only`). `Merge branch '<branch>'`. When the branch
+   touches the gitlink, the merge runs with `--no-commit` and the gitlink index entry is reset to the
+   base commit's before committing (D4), so the branch can never move the pointer. Stage
+   `landing:code-merged-local`.
+5. **Gitlink bump** (only when docs merged): `chore: bump docs submodule for <branch>`, written with
+   `update-index --cacheinfo`. Stage `landing:gitlink-bumped`. The bump is skipped when the base's
+   gitlink already contains `docs_commit`, so the pointer never moves backwards.
+6. **Push docs** `HEAD:<main_branch>` (`docs-pushed`), skipped if `docs_commit` is already there.
+7. **Push code** `HEAD:<base>` (`code-pushed`). A rejected push gets one retry: fetch, detach at the
+   new base, redo the code merge, fetch the docs remote, and redo the bump with the already-pushed
+   `docs_commit`, then push. The docs fetch lets the bump see a newer gitlink from a landing in
+   between, so the pointer never moves backwards. Any `merge-base --is-ancestor` error other than
+   "not an ancestor" is a step failure, never read as "no". A second
+   rejection is `failed` at the stage being left (`docs-pushed` when docs were pushed).
+8. **Finish.** `landed` (clears `last_error`), then `cleanupBranch` under the same lock unless
+   `--keep`, reaching `cleaned`. A refused cleanup (for example uncommitted work found on a
+   `code-pushed` resume, R39) is exit 0 with the warning `cleanup refused: <reason>; run cleanup
+   after resolving`, and the branch stays `landed`.
+
+Stage paths: docs and code `awaiting-decision -> docs-merged-local -> code-merged-local ->
+gitlink-bumped -> docs-pushed -> code-pushed -> landed -> cleaned`; no docs changes
+`awaiting-decision -> code-merged-local -> code-pushed -> landed`; `--docs-only`
+`docs-merged-local -> gitlink-bumped -> docs-pushed -> code-pushed (the bump) -> landed`.
+
+**Failures (R34).** A failure before any `landing:*` stage is persisted (state still
+`awaiting-decision` or a local `failed`) never attempts a transition: the integration worktree is
+reset and `last_error: {at, step, reason, next_action}` is recorded with the stage unchanged. Once a
+`landing:*` stage is persisted, a failure transitions to `failed` (`failed_at` = the stage being
+left) with the same `last_error`. A docs conflict is therefore exit 1 with the stage unchanged; a
+code conflict after the docs merge is `failed@landing:docs-merged-local`. Nothing is pushed in
+either case. A local failure (`failed_at` in the `landing:*` stages) clears `docs_commit` unless
+the docs may be on the server: the docs push was attempted in this run, the run reused a
+`docs_commit` already on docs main (R53), or the run resumed at `landing:gitlink-bumped` and failed
+before it could check docs main (R57; a crashed docs push may have landed, and `docs_published`
+may still name an older merge). So `mark in-progress` after an ordinary local failure
+needs no network, while the N2 resume (R47) keeps the commit it depends on.
+
+**Fencing (R32).** `acquireLock` returns the exact string it wrote (`raw`); `stillHeld(commonDir,
+raw)` is true only while the lock file still holds it. `land` checks it immediately before the docs
+push and before every code push attempt; a lost lock pushes nothing and fails with
+`merge lock lost before push`, next action `land <branch>`. This closes the residual two-holder
+window described under Lock for the push steps.
+
+**Resume.** The state machine decides. A local `failed_at` or a crashed `landing:*` stage restarts
+the local landing from step 2. If the stage is `landing:gitlink-bumped` but `docs_commit` is already
+on `<remote>/<main_branch>` (the docs push landed but its stage was never persisted), it moves to
+`docs-pushed` instead. From any other resumable stage, including `awaiting-decision` after
+`mark awaiting-decision` (R47), a `docs_commit` that is already on docs main is reused as the local
+docs merge when the docs branch adds nothing new. land goes `landing:docs-merged-local ->
+code-merged-local -> gitlink-bumped -> docs-pushed` (no push needed) and bumps to it, so the gitlink
+never lags behind docs main. `docs_commit` is never nulled in that case. From `docs-pushed` (or `failed@docs-pushed`) the docs merge and push are
+skipped: the code merge and bump are redone on top of `docs_commit` and the code is pushed, so the
+docs merge commit appears on docs main exactly once. From `code-pushed` only `landed` (and cleanup)
+remain. There are no revert commits.
+
+Seams for tests: `beforeDocsPush`, `beforeCodePush` (called before every code push attempt). The
+JSON result is `{branch, stage, pushed: {docs, code}, steps, warnings}`; a failure adds `error`.
 
 A PR `MERGED` outside `land` while the stage is below `landed` derives `pr-merged-externally`; the
 next action is `land --docs-only` (D19).
@@ -149,11 +311,28 @@ mutex re-check and the rename-claim of the lock. The first can at worst leave a 
 second is not harmless: a holder stalled more than 10 s there, combined with a racer that creates a
 lock in the microsecond put-back gap, can leave two processes that both believe they hold the lock.
 The parked holder's file is kept as `<lock>.<pid>.stale`, never deleted, and its `release` will not
-remove the other holder's lock (it checks pid and `started_at`). The land verbs are meant to bound
-this by re-reading the lock (pid + `started_at`) before each push step; that fencing check is
-planned for the `land` task and is not implemented yet (backlog K3-e).
+remove the other holder's lock (it checks pid and `started_at`). `land` bounds
+this by fencing each push with `stillHeld` (see the landing sequence, R32).
 
 ## State and handoff (D16, D17, D20)
+
+| Field | Meaning |
+| --- | --- |
+| `branch` | The code branch name; also the docs branch name. |
+| `stage` | The current stage (see the stage machine). |
+| `worktree` | Absolute path of the task worktree. |
+| `docs_path` | Docs submodule path, relative to `worktree`. |
+| `adopted` | `true` when setup adopted an existing worktree; it is then never removed. |
+| `runs` | Slugs of the runs made on this branch. |
+| `pr` | `{url, number}` of the code PR, or `null`. |
+| `docs_branch_pushed` | The docs branch exists on the docs remote (pushed by abandon, or restored by setup). |
+| `docs_commit` | Sha of the local docs merge prepared by land; resume and R44 rely on it. |
+| `docs_published` | Sha that is, or may be, on docs main (set before every docs push and when a landed `docs_commit` is reused); sticky until `landed`, never cleared by R53 (R55). |
+| `last_error` | `{at, step, reason, next_action}` of the last failed land; cleared by a successful land. |
+| `failed_at`, `reason`, `next_action` | Set only while `stage` is `failed`; `failed_at` is the stage that was left. |
+| `previous_attempts` | Summaries of replaced states after a re-setup (stage, runs, pr, docs_branch_pushed, history, timestamps). |
+| `history` | Transitions `{from, to, at}` in order. |
+| `created_at`, `updated_at` | ISO timestamps of creation and the last write. |
 
 The JSON state file is the only source of truth: stage, `runs: [slug...]`, `failed_at`, `reason`,
 `next_action`, PR facts. The `status` table and the per-branch handoff markdown are renders of it.

@@ -38,6 +38,8 @@ export const TRANSITIONS = {
   "failed": ["awaiting-decision", ...RESUMABLE, "abandoned"],
 };
 
+export class IllegalTransition extends Error {}
+
 const landDir = (commonDir) => join(commonDir, "sdlc", "land");
 
 export const stateKey = (branch) => encodeURIComponent(branch);
@@ -102,7 +104,7 @@ export function transition(state, to, extra = {}) {
   const from = state.stage;
   const legal = TRANSITIONS[from] ?? [];
   if (!legal.includes(to) || (from === "failed" && !canLeaveFailed(state, to))) {
-    throw new Error(`illegal transition ${from} -> ${to}`);
+    throw new IllegalTransition(`illegal transition ${from} -> ${to}`);
   }
   const { run, failed_at, reason, next_action, ...rest } = extra;
   if (to === "failed") {
