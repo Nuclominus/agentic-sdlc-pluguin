@@ -1,6 +1,6 @@
 ---
 description: Land, abandon or clean up a feature branch that keeps its docs in the docs repo submodule worktree; show per-branch status and handoff. Deterministic script, no LLM tokens.
-argument-hint: "[setup <branch>|status [<branch>]|abandon <branch>|cleanup <branch>|migrate-runs [--from <dir>] [--apply]|<branch>] [--json]"
+argument-hint: "[setup <branch>|status [<branch>]|abandon <branch>|cleanup <branch>|archive [<slug>]|migrate-runs [--from <dir>] [--apply]|<branch>] [--json]"
 ---
 
 # /sdlc:land
@@ -23,6 +23,7 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" <verb> …
 | `/sdlc:land status [<branch>] [--all] [--handoff]` | `status …` |
 | `/sdlc:land abandon <branch> [--keep-worktree] [--discard-docs] [--discard-changes]` | `abandon …`, then `status <branch> --handoff` |
 | `/sdlc:land cleanup <branch>` | `cleanup <branch>` after confirmation |
+| `/sdlc:land archive [<slug>] [--wait <sec>]` | `archive [<slug>] [--wait <sec>] --json` |
 | `/sdlc:land migrate-runs [--from <dir>] [--apply]` | `migrate-runs [--from <dir>]` (dry run), then `migrate-runs [--from <dir>] --apply --json` only after confirmation |
 | `/sdlc:land` (no arguments) | `status` (list form), then ask which branch |
 
@@ -61,6 +62,18 @@ names it.
 - After `abandon`, success or failure, show `status <branch> --handoff` again.
 - `cleanup` deletes branches: in an interactive session, confirm before running it.
 
+## Retrying the run archive
+
+A sealed run is archived on the docs repo's main branch by `finish` (ADR-0044 D32). When that
+cannot happen at once (the integration checkout is not set up yet, the merge lock is busy, the
+docs remote is unreachable), the run is stashed in the interim store under the git common dir and
+`/sdlc:doctor` reports it as `archive-pending`, with the last error. `archive` with no slug
+publishes every stashed run; `archive <slug>` also archives that sealed run of the current
+worktree. Both create the integration checkout when it is missing and wait up to `--wait` seconds
+(default 30) for the lock. Summarise the JSON: `path`, `drained`, `deferred` and every `warnings`
+entry. A refusal naming a `.gitignore` rule means the docs repo ignores the run archive: retrying
+cannot help until that rule is changed.
+
 ## Migrating the legacy run layout
 
 `migrate-runs` moves run records kept inside the docs repo behind a committed `docs/plans` symlink
@@ -75,7 +88,7 @@ a yes; add `--apply` yourself only then, and pass `--from` only when the user ty
 
 - `0` ok: for `land`, `abandon`, `cleanup` and `setup`, summarise the JSON for the user (`land`:
   its `steps` and final `stage`; `setup`: `worktree`, `docsPath`, `stage`; `abandon` and `cleanup`:
-  `stage`; `migrate-runs --apply`: `moves`, `commit`, `code_commit`, `worktrees.replaced` and
+  `stage`; `archive`: `path`, `drained`, `deferred`; `migrate-runs --apply`: `moves`, `commit`, `code_commit`, `worktrees.replaced` and
   `worktrees.skipped`, plus every `errors` entry) and list every entry of `warnings` verbatim (a `cleanup refused:` warning from `land`
   appears only there). For `status`, show the output.
 - `1` refused or failed: show `error`. A land failure ends `error` with a `next:` line (if present,

@@ -2,13 +2,25 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
-const UNATTENDED_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes", GIT_ASKPASS: "" };
-export const NON_INTERACTIVE = { env: UNATTENDED_ENV, timeout: 20000 };
-// A kill mid-clone leaves a half-initialised submodule, so clone-like calls get a long leash.
-export const NON_INTERACTIVE_CLONE = { env: UNATTENDED_ENV, timeout: 300000 };
+const BATCH = " -o BatchMode=yes";
 
-export function runGit(args, { cwd, env, timeout } = {}) {
-  const r = spawnSync("git", args, { cwd, env: env ? { ...process.env, ...env } : process.env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...(timeout ? { timeout, killSignal: "SIGKILL" } : {}) });
+// The user's own ssh command (multi-identity setups) is kept and only made non-interactive.
+export function unattendedEnv(cwd, env = process.env) {
+  const out = { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" };
+  if (env.GIT_SSH_COMMAND) return { ...out, GIT_SSH_COMMAND: `${env.GIT_SSH_COMMAND}${BATCH}` };
+  const own = runGit(["config", "--get", "core.sshCommand"], { cwd });
+  if (own.code === 0 && own.stdout) return { ...out, GIT_SSH_COMMAND: `${own.stdout}${BATCH}` };
+  if (env.GIT_SSH) return out;
+  return { ...out, GIT_SSH_COMMAND: `ssh${BATCH}` };
+}
+
+export const NON_INTERACTIVE = { unattended: true, timeout: 20000 };
+// A kill mid-clone leaves a half-initialised submodule, so clone-like calls get a long leash.
+export const NON_INTERACTIVE_CLONE = { unattended: true, timeout: 300000 };
+
+export function runGit(args, { cwd, env, timeout, unattended = false } = {}) {
+  const extra = unattended ? { ...unattendedEnv(cwd), ...(env ?? {}) } : env;
+  const r = spawnSync("git", args, { cwd, env: extra ? { ...process.env, ...extra } : process.env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...(timeout ? { timeout, killSignal: "SIGKILL" } : {}) });
   if (r.error) return { code: -1, stdout: "", stderr: String(r.error.message) };
   return { code: r.status ?? -1, stdout: (r.stdout ?? "").trim(), stderr: (r.stderr ?? "").trim() };
 }

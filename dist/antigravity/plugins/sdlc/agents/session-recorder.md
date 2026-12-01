@@ -30,7 +30,7 @@ already succeeded).
 ## Input (passed by the orchestrator at Step 6)
 
 - `task_slug` — the run under `docs/plans/{task_slug}/`.
-- `journal_path` — always `docs/plans/_journal.md`.
+- `journal_path` — always `docs/plans/_journal.md` (ignored in docs_repo mode: no journal is written).
 - `telemetry_path` — `docs/plans/{task_slug}/_telemetry.json`.
 - `docs_repo` — present only in docs_repo mode: `{ worktree: <absolute task worktree path> }`.
   When it is absent, follow the Steps below unchanged.
@@ -88,12 +88,15 @@ Dataview query replaces the journal. Steps 1-5 are the same; Steps 6 and 7 becom
 
 6. `Write` the note alone (the plain ~20-30 word text from Step 3, no heading, no time or cost
    line — those are in `run.md`'s frontmatter) to `{docs_repo.worktree}/docs/plans/{task_slug}/_note.md`,
-   replacing any earlier note. Then re-archive the run so the note lands in its `run.md`:
+   replacing any earlier note. Then re-archive the run so the note lands in its `run.md`, in ONE
+   `Bash` call with `timeout: 600000` (a docs push can outlast the 120000 default):
    ```bash
-   cd "{docs_repo.worktree}" && node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" archive {task_slug} --json
+   cd "{docs_repo.worktree}" && node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" archive {task_slug} --quick --json
    ```
-   The JSON's `path` is the archived run directory; `deferred: true` means the archive was busy
-   and the run waits in the interim store for the next archive. Either is a success.
+   `--quick` never sets up the integration checkout or waits for the merge lock: when either is
+   not ready, the run is stashed in the interim store and the call returns at once. The JSON's
+   `path` is the archived run directory; `deferred: true` means the run waits in the interim
+   store for the next archive (`/sdlc:land archive` or the next run). Either is a success.
 7. **Return** exactly one line:
    ```
    JOURNAL: {path from the JSON, or "deferred"} (run.md note: {task_slug})

@@ -439,3 +439,27 @@ test("symlinked docs/plans into the submodule → finding with dry-run summary",
   assert.match(f.fix, /migrate-runs --apply$/);
   assert.equal(existsSync(join(fx.clone, ".worktrees", "_integration")), false, "doctor stays read-only");
 });
+
+test("archive-pending: interim runs are counted with the oldest and the last recorded archive error", () => {
+  writeConfig();
+  assert.deepEqual(find(doctorChecks(fx.clone), "archive-pending"), []);
+  const root = join(common(), "sdlc", "runs");
+  for (const r of ["r1", "r2"]) mkdirSync(join(root, encodeURIComponent("feat/a"), r), { recursive: true });
+  const old = new Date("2026-11-01T00:00:00Z");
+  utimesSync(join(root, encodeURIComponent("feat/a"), "r1"), old, old);
+  writeFileSync(join(root, ".last-error.json"), JSON.stringify({ at: "2026-11-02T00:00:00.000Z", error: "merge lock held by pid 1" }));
+  const [f] = find(doctorChecks(fx.clone), "archive-pending");
+  assert.equal(f.level, "warn");
+  assert.match(f.message, /2 runs/);
+  assert.match(f.message, /feat\/a\/r1, 2026-11-01/);
+  assert.match(f.message, /merge lock held by pid 1/);
+  assert.match(f.fix, /cli\.mjs" archive$/);
+});
+
+test("plans-not-ignored is not reported while legacy-run-layout is (migrate-runs adds the rule)", () => {
+  writeConfig();
+  seedLegacyLayout(fx, DOCS, { worktrees: false });
+  const fs = doctorChecks(fx.clone);
+  assert.equal(find(fs, "legacy-run-layout").length, 1);
+  assert.deepEqual(find(fs, "plans-not-ignored"), []);
+});

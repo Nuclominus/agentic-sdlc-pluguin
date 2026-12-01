@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, cpSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, cpSync, chmodSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -9,7 +9,7 @@ import { landHarness, DOCS } from "./helpers/land-harness.mjs";
 import { writeSealedRun, spyGit, publishArchiveDirs } from "./helpers/archived-runs.mjs";
 import { run as archiveVerb } from "../../../plugins/sdlc/tools/land/archive.mjs";
 import { listArchivedRuns } from "../../../plugins/sdlc/tools/land/archive-read.mjs";
-import { runGit } from "../../../plugins/sdlc/tools/land/git.mjs";
+import { runGit, unattendedEnv } from "../../../plugins/sdlc/tools/land/git.mjs";
 import { computeRollup, renderRollupText, renderRollupHtml, rollupWorkspace } from "../lib/rollup.mjs";
 
 const FIXROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "rollup-multi", "docs", "plans");
@@ -329,6 +329,66 @@ describe("archived runs from the docs repo", () => {
     } finally {
       spy.restore();
     }
+  });
+
+  test("the unattended fetch keeps the user's core.sshCommand and only adds BatchMode", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, { "2026-11-30-rr": { slug: "rr", started: "2026-11-30T10:00:00Z" } });
+    const docs = join(fx.clone, DOCS);
+    const log = join(fx.root, "ssh-wrapper.log");
+    const wrapper = join(fx.root, "ssh-wrapper.sh");
+    writeFileSync(wrapper, `#!/bin/sh\necho "$*" >> "${log}"\nfor a; do last="$a"; done\nexec sh -c "$last"\n`);
+    chmodSync(wrapper, 0o755);
+    fx.git(docs, "config", "core.sshCommand", wrapper);
+    fx.git(docs, "remote", "set-url", "origin", `ssh://fakehost${fx.docsRemote}`);
+    const saved = { cmd: process.env.GIT_SSH_COMMAND, ssh: process.env.GIT_SSH };
+    delete process.env.GIT_SSH_COMMAND;
+    delete process.env.GIT_SSH;
+    const notes = [];
+    try {
+      assert.equal(listArchivedRuns(fx.clone, { warn: (w) => notes.push(w) }).length, 1);
+    } finally {
+      if (saved.cmd !== undefined) process.env.GIT_SSH_COMMAND = saved.cmd;
+      if (saved.ssh !== undefined) process.env.GIT_SSH = saved.ssh;
+    }
+    assert.deepEqual(notes, []);
+    const calls = readFileSync(log, "utf8").split("\n").filter(Boolean);
+    assert.ok(calls.some((c) => /^-o BatchMode=yes fakehost git-upload-pack /.test(c)), calls.join("\n"));
+  });
+
+  test("reading the archive spawns one cat-file --batch, never a git show per run", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, {
+      "2026-11-30-c1": { slug: "c1", started: "2026-11-30T10:00:00Z" },
+      "2026-11-30-c2": { slug: "c2", started: "2026-11-30T11:00:00Z" },
+      "2026-11-30-c3": { slug: "c3", started: "2026-11-30T12:00:00Z" },
+    });
+    const spy = spyGit(fx.root);
+    let runs;
+    try {
+      runs = listArchivedRuns(fx.clone);
+    } finally {
+      spy.restore();
+    }
+    assert.deepEqual(runs.map((r) => r.slug), ["c1", "c2", "c3"]);
+    assert.equal(runs[1].telemetry.started_at, "2026-11-30T11:00:00Z");
+    const calls = spy.calls();
+    assert.equal(calls.filter((c) => /\|show /.test(c)).length, 0, calls.join("\n"));
+    assert.equal(calls.filter((c) => /\|cat-file --batch/.test(c)).length, 1, calls.join("\n"));
+  });
+
+  test("unattendedEnv: GIT_SSH_COMMAND gains BatchMode, core.sshCommand is used, GIT_SSH is left alone", async () => {
+    await setup(["feat/a"]);
+    const docs = join(fx.clone, DOCS);
+    assert.equal(unattendedEnv(docs, { GIT_SSH_COMMAND: "ssh -i k" }).GIT_SSH_COMMAND, "ssh -i k -o BatchMode=yes");
+    assert.equal(unattendedEnv(docs, {}).GIT_SSH_COMMAND, "ssh -o BatchMode=yes");
+    const plink = unattendedEnv(docs, { GIT_SSH: "/usr/bin/plink" });
+    assert.equal("GIT_SSH_COMMAND" in plink, false);
+    assert.equal(plink.GIT_TERMINAL_PROMPT, "0");
+    fx.git(docs, "config", "core.sshCommand", "ssh -i ~/.ssh/work");
+    assert.equal(unattendedEnv(docs, {}).GIT_SSH_COMMAND, "ssh -i ~/.ssh/work -o BatchMode=yes");
+    assert.equal(unattendedEnv(docs, { GIT_SSH: "/usr/bin/plink" }).GIT_SSH_COMMAND, "ssh -i ~/.ssh/work -o BatchMode=yes");
+    assert.equal(unattendedEnv(fx.clone, {}).GIT_SSH_COMMAND, "ssh -o BatchMode=yes");
   });
 
   test("archive fetch and push are non-interactive", async () => {

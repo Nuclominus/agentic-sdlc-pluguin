@@ -404,33 +404,69 @@ Living docs ride the docs branch and land with the code. Run records do not: on 
 commits straight onto the docs main branch in the integration worktree and pushes, under the lock
 with one retry. `run.md` carries the flat Dataview frontmatter and the session-recorder note. No
 shared append-only files remain; `_journal.md` and `_index.md` become Dataview queries.
-`/sdlc:report` and `/sdlc:aar` read the archive after a `fetch`, deduplicated by slug.
+`/sdlc:report` and `/sdlc:aar` read the archive after a `fetch` (one `git cat-file --batch` for
+every run's `_telemetry.json` and `run.md`), deduplicated by slug + `started_at`.
+
+The D33 frontmatter keys are `slug, branch, date, status, stack, workflow, phases, cost_usd,
+wall_clock_seconds, pr_url, change_note`, plus `started_at` (R83), the run's identity for
+placement and status flips. `status` is one of `sealed`, `landed`, `abandoned`, or `migrated` (a
+legacy run moved by `migrate-runs`, D36).
 
 ### Archive mechanics (R74)
 
 - **Who calls it.** `run/cli.mjs finish` calls `archiveRun` after the seal marker is written, when
   the run lives at `<root>/docs/plans/<slug>` and docs_repo is enabled. It is best-effort: a
   failure is a `WARN:` line and the run stays sealed. In docs_repo mode the session-recorder writes
-  `docs/plans/<slug>/_note.md` and calls `land archive <slug>` again, which picks the note into
-  `run.md`. Outside docs_repo it still appends `docs/plans/_journal.md`.
-- **Where.** Under the merge lock (30 s wait), `prepareIntegration` resets the `_integration`
-  worktree and its docs checkout to detached `<remote>/<main_branch>`. Only the run's top-level
-  `*.md` and `*.json` files (no dotfiles, no subdirectories, so no `.checkpoint/`, no
-  `report.html`) are copied to `<runs_archive>/<YYYY-MM-DD>-<slug>/` (date from `_telemetry.json`
-  `started_at`, else `.checkpoint/_started_at`, else today), `run.md` is written beside them, and
-  `git add -A` stages them without `-f`, so the docs repo's `.gitignore` still applies (R75). The
+  `docs/plans/<slug>/_note.md` and calls `land archive <slug> --quick` again, which picks the note
+  into `run.md`. Outside docs_repo it still appends `docs/plans/_journal.md`.
+- **Unattended callers never block (R83 I4).** `finish` (also when the Stop hook seals) and the
+  session-recorder run inside ~120 s tool limits, so they archive in quick mode: no lock wait, and
+  when `_integration` or its docs checkout does not exist yet, no first-time creation. Either case
+  stashes the run in the interim store and returns; `/sdlc:land archive` or the next archive drains
+  it. A deferral records `{at, error}` in `<git-common-dir>/sdlc/runs/.last-error.json` (removed by
+  the next successful archive), and `/sdlc:doctor` reports waiting runs as `archive-pending` with
+  the count, the oldest and that error. The orchestrator's Step 5b and the recorder's archive call
+  use a 600 s Bash timeout.
+- **Unattended git env (R78, R83 I1).** Network git calls made without a user at the keyboard
+  (archive fetch/push, the report/aar archive read, migrate-runs) run with `GIT_TERMINAL_PROMPT=0`,
+  an empty `GIT_ASKPASS` and a timeout (20 s; 300 s for clone-like calls). Ssh is made
+  non-interactive without replacing the user's own command, built per call in the repo it runs in:
+  an existing `GIT_SSH_COMMAND` gets ` -o BatchMode=yes` appended; else `core.sshCommand` (a
+  multi-identity setup) becomes `GIT_SSH_COMMAND` with the same suffix; else a set `GIT_SSH` is left
+  alone (prompt off and the timeout still apply); else `ssh -o BatchMode=yes`.
+- **Where.** Under the merge lock (30 s wait, none in quick mode), `prepareDocsIntegration` resets
+  only the `_integration` docs checkout to detached `<remote>/<main_branch>`; the code side is
+  land's (no code fetch or reset, unless `_integration` must be created and the base ref is
+  missing). Only the run's top-level `*.md` and `*.json` files (no dotfiles, no subdirectories, so
+  no `.checkpoint/`, no `report.html`) are copied to `<runs_archive>/<YYYY-MM-DD>-<slug>/` (date
+  from `_telemetry.json` `started_at`, else `.checkpoint/_started_at`, else today), `run.md` is
+  written beside them, and exactly those files are staged without `-f`. Before any write,
+  `git check-ignore -v` checks every file to place: when the docs repo ignores `run.md` or
+  `_telemetry.json` (the directory itself included), archive refuses naming the rule and does not
+  stash (a deferral would loop forever, and a partial copy without telemetry used to spawn
+  `<slug>.2` dirs); any other ignored file is left out with a warning (R75, R83). The
   commit is pushed to `<main_branch>` after a `stillHeld` fence. A rejected push fetches, resets
   and redoes the copy once. The user's checkout is never touched. On a failure the docs checkout is
   reset only when `_integration` is this repository's detached worktree (D14) and the lock was not
   lost; after a lost lock the new holder owns it (R76).
-- **Idempotent.** Re-archiving replaces the copy and rewrites `run.md`; nothing is committed when
-  the staged tree is unchanged. A copy at the target is replaced only when it is provably the same
-  run (equal start); a different or unknown start goes to `<date>-<slug>.<n>`. A re-archive never
-  moves a `landed`/`abandoned` status back to `sealed`.
+- **Never overwrite what the archive does not own (R83 I2).** The target directory is never
+  removed. Re-archiving overwrites only the files the run publishes and regenerates `run.md`'s
+  generated frontmatter keys and the body block between `<!-- sdlc-run:begin … -->` and
+  `<!-- sdlc-run:end -->`; other frontmatter keys, text outside the markers and every other file
+  (a teammate's notes, a migrated run's `report.html` or `.checkpoint/`) survive. An interim copy
+  of a run that is already archived only reconciles its status and note (`_note.md`); its phase
+  files are not copied over teammates' edits. An unchanged run commits nothing. A copy at the
+  target is used only when it is provably the same run: `run.md`'s `started_at` (else the archived
+  telemetry's) equals the source telemetry's `started_at`; a different or unknown start goes to
+  `<date>-<slug>.<n>`. A re-archive never moves a `landed`/`abandoned`/`migrated` status back to
+  `sealed`.
 - **Status.** `run.md` starts `sealed`. `land` (after cleanup) and `abandon` call `setRunStatus`
   for the state's `runs`, which rewrites the `status:` line of the branch's archived runs in one
   `docs(runs): mark <slugs> <status>` commit; a failure is a warning in the verb's report. Runs
-  match by `run.md`'s `slug` and `branch`, never by the directory name. Every later archive call
+  match by `run.md`'s `slug`, `branch` and `started_at`, never by the directory name: the
+  `started_at` must equal that of a local copy of the branch's run (its worktree's
+  `docs/plans/<slug>` or the interim store), so another clone's same-named run or an older run of a
+  reused branch name is never flipped. Every later archive call
   retries a missed flip: an archived run still `sealed` whose branch state is past landing and
   lists it in `runs` gets its status in the same commit.
 - **Drain.** Every archive call (also `archive` with no slug) archives each run under
@@ -467,14 +503,14 @@ kept inside the docs repo behind a committed `docs/plans` symlink into the archi
   `<remote>/<main_branch>`, through archive's `commitAndPush` (fence, one retry, unattended git
   env). Each SLUG_SAFE run directory with top-level `*.md`/`*.json` files is moved whole with
   `git mv` (every tracked file: `report.html`, `.checkpoint/`, subdirectories, symlink blobs) to
-  `<runs_archive>/<date>-<slug>[.n]/` and gets a generated `run.md` (status `sealed`, no branch;
+  `<runs_archive>/<date>-<slug>[.n]/` and gets a generated `run.md` (status `migrated`, no branch;
   an existing `run.md` is unlinked first, never written through). The R75 allowlist does not apply:
   it guards publishing new local files, and these are already on the docs remote. The date comes
   from `_telemetry.json`'s `started_at`, else the oldest commit date of the directory.
   `_journal.md` entries (`## <date> · <slug>` through `---`) are folded into the matching
   `run.md` under `## Journal <date>`; the legacy journal is removed only when every entry found a
   run and nothing else after its header failed to parse (a deviating `## ` heading or stray text
-  keeps it). The moves are one commit. Paths are containment-checked before any write or remove.
+  keeps it); a journal with no parsed entry and any text besides its `# ` title is kept too. The moves are one commit. Paths are containment-checked before any write or remove.
 - **Code side (`--apply`).** When `docs/plans` is tracked as a symlink, any staged change
   (gitlinks included), unstaged tracked changes (submodule drift ignored) or a detached HEAD in the
   main checkout refuses the whole run before anything changes. After the docs push,
@@ -486,8 +522,9 @@ kept inside the docs repo behind a committed `docs/plans` symlink into the archi
   done and only commits. **Crash recovery:** if the process dies between unlinking the symlink and
   the commit, the index holds a staged deletion of `docs/plans` and the symlink is gone, so
   detection finds nothing and `--apply` refuses on staged changes. Run
-  `git restore --staged --worktree -- docs/plans` (or `git checkout HEAD -- docs/plans`) in the main
-  checkout, then `migrate-runs --apply` again.
+  `git restore --staged --worktree -- docs/plans .gitignore` in the main checkout, then
+  `migrate-runs --apply` again; if migrate-runs created `.gitignore` (it was untracked before),
+  restore only `docs/plans` and drop the new file with `git rm --cached .gitignore && rm .gitignore`.
 - **Worktrees (`--apply`).** In every linked worktree except `_integration`, a `.gitmodules` path
   that is a symlink (a symlinked docs submodule or vault) is replaced by `git submodule update
   --init` when the worktree has no tracked changes outside it and no in-flight run directories

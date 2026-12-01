@@ -78,23 +78,49 @@ export function resetDocs(I) {
   git("integration", ["clean", "-fdx"], I.docs);
 }
 
-export function prepareIntegration(I, opts) {
-  fetchCode(I, opts);
-  if (!existsSync(I.int)) {
-    git("integration", ["-c", "submodule.recurse=false", "worktree", "add", "--force", "--detach", I.int, I.base], I.ctx.mainRoot);
-  } else if (!isOurDetachedWorktree(I)) {
+function addIntegration(I) {
+  git("integration", ["-c", "submodule.recurse=false", "worktree", "add", "--force", "--detach", I.int, I.base], I.ctx.mainRoot);
+}
+
+function refuseForeign(I) {
+  if (!isOurDetachedWorktree(I)) {
     throw new Refusal(`${I.int} exists but is not a detached worktree of this repository; move it away (land never resets or cleans it)`);
   }
+}
+
+function initDocs(I, opts) {
+  try {
+    git("integration", ["submodule", "update", "--init", "--", I.cfg.path], I.int, opts);
+  } catch (e) {
+    if (isOurDetachedWorktree(I) && real(I.docs).startsWith(real(I.int) + sep)) rmSync(I.docs, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+export function prepareIntegration(I, opts) {
+  fetchCode(I, opts);
+  if (!existsSync(I.int)) addIntegration(I);
+  else refuseForeign(I);
   if (isRepo(I.docs)) runGit(["merge", "--abort"], { cwd: I.docs });
   resetCode(I);
-  if (!isRepo(I.docs)) {
-    try {
-      git("integration", ["submodule", "update", "--init", "--", I.cfg.path], I.int, opts);
-    } catch (e) {
-      if (isOurDetachedWorktree(I) && real(I.docs).startsWith(real(I.int) + sep)) rmSync(I.docs, { recursive: true, force: true });
-      throw e;
-    }
+  if (!isRepo(I.docs)) initDocs(I, opts);
+  fetchDocs(I, opts);
+  resetDocs(I);
+}
+
+export const integrationReady = (I) => existsSync(I.int) && isRepo(I.docs);
+
+// The run archive touches only the docs checkout; the code side stays land's business.
+export function prepareDocsIntegration(I, opts, { create = true } = {}) {
+  if (!create && !integrationReady(I)) {
+    throw new StepFailed("integration", `${I.int} is not set up yet (land or an attended archive creates it)`);
   }
+  if (!existsSync(I.int)) {
+    if (!ok(["rev-parse", "--verify", "-q", `${I.base}^{commit}`], I.ctx.mainRoot)) fetchCode(I, opts);
+    addIntegration(I);
+  } else refuseForeign(I);
+  if (isRepo(I.docs)) runGit(["merge", "--abort"], { cwd: I.docs });
+  else initDocs(I, opts);
   fetchDocs(I, opts);
   resetDocs(I);
 }

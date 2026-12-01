@@ -9,12 +9,14 @@ import { listStates } from "./state.mjs";
 import { LOCK_NAME, defaultPidAlive, isStale, releaseStaleLock as releaseStale } from "./lock.mjs";
 import { isRepo, docsRepoFor, stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
 import { legacyRunLayout, MIGRATE_CLI } from "./migrate-runs.mjs";
+import { readLastError } from "./archive.mjs";
 
 export const MIN_GIT = [2, 33, 0];
 
 const RECLAIM_MAX_AGE_MS = 10000;
 const OVERLAP = "overlaps docs/plans";
-const CLI = `node "${fileURLToPath(new URL("./cli.mjs", import.meta.url))}" doctor`;
+const LAND_CLI = `node "${fileURLToPath(new URL("./cli.mjs", import.meta.url))}"`;
+const CLI = `${LAND_CLI} doctor`;
 
 const finding = (id, level, message, fix = null) => ({ id, level, message, fix });
 const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
@@ -120,11 +122,13 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
         ? finding("worktrees-ignored", "ok", `${dir}/ is git-ignored`)
         : finding("worktrees-ignored", "error", `${dir}/ is not git-ignored; setup refuses to create worktrees`, `/${dir}/`),
     );
-    if (!isDirIgnored(ctx.mainRoot, "docs/plans")) {
-      findings.push(finding("plans-not-ignored", "error", "docs/plans is not git-ignored; run records must never be committed in docs_repo mode (D31) and setup refuses", "/docs/plans/"));
-    }
     const legacy = legacyRunLayout(cwd);
     if (legacy) findings.push(finding("legacy-run-layout", "error", legacy.message, `${MIGRATE_CLI} --apply`));
+    else if (!isDirIgnored(ctx.mainRoot, "docs/plans")) {
+      findings.push(finding("plans-not-ignored", "error", "docs/plans is not git-ignored; run records must never be committed in docs_repo mode (D31) and setup refuses", "/docs/plans/"));
+    }
+    const pending = archivePending(ctx.commonDir);
+    if (pending) findings.push(finding("archive-pending", "warn", pending, `${LAND_CLI} archive`));
   }
 
   for (const w of cfg.warnings) {
@@ -164,6 +168,35 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
     }
   }
   return { findings, warnings: cfg.warnings };
+}
+
+function archivePending(commonDir) {
+  const root = join(commonDir, "sdlc", "runs");
+  const runs = [];
+  let keys = [];
+  try {
+    keys = readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory());
+  } catch {
+    return null;
+  }
+  for (const k of keys) {
+    let branch;
+    try {
+      branch = decodeURIComponent(k.name);
+    } catch {
+      branch = k.name;
+    }
+    let names = [];
+    try {
+      names = readdirSync(join(root, k.name), { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".")).map((d) => d.name);
+    } catch {}
+    for (const n of names) runs.push({ name: `${branch}/${n}`, mtime: statSync(join(root, k.name, n)).mtimeMs });
+  }
+  if (!runs.length) return null;
+  const oldest = runs.reduce((a, b) => (b.mtime < a.mtime ? b : a));
+  const err = readLastError(commonDir);
+  const last = err && typeof err.error === "string" ? `; last archive error (${err.at ?? "unknown time"}): ${err.error}` : "";
+  return `${runs.length} run${runs.length === 1 ? "" : "s"} wait in ${root} for the run archive (oldest: ${oldest.name}, ${new Date(oldest.mtime).toISOString().slice(0, 10)})${last}`;
 }
 
 function docsOnMainLocally(ctx, cfg, state) {

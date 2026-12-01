@@ -7,7 +7,7 @@
 // the sibling renderer only — no ajv/yaml, so no node_modules on a consumer install.
 import { resolve, join, sep } from "node:path";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { listArchivedRuns, materializeArchivedRun } from "../land/archive-read.mjs";
 import { renderReportFile } from "./report.mjs";
@@ -32,18 +32,22 @@ if (cmd !== "report") {
   } else {
     const direct = resolve(root, target);
     let dir = existsSync(join(direct, "_telemetry.json")) ? direct : join(root, "docs", "plans", target);
-    if (!existsSync(join(dir, "_telemetry.json"))) {
-      const archived = listArchivedRuns(root).filter((a) => a.slug === target).at(-1);
-      if (archived) {
-        const base = resolve(tmpdir(), "sdlc-archived-run");
-        dir = join(base, createHash("sha256").update(archived.name).digest("hex").slice(0, 16));
-        if (!resolve(dir).startsWith(base + sep)) throw new Error("refusing to render outside the archived-run temp dir");
-        rmSync(dir, { recursive: true, force: true });
-        mkdirSync(dir, { recursive: true });
-        materializeArchivedRun(archived, dir);
-      }
-    }
     try {
+      if (!existsSync(join(dir, "_telemetry.json"))) {
+        const archived = listArchivedRuns(root).filter((a) => a.slug === target).at(-1);
+        if (archived) {
+          const base = resolve(tmpdir(), "sdlc-archived-run");
+          // A shared temp dir: someone else's symlink there would redirect the rmSync below.
+          mkdirSync(base, { recursive: true, mode: 0o700 });
+          const st = lstatSync(base);
+          if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`refusing ${base}: it is a symlink or not a directory`);
+          dir = join(base, createHash("sha256").update(archived.name).digest("hex").slice(0, 16));
+          if (!resolve(dir).startsWith(base + sep)) throw new Error("refusing to render outside the archived-run temp dir");
+          rmSync(dir, { recursive: true, force: true });
+          mkdirSync(dir, { recursive: true });
+          materializeArchivedRun(archived, dir);
+        }
+      }
       const { htmlPath, cap_unverified } = renderReportFile(dir);
       if (jsonOut) console.log(JSON.stringify({ command: "report", ok: true, html_path: htmlPath, cap_unverified }));
       else console.log(`report: wrote ${htmlPath}`);

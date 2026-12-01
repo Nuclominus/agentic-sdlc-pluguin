@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { loadDocsRepoConfig } from "./config.mjs";
@@ -49,6 +50,33 @@ function fmSlug(md) {
   }
 }
 
+// One spawn for every blob: <spec> lines in, "<sha> <type> <size>\n<bytes>\n" (or "<spec> missing\n") out.
+function catBatch(repo, specs) {
+  if (!specs.length) return [];
+  const r = spawnSync("git", ["cat-file", "--batch"], { cwd: repo, input: specs.map((x) => `${x}\n`).join(""), maxBuffer: 256 * 1024 * 1024 });
+  if (r.error || r.status !== 0) return specs.map(() => null);
+  const buf = r.stdout;
+  const out = [];
+  let pos = 0;
+  for (let i = 0; i < specs.length; i += 1) {
+    const nl = buf.indexOf(10, pos);
+    if (nl < 0) {
+      out.push(null);
+      continue;
+    }
+    const m = /^\S+ (\S+) (\d+)$/.exec(buf.toString("utf8", pos, nl));
+    pos = nl + 1;
+    if (!m) {
+      out.push(null);
+      continue;
+    }
+    const size = Number(m[2]);
+    out.push(m[1] === "blob" ? buf.toString("utf8", pos, pos + size) : null);
+    pos += size + 1;
+  }
+  return out;
+}
+
 // Read-only view of <remote>/<main_branch> of the main checkout's docs submodule; never throws.
 export function listArchivedRuns(cwd, { warn = () => {} } = {}) {
   try {
@@ -69,23 +97,20 @@ export function listArchivedRuns(cwd, { warn = () => {} } = {}) {
     }
     const ls = runGit(["ls-tree", "--name-only", ref, `${cfg.runsArchive}/`], { cwd: docs });
     if (ls.code !== 0 || !ls.stdout) return [];
-    const show = (path) => {
-      const r = runGit(["show", `${ref}:${path}`], { cwd: docs });
-      return r.code === 0 ? r.stdout : null;
-    };
+    const dirs = ls.stdout.split("\n").sort((x, y) => x.localeCompare(y, "en", { numeric: true })).filter((p) => DATED.test(posix.basename(p)));
+    const blobs = catBatch(docs, dirs.flatMap((p) => [`${ref}:${p}/_telemetry.json`, `${ref}:${p}/run.md`]));
     const out = [];
-    for (const p of ls.stdout.split("\n").sort((x, y) => x.localeCompare(y, "en", { numeric: true }))) {
+    for (const [i, p] of dirs.entries()) {
       const name = posix.basename(p);
       const dated = DATED.exec(name);
-      if (!dated) continue;
       let telemetry;
       try {
-        telemetry = JSON.parse(show(`${p}/_telemetry.json`));
+        telemetry = JSON.parse(blobs[2 * i]);
       } catch {
         continue;
       }
       if (!telemetry || typeof telemetry !== "object" || Array.isArray(telemetry)) continue;
-      const slug = fmSlug(show(`${p}/run.md`)) ?? telemetry.task_slug ?? dated[1].replace(/\.\d+$/, "");
+      const slug = fmSlug(blobs[2 * i + 1]) ?? telemetry.task_slug ?? dated[1].replace(/\.\d+$/, "");
       out.push({ slug, name, telemetry, started_at: telemetry.started_at ?? null, dir: p, docs, ref });
     }
     return out;
@@ -98,10 +123,10 @@ export function materializeArchivedRun(entry, destDir) {
   const base = resolve(destDir);
   const inside = (p) => resolve(p).startsWith(base + sep);
   const ls = runGit(["ls-tree", "--name-only", entry.ref, `${entry.dir}/`], { cwd: entry.docs });
-  for (const p of ls.stdout.split("\n").filter(Boolean)) {
-    const name = posix.basename(p);
-    if (!/^(_telemetry\.json|\d\d-.*\.md|run\.md)$/.test(name)) continue;
-    const r = runGit(["show", `${entry.ref}:${p}`], { cwd: entry.docs });
-    if (r.code === 0 && inside(join(destDir, name))) writeFileSync(join(destDir, name), r.stdout + "\n");
+  const paths = ls.stdout.split("\n").filter((p) => p && /^(_telemetry\.json|\d\d-.*\.md|run\.md)$/.test(posix.basename(p)));
+  const blobs = catBatch(entry.docs, paths.map((p) => `${entry.ref}:${p}`));
+  for (const [i, p] of paths.entries()) {
+    const file = join(destDir, posix.basename(p));
+    if (blobs[i] !== null && inside(file)) writeFileSync(file, blobs[i]);
   }
 }

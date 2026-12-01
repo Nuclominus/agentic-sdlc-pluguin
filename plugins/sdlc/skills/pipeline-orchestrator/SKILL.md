@@ -1857,7 +1857,8 @@ cardinality: once-per-run
 since: 2026-07-29
 ```
 
-After `_telemetry.json` is written, seal the run with ONE `Bash` call:
+After `_telemetry.json` is written, seal the run with ONE `Bash` call, with `timeout: 600000`
+(pricing plus, in docs_repo mode, a docs push can outlast the 120000 default):
 
 ```
 node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" finish {task_slug}
@@ -1872,7 +1873,9 @@ The command writes the run clock from the machine anchor, rewrites every phase's
 subagent transcript (the authoritative cost path — ADR-0005), reconciles the cap verdict and the run
 window, and renders `report.html`. In docs_repo mode it then archives the sealed run into the docs
 repository's main branch (`land archive`, ADR-0044 D32) — best-effort, a failure is a `WARN:` line
-and the run stays sealed. It resolves the orchestrator's session transcript by itself;
+and the run stays sealed. It never sets up the integration checkout or waits for the merge lock:
+when either is not ready, the run is stashed in the interim store (a `deferred` `WARN:` line) and
+`/sdlc:land archive` or the next archive publishes it. It resolves the orchestrator's session transcript by itself;
 there is no path for you to supply and no glob for you to run. The tool is shipped inside this
 plugin (`plugins/sdlc/tools/run/`, dependency-free), so it is present on every install — do NOT
 invoke the repo-local `tools/sdlc-lint/` path, which is not part of the shipped payload.

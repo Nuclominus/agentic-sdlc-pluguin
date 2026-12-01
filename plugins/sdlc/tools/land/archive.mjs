@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext, NON_INTERACTIVE, NON_INTERACTIVE_CLONE } from "./git.mjs";
@@ -6,10 +6,18 @@ import { loadDocsRepoConfig } from "./config.mjs";
 import { readState, stateKey } from "./state.mjs";
 import { acquireLock, stillHeld } from "./lock.mjs";
 import { Refusal, LockBusy } from "./errors.mjs";
-import { StepFailed, integrationOf, prepareIntegration, fetchDocs, resetDocs, isOurDetachedWorktree } from "./landing-steps.mjs";
+import { StepFailed, integrationOf, prepareDocsIntegration, fetchDocs, resetDocs, isOurDetachedWorktree } from "./landing-steps.mjs";
 
 export const ARCHIVE_WAIT_SEC = 30;
 const STATUSES = ["sealed", "landed", "abandoned"];
+const RENDERED = [...STATUSES, "migrated"];
+const KEPT_STATUSES = ["landed", "abandoned", "migrated"];
+const BEGIN = "<!-- sdlc-run:begin (generated; edits between these markers are replaced) -->";
+const END = "<!-- sdlc-run:end -->";
+const LEFTOVER_MS = 60 * 60 * 1000;
+const REQUIRED = ["run.md", "_telemetry.json"];
+
+export class ArchiveIgnored extends Refusal {}
 const DATED = /^(\d{4}-\d{2}-\d{2})-(.+)$/;
 export const SLUG_SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export const ISO_DATE = /^\d{4}-\d{2}-\d{2}/;
@@ -76,7 +84,7 @@ export function renderRunMd(telemetry, state, note, { slug, date, status = "seal
     ["slug", scalar(name)],
     ["branch", scalar(state?.branch ?? null)],
     ["date", day && ISO_DATE.test(day) ? day.slice(0, 10) : "null"],
-    ["status", STATUSES.includes(status) ? status : "sealed"],
+    ["status", RENDERED.includes(status) ? status : "sealed"],
     ["stack", scalar(typeof tel.stack === "string" ? tel.stack : null)],
     ["workflow", scalar(typeof tel.workflow === "string" ? tel.workflow : null)],
     ["phases", scalar(Array.isArray(tel.phases) ? tel.phases.length : null)],
@@ -84,6 +92,7 @@ export function renderRunMd(telemetry, state, note, { slug, date, status = "seal
     ["wall_clock_seconds", scalar(typeof tel.wall_clock_seconds === "number" ? tel.wall_clock_seconds : null)],
     ["pr_url", scalar(state?.pr?.url ?? null)],
     ["change_note", scalar(name ? `[[changes/${name}]]` : null)],
+    ["started_at", scalar(typeof tel.started_at === "string" ? tel.started_at : null)],
   ];
   const text = String(note ?? "").trim();
   const links = [];
@@ -92,10 +101,36 @@ export function renderRunMd(telemetry, state, note, { slug, date, status = "seal
   if (notes.length) links.push(`- Docs: ${notes.map((n) => `[[${n}]]`).join(", ")}`);
   return [
     "---", ...fields.map(([k, v]) => `${k}: ${v}`), "---", "",
+    BEGIN,
     `# Run ${name ?? "unknown"}`, "",
     text || "No session note.", "",
     ...(links.length ? ["## Links", "", ...links, ""] : []),
+    END, "",
   ].join("\n");
+}
+
+const FM = /^---\n([\s\S]*?)\n---\n/;
+
+// Teammates' own frontmatter keys and anything outside the generated block survive a regeneration.
+export function mergeRunMd(existing, fresh) {
+  const old = FM.exec(existing ?? "");
+  if (!old) return fresh;
+  const next = FM.exec(fresh);
+  const generated = new Set(next[1].split("\n").map((l) => /^([A-Za-z0-9_-]+):/.exec(l)?.[1]).filter(Boolean));
+  let keep = false;
+  const extra = old[1].split("\n").filter((l) => {
+    const key = /^([A-Za-z0-9_-]+):/.exec(l)?.[1];
+    if (key) keep = !generated.has(key);
+    return keep;
+  });
+  const head = `---\n${[next[1], ...extra].join("\n")}\n---\n`;
+  const body = existing.slice(old[0].length);
+  const freshBody = fresh.slice(next[0].length);
+  const b = body.indexOf(BEGIN);
+  const e = b < 0 ? -1 : body.indexOf(END, b);
+  if (e < 0) return head + freshBody;
+  const block = freshBody.slice(freshBody.indexOf(BEGIN), freshBody.indexOf(END) + END.length);
+  return head + body.slice(0, b) + block + body.slice(e + END.length);
 }
 
 function journalNote(runsArchive) {
@@ -110,6 +145,16 @@ function journalNote(runsArchive) {
     "```", "",
   ].join("\n");
 }
+
+const startedOf = (v) => (typeof v === "string" && v ? v : null);
+const sourceId = (dir) => startedOf(readJson(join(dir, "_telemetry.json"))?.started_at);
+const archivedId = (dir) => frontmatterOf(readText(join(dir, "run.md")))?.started_at ?? sourceId(dir);
+
+// An archived copy is the same run only when both carry the same started_at.
+const sameArchivedRun = (dest, src) => {
+  const a = archivedId(dest);
+  return a !== null && a === sourceId(src);
+};
 
 function runIds(a, b) {
   const anchor = (d) => readText(join(d, ".checkpoint", "_started_at"))?.trim() || null;
@@ -126,6 +171,21 @@ const sameRun = (a, b) => {
   return ids !== null && ids[0] === ids[1];
 };
 
+function sweepLeftovers(dir) {
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    if (!/^\.(tmp|old)-/.test(n)) continue;
+    try {
+      if (Date.now() - statSync(join(dir, n)).mtimeMs > LEFTOVER_MS) rmSync(join(dir, n), { recursive: true, force: true });
+    } catch {}
+  }
+}
+
 // The same run copied twice replaces its copy; a different run with the same slug goes beside it (R58).
 export function stashRun(commonDir, branch, name, src, warnings = []) {
   const dir = join(commonDir, "sdlc", "runs", stateKey(branch));
@@ -133,6 +193,7 @@ export function stashRun(commonDir, branch, name, src, warnings = []) {
   let target = first;
   for (let n = 2; existsSync(target) && !sameRun(target, src); n += 1) target = `${first}.${n}`;
   if (target !== first) warnings.push(`run record ${name} already preserved at ${first}; not overwritten`);
+  sweepLeftovers(dir);
   const tag = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const tmp = join(dir, `.tmp-${name}-${tag}`);
   const old = join(dir, `.old-${name}-${tag}`);
@@ -206,25 +267,67 @@ function interimItems(commonDir) {
   return out;
 }
 
-function placeRun(I, cfg, item) {
+function ignoreRules(repo, paths) {
+  const r = runGit(["check-ignore", "-v", "--", ...paths], { cwd: repo });
+  const out = new Map();
+  if (r.code !== 0) return out;
+  for (const line of r.stdout.split("\n")) {
+    const tab = line.indexOf("\t");
+    if (tab < 0) continue;
+    const rule = line.slice(0, tab);
+    if (/^[^:]*:\d+:!/.test(rule)) continue;
+    out.set(line.slice(tab + 1), rule);
+  }
+  return out;
+}
+
+const isLink = (p) => {
+  try {
+    return lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+
+// The archive's content comes from a shared remote: never write through a symlink it holds.
+function unlinkIfLink(p) {
+  if (isLink(p)) unlinkSync(p);
+}
+
+function placeRun(I, cfg, item, warnings) {
   const tel = readJson(join(item.src, "_telemetry.json")) ?? {};
   const date = runDate(item.src, tel);
   const base = posix.join(cfg.runsArchive, `${date}-${item.name}`);
   let rel = base;
-  for (let n = 2; existsSync(join(I.docs, rel)) && !sameRun(join(I.docs, rel), item.src); n += 1) rel = `${base}.${n}`;
+  const taken = (p) => isLink(p) || (existsSync(p) && !sameArchivedRun(p, item.src));
+  for (let n = 2; taken(join(I.docs, rel)); n += 1) rel = `${base}.${n}`;
   const dest = join(I.docs, rel);
-  const prior = /^status: (\w+)$/m.exec(readText(join(dest, "run.md")) ?? "")?.[1];
+  const existed = existsSync(dest);
+  const reconcileOnly = existed && item.interim;
+  const prior = frontmatterOf(readText(join(dest, "run.md")))?.status;
   let status = statusFor(item.state);
-  if (status === "sealed" && (prior === "landed" || prior === "abandoned")) status = prior;
-  rmSync(dest, { recursive: true, force: true });
-  mkdirSync(dest, { recursive: true });
-  for (const e of readdirSync(item.src, { withFileTypes: true })) {
-    if (e.isFile() && ARTIFACT.test(e.name)) copyFileSync(join(item.src, e.name), join(dest, e.name));
+  if (status === "sealed" && KEPT_STATUSES.includes(prior)) status = prior;
+  const own = readdirSync(item.src, { withFileTypes: true }).filter((e) => e.isFile() && ARTIFACT.test(e.name)).map((e) => e.name);
+  const names = [...new Set([...(reconcileOnly ? own.filter((n) => n === "_note.md") : own), "run.md"])];
+  const ignored = ignoreRules(I.docs, names.map((n) => posix.join(rel, n)));
+  for (const [path, rule] of ignored) {
+    if (REQUIRED.includes(posix.basename(path))) {
+      throw new ArchiveIgnored(`the docs repo ignores ${path} (${rule}), so the run archive cannot be committed; remove that rule or change docs_repo.runs_archive, then run land archive (not deferred: retrying cannot help)`);
+    }
+    warnings.push(`${path} not archived: the docs repo ignores it (${rule})`);
   }
-  const note = readText(join(item.src, "_note.md")) ?? "";
+  const placed = names.filter((n) => !ignored.has(posix.join(rel, n)));
+  mkdirSync(dest, { recursive: true });
+  for (const n of placed) {
+    unlinkIfLink(join(dest, n));
+    if (n !== "run.md") copyFileSync(join(item.src, n), join(dest, n));
+  }
+  const note = readText(join(item.src, "_note.md")) ?? (isLink(join(dest, "_note.md")) ? null : readText(join(dest, "_note.md"))) ?? "";
+  const shown = reconcileOnly ? (readJson(join(dest, "_telemetry.json")) ?? tel) : tel;
   const state = { ...(item.state ?? {}), branch: item.branch };
-  writeFileSync(join(dest, "run.md"), renderRunMd(tel, state, note, { slug: item.slug, date, status, docsPath: cfg.path }));
-  return { rel, status };
+  const fresh = renderRunMd(shown, state, note, { slug: item.slug, date, status, docsPath: cfg.path });
+  writeFileSync(join(dest, "run.md"), mergeRunMd(readText(join(dest, "run.md")), fresh));
+  return { rel, status, files: placed.map((n) => posix.join(rel, n)) };
 }
 
 function frontmatterOf(md) {
@@ -239,12 +342,32 @@ function frontmatterOf(md) {
       return null;
     }
   };
-  return { block: fm[0], slug: field("slug"), branch: field("branch"), status: field("status") };
+  return { block: fm[0], slug: field("slug"), branch: field("branch"), status: field("status"), started_at: startedOf(field("started_at")) };
 }
 
 function rewriteStatus(file, md, fm, status) {
+  unlinkIfLink(file);
   writeFileSync(file, fm.block.replace(/^status: .*$/m, `status: ${status}`) + md.slice(fm.block.length));
 }
+
+// slug + branch alone also match another clone's run or an older run of a reused branch name.
+function localIds(ctx, branch, state, slug) {
+  const ids = new Set();
+  const add = (dir) => {
+    const t = readJson(join(dir, "_telemetry.json"));
+    if (t && typeof t === "object") ids.add(startedOf(t.started_at));
+  };
+  if (typeof state?.worktree === "string") add(join(state.worktree, "docs", "plans", slug));
+  const store = join(ctx.commonDir, "sdlc", "runs", stateKey(branch));
+  let names = [];
+  try {
+    names = readdirSync(store);
+  } catch {}
+  for (const n of names) if (n === slug || n.startsWith(`${slug}.`)) add(join(store, n));
+  return ids;
+}
+
+const isThisRun = (ctx, fm, state) => localIds(ctx, fm.branch, state, fm.slug).has(fm.started_at);
 
 function pendingFlips(ctx, I, cfg, skip) {
   const root = join(I.docs, cfg.runsArchive);
@@ -259,7 +382,7 @@ function pendingFlips(ctx, I, cfg, skip) {
     if (!fm || fm.status !== "sealed" || !fm.slug || !fm.branch) continue;
     const state = readStateSafe(ctx.commonDir, fm.branch);
     const status = statusFor(state);
-    if (status === "sealed" || !(state.runs ?? []).includes(fm.slug)) continue;
+    if (status === "sealed" || !(state.runs ?? []).includes(fm.slug) || !isThisRun(ctx, fm, state)) continue;
     rewriteStatus(file, md, fm, status);
     out.push({ rel: posix.join(rel, "run.md"), slug: fm.slug, status });
   }
@@ -324,7 +447,21 @@ const currentBranch = (cwd) => {
   return r.code === 0 && r.stdout ? r.stdout : null;
 };
 
-export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC }, seams = {}) {
+const lastErrorFile = (commonDir) => join(commonDir, "sdlc", "runs", ".last-error.json");
+
+function recordError(commonDir, error) {
+  try {
+    mkdirSync(join(commonDir, "sdlc", "runs"), { recursive: true });
+    writeFileSync(lastErrorFile(commonDir), `${JSON.stringify({ at: new Date().toISOString(), error })}\n`);
+  } catch {}
+}
+
+export function readLastError(commonDir) {
+  return readJson(lastErrorFile(commonDir));
+}
+
+// quick: finish, the Stop hook and the session-recorder run under ~120 s tool limits.
+export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick = false }, seams = {}) {
   const { ctx, cfg } = load(cwd);
   const warnings = [...cfg.warnings];
   let own = null;
@@ -340,6 +477,7 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC }, sea
   const result = { slug, path: null, commit: null, status: null, changed: false, pushed: false, deferred: false, drained: [], warnings };
   const defer = (why) => {
     result.deferred = true;
+    recordError(ctx.commonDir, why);
     if (!own) {
       warnings.push(`run archive deferred (${why}); preserved runs stay in ${join(ctx.commonDir, "sdlc", "runs")} until the next archive`);
       return result;
@@ -352,24 +490,28 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC }, sea
     }
     return result;
   };
-  const lock = acquireLock(ctx.commonDir, { branch: own?.branch ?? "archive", waitSec });
-  if (!lock.ok) return defer(new LockBusy(lock.holder).message);
   const I = integrationOf(ctx, cfg, own?.branch ?? "archive");
+  const lock = acquireLock(ctx.commonDir, { branch: own?.branch ?? "archive", waitSec: quick ? 0 : waitSec });
+  if (!lock.ok) return defer(new LockBusy(lock.holder).message);
   try {
-    prepareIntegration(I, NON_INTERACTIVE_CLONE);
+    prepareDocsIntegration(I, NON_INTERACTIVE_CLONE, { create: !quick });
     const items = [...interimItems(ctx.commonDir), ...(own ? [own] : [])];
     let placed = [];
     let flips = [];
+    let journal = null;
     const write = () => {
-      placed = items.map((it) => ({ it, ...placeRun(I, cfg, it) }));
+      const notes = [];
+      placed = items.map((it) => ({ it, ...placeRun(I, cfg, it, notes) }));
       flips = pendingFlips(ctx, I, cfg, new Set(placed.map((p) => p.rel)));
-      const journal = ensureJournal(I, cfg);
-      return [...placed.map((p) => p.rel), ...flips.map((f) => f.rel), ...(journal ? [journal] : [])];
+      journal = ensureJournal(I, cfg);
+      for (const n of notes) if (!warnings.includes(n)) warnings.push(n);
+      return [...placed.flatMap((p) => p.files), ...flips.map((f) => f.rel), ...(journal ? [journal] : [])];
     };
     const message = () => {
       const parts = [];
       if (placed.length) parts.push(`archive ${summary([...new Set(placed.map((p) => p.it.slug))])}`);
       if (flips.length) parts.push(`mark ${summary(flips.map((f) => `${f.slug} ${f.status}`))}`);
+      if (!parts.length && journal) parts.push("add the run journal note");
       return `docs(runs): ${parts.join("; ")}`;
     };
     const out = commitAndPush(ctx, cfg, I, lock.raw, write, message, seams);
@@ -393,9 +535,14 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC }, sea
       const hit = result.drained.find((d) => d.run === slug);
       if (hit) Object.assign(result, { path: hit.path, status: hit.status });
     }
+    rmSync(lastErrorFile(ctx.commonDir), { force: true });
     return result;
   } catch (e) {
     safeReset(I, e);
+    if (e instanceof ArchiveIgnored) {
+      recordError(ctx.commonDir, e.message);
+      throw e;
+    }
     return defer(e?.message ?? String(e));
   } finally {
     lock.release();
@@ -432,7 +579,7 @@ export function archiveSealedRun(runDir) {
   const ctx = projectContext(root);
   if (!ctx.mainRoot || !existsSync(join(ctx.mainRoot, ".sdlc", "sdlc.local.yaml"))) return null;
   if (!loadDocsRepoConfig(ctx.mainRoot).enabled) return null;
-  return archiveRun({ cwd: root, slug: basename(abs) });
+  return archiveRun({ cwd: root, slug: basename(abs), quick: true });
 }
 
 export function setRunStatus({ cwd, slug, slugs, status, branch = null, lock = null, waitSec = ARCHIVE_WAIT_SEC }, seams = {}) {
@@ -444,7 +591,7 @@ export function setRunStatus({ cwd, slug, slugs, status, branch = null, lock = n
   if (!held.ok) throw new LockBusy(held.holder);
   const I = integrationOf(ctx, cfg, branch ?? "archive");
   try {
-    prepareIntegration(I, NON_INTERACTIVE_CLONE);
+    prepareDocsIntegration(I, NON_INTERACTIVE_CLONE);
     let marked = [];
     const write = () => {
       marked = [];
@@ -458,6 +605,7 @@ export function setRunStatus({ cwd, slug, slugs, status, branch = null, lock = n
         const fm = frontmatterOf(md);
         if (!fm || !wanted.includes(fm.slug) || fm.status === status) continue;
         if (branch && fm.branch !== branch) continue;
+        if (!fm.branch || !isThisRun(ctx, fm, readStateSafe(ctx.commonDir, fm.branch))) continue;
         rewriteStatus(file, md, fm, status);
         paths.push(posix.join(cfg.runsArchive, d, "run.md"));
         marked.push(fm.slug);
@@ -477,17 +625,17 @@ export function setRunStatus({ cwd, slug, slugs, status, branch = null, lock = n
 export async function run(args, ctx) {
   let parsed;
   try {
-    parsed = parseArgs({ args, allowPositionals: true, strict: true, options: { wait: { type: "string" } } });
+    parsed = parseArgs({ args, allowPositionals: true, strict: true, options: { wait: { type: "string" }, quick: { type: "boolean" } } });
   } catch (e) {
     return { code: 2, result: { error: e.message }, text: e.message };
   }
-  const usage = "usage: archive [<slug>] [--wait <sec>]  (no slug: archive only the runs preserved under the git common dir)";
+  const usage = "usage: archive [<slug>] [--wait <sec>] [--quick]  (no slug: archive only the runs preserved under the git common dir; --quick: never set up the integration checkout or wait for the lock, stash instead)";
   const { positionals, values } = parsed;
   const waitSec = values.wait === undefined ? ARCHIVE_WAIT_SEC : Number(values.wait);
   if (positionals.length > 1 || !Number.isFinite(waitSec) || waitSec < 0) return { code: 2, result: { error: usage }, text: usage };
   const slug = positionals[0] ?? null;
   try {
-    const r = archiveRun({ cwd: ctx.cwd, slug, waitSec });
+    const r = archiveRun({ cwd: ctx.cwd, slug, waitSec, quick: Boolean(values.quick) });
     const lines = r.warnings.map((w) => `warning: ${w}`);
     if (!r.deferred) {
       if (slug !== null) lines.push(`${slug}: ${r.changed ? "archived" : "already archived"} at ${r.path} (${r.status})`);

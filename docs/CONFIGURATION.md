@@ -180,25 +180,40 @@ The configuration rules:
 - An explicit `base_branch`, `main_branch` or `remote` always wins over the derived default.
 - Unparseable YAML or a `docs_repo` that is not a mapping disables the feature with a warning.
 
-Run archive (`archive [<slug>] [--wait <sec>]`):
+Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
 
 - `run/cli.mjs finish` archives every sealed run it seals: the run's top-level `*.md` and `*.json`
   files (no dotfiles, no subdirectories) are copied to
   `<docs_repo.path>/<runs_archive>/<YYYY-MM-DD>-<slug>/` (date from the telemetry's `started_at`)
   with a generated `run.md`, committed straight onto the docs `main_branch` and pushed. The commit
   is made in the `_integration` worktree's docs checkout under the merge lock, never in your
-  checkout, and the docs repo's `.gitignore` applies.
+  checkout; archive fetches and resets only that docs checkout, never the code side.
+- The docs repo's `.gitignore` applies: an ignored optional file is left out with a warning, but
+  when it ignores the archive directory, `run.md` or `_telemetry.json`, archive refuses and names
+  the rule (nothing is stashed: retrying cannot help until the rule changes).
 - `run.md` has flat frontmatter for Dataview (`slug, branch, date, status, stack, workflow, phases,
-  cost_usd, wall_clock_seconds, pr_url, change_note`). `status` is `sealed`, then `landed` or
-  `abandoned` once `land` or `abandon` finishes the branch (one extra commit).
+  cost_usd, wall_clock_seconds, pr_url, change_note, started_at`). `status` is `sealed`, then
+  `landed` or `abandoned` once `land` or `abandon` finishes the branch (one extra commit);
+  `migrate-runs` writes `migrated`. A status flip touches only the run whose `started_at` matches a
+  local copy of that branch's run, never a same-named run of another clone or an earlier use of the
+  branch name.
+- Re-archiving regenerates only `run.md`'s generated keys and the block between its
+  `<!-- sdlc-run:begin … -->` / `<!-- sdlc-run:end -->` markers, and overwrites only the files the
+  run publishes. Other frontmatter keys, text outside the markers and any other file in the run
+  directory (a teammate's notes, a migrated run's `report.html`) are kept.
 - The first archive commit adds `<dirname(runs_archive)>/_journal.md` (default `sdlc/_journal.md`),
   a Dataview query over the archive. In docs_repo mode it replaces `docs/plans/_journal.md`; the
   session-recorder writes its note to `docs/plans/<slug>/_note.md` and re-archives the run.
-- Re-archiving a run is idempotent: nothing is committed when nothing changed.
-- When the lock stays busy for 30 s or the push fails twice, the run is copied to
-  `.git/sdlc/runs/<branch>/<slug>/` with a warning, and the next `archive` call (with or without a
-  slug) archives it and removes the copy. `abandon`, `cleanup` and `land` copy runs there too
-  before removing a worktree.
+- Re-archiving an unchanged run commits nothing.
+- `finish` (and the Stop hook that seals a forgotten run) and the session-recorder archive with
+  `--quick`: when the `_integration` checkout does not exist yet or the merge lock is busy, they do
+  not set it up or wait. The run is copied to the interim store
+  `.git/sdlc/runs/<encodeURIComponent(branch)>/<slug>/` with a warning instead. Without `--quick`,
+  the same happens when the lock stays busy for `--wait` seconds (default 30) or the push fails
+  twice. The next `archive` call (with or without a slug) archives the copy and removes it; an
+  interim copy of a run that is already archived only updates its status and note. `abandon`,
+  `cleanup` and `land` copy runs there too before removing a worktree. `/sdlc:doctor` reports
+  waiting runs as `archive-pending` (count, oldest, last error).
 
 Legacy layout migration (`migrate-runs [--from <dir>] [--dry-run | --apply]`):
 
@@ -217,7 +232,10 @@ Legacy layout migration (`migrate-runs [--from <dir>] [--dry-run | --apply]`):
   when any part of it did not parse as a `## <date> · <slug>` entry or names a run that is not there.
 - Any staged change in the main checkout, including a staged submodule pointer, is refused. If the
   process dies after the symlink is removed but before its commit, run
-  `git restore --staged --worktree -- docs/plans` in the main checkout and `--apply` again.
+  `git restore --staged --worktree -- docs/plans .gitignore` in the main checkout and `--apply`
+  again. If migrate-runs created `.gitignore` (it was not tracked before), restore only
+  `docs/plans` and remove the new file with `git rm --cached .gitignore && rm .gitignore`.
+- Migrated runs get `status: migrated`.
 
 `setup` behaviour:
 

@@ -183,3 +183,16 @@ describe("archived runs", () => {
     assert.throws(() => computeMetricsFile("nope", fx.clone), /_telemetry\.json/);
   });
 });
+
+test("the aar skill falls back to the archived run and writes _aar.md to a stated absolute path", () => {
+  const skill = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugins", "sdlc", "skills", "aar", "SKILL.md"), "utf8");
+  const step1 = skill.slice(skill.indexOf("## Step 1"), skill.indexOf("## Step 2"));
+  assert.doesNotMatch(step1, /has no _telemetry\.json — nothing to review\.`\n\n## /);
+  assert.match(step1, /docs_repo/);
+  assert.match(step1, /archive/);
+  assert.match(step1, /tools\/aar\/metrics\.mjs/);
+  assert.match(step1, /RUN_DIR/);
+  assert.match(step1, /absolute/);
+  assert.match(step1, /mkdir -p/);
+  assert.match(skill, /`\{RUN_DIR\}\/_aar\.md`/);
+});

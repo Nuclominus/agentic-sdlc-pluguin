@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { runGit, isDirIgnored, NON_INTERACTIVE, NON_INTERACTIVE_CLONE } from "./git.mjs";
 import { acquireLock } from "./lock.mjs";
 import { Refusal, LockBusy } from "./errors.mjs";
-import { StepFailed, integrationOf, prepareIntegration } from "./landing-steps.mjs";
+import { StepFailed, integrationOf, prepareDocsIntegration } from "./landing-steps.mjs";
 import { ARCHIVE_WAIT_SEC, ARTIFACT, ISO_DATE, SLUG_SAFE, commitAndPush, ensureJournal, load, renderRunMd, safeReset } from "./archive.mjs";
 
 const JOURNAL = "_journal.md";
@@ -103,6 +103,7 @@ function parseJournal(text) {
   let cur = null;
   let header = true;
   let unparsed = 0;
+  let headerText = 0;
   const close = () => {
     if (!cur) return;
     if (!bySlug.has(cur.slug)) bySlug.set(cur.slug, []);
@@ -124,8 +125,10 @@ function parseJournal(text) {
       unparsed += 1;
     } else if (cur) cur.lines.push(line);
     else if (!header && line.trim()) unparsed += 1;
+    else if (header && line.trim() && !/^# /.test(line)) headerText += 1;
   }
   close();
+  if (!bySlug.size) unparsed += headerText;
   return { bySlug, unparsed };
 }
 
@@ -351,7 +354,7 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
   if (!lock.ok) throw new LockBusy(lock.holder);
   const I = integrationOf(ctx, cfg, LOCK_BRANCH);
   try {
-    prepareIntegration(I, NON_INTERACTIVE_CLONE);
+    prepareDocsIntegration(I, NON_INTERACTIVE_CLONE);
     const reader = treeReader(I.docs, "HEAD");
     let plan = null;
     const write = () => {
@@ -368,7 +371,7 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
         if (mv.code !== 0) throw new StepFailed("migrate-move", mv.stderr || mv.stdout || `git mv ${m.from} failed`);
         const runMd = contained(dest, "run.md");
         rmSync(runMd, { force: true });
-        writeFileSync(runMd, renderRunMd(m.telemetry, { branch: null }, m.note, { slug: m.slug, date: m.date, status: "sealed", docsPath: cfg.path }));
+        writeFileSync(runMd, renderRunMd(m.telemetry, { branch: null }, m.note, { slug: m.slug, date: m.date, status: "migrated", docsPath: cfg.path }));
         paths.push(m.to);
       }
       if (plan.journal?.action === "remove") {

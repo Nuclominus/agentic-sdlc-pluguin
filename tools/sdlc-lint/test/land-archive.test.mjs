@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync, mkdirSync, readFileSync, mkdtempSync, readdirSync, chmodSync, rmSync } from "node:fs";
+import { existsSync, writeFileSync, mkdirSync, readFileSync, mkdtempSync, readdirSync, chmodSync, rmSync, utimesSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
@@ -13,7 +13,7 @@ import { acquireLock, LOCK_NAME } from "../../../plugins/sdlc/tools/land/lock.mj
 import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
 import { finishRun } from "../../../plugins/sdlc/tools/run/finish.mjs";
 
-const { fx, common, wtOf, docsR, commitFile, setup, prepared, land, abandon, mark } = landHarness();
+const { fx, common, wtOf, docsR, commitFile, setup, prepared, land, abandon, mark, pushUnrelated } = landHarness();
 
 const D33 = ["slug", "branch", "date", "status", "stack", "workflow", "phases", "cost_usd", "wall_clock_seconds", "pr_url", "change_note"];
 const RECORDER = fileURLToPath(new URL("../../../plugins/sdlc/agents/session-recorder.md", import.meta.url));
@@ -78,7 +78,8 @@ test("run.md frontmatter is flat scalars with the D33 keys", async () => {
   assert.equal(r.code, 0, r.text);
   const md = onMain("sdlc/runs/2026-11-30-fm/run.md");
   const fm = frontmatter(`${md}\n`);
-  assert.deepEqual(Object.keys(fm), D33);
+  assert.deepEqual(Object.keys(fm), [...D33, "started_at"]);
+  assert.equal(fm.started_at, "2026-11-30T10:00:00Z");
   for (const [k, v] of Object.entries(fm)) assert.ok(v === null || typeof v !== "object", `${k} is not a scalar`);
   assert.equal(fm.slug, "fm");
   assert.equal(fm.branch, "feat/fm");
@@ -253,6 +254,7 @@ test("land flips status to landed in one extra commit", async () => {
 
 test("finish archives the sealed run when docs_repo is enabled", async () => {
   await setup(["feat/fi"]);
+  assert.equal((await archive([], fx.clone)).code, 0);
   const dir = sealedRun("feat/fi", "fi", { sealed: false });
   const r = finishRun(dir, { enrich: () => ({}), renderReport: () => ({ htmlPath: "x.html" }), skillScope: () => null });
   assert.ok(r.sealed);
@@ -446,4 +448,255 @@ test("the next archive retries a status flip that did not happen", async () => {
   const r = await archive([], fx.clone);
   assert.equal(r.code, 0, r.text);
   assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-m5/run.md")).status, "abandoned");
+});
+
+function teamClone(name) {
+  const dir = join(fx.root, name);
+  if (!existsSync(dir)) fx.git(fx.root, "clone", fx.docsRemote, dir);
+  else fx.git(dir, "pull", "-q", "--ff-only", "origin", "main");
+  return dir;
+}
+
+function teamPush(dir, msg) {
+  fx.git(dir, "add", "-A");
+  fx.git(dir, "commit", "-q", "-m", msg);
+  fx.git(dir, "push", "-q", "origin", "HEAD:main");
+}
+
+function foreignRun(name, { branch, slug, started }) {
+  const dir = teamClone("docs-foreign");
+  const run = join(dir, "sdlc", "runs", name);
+  mkdirSync(run, { recursive: true });
+  writeFileSync(join(run, "_telemetry.json"), JSON.stringify({ task_slug: slug, started_at: started }));
+  writeFileSync(join(run, "run.md"), `---\nslug: ${JSON.stringify(slug)}\nbranch: ${JSON.stringify(branch)}\nstatus: sealed\nstarted_at: ${JSON.stringify(started)}\n---\n\n# Run ${slug}\n`);
+  teamPush(dir, `docs: foreign run ${name}`);
+}
+
+test("a drain keeps teammates' extra files and hand edits; an interim copy of an archived run only reconciles status and note", async () => {
+  const b = "feat/ke";
+  await setup([b]);
+  assert.equal((await mark([b, "in-progress", "--run", "ke"])).code, 0);
+  const dir = sealedRun(b, "ke");
+  assert.equal((await archive(["ke"], wtOf(b))).code, 0);
+  const team = teamClone("docs-team");
+  const run = join(team, "sdlc", "runs", "2026-11-30-ke");
+  writeFileSync(join(run, "extra.md"), "team extra\n");
+  writeFileSync(join(run, "01-analysis.md"), "team edit\n");
+  writeFileSync(join(run, "run.md"), `${readFileSync(join(run, "run.md"), "utf8")}\n## Team notes\n\nhand edit\n`);
+  teamPush(team, "docs: team notes");
+  writeFileSync(join(dir, "_note.md"), "Late note.\n");
+  stashRun(common(), b, "ke", dir);
+  writeState(common(), b, { ...readState(common(), b), stage: "abandoned" });
+  const r = await archive([], fx.clone);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(onMain("sdlc/runs/2026-11-30-ke/extra.md"), "team extra");
+  assert.equal(onMain("sdlc/runs/2026-11-30-ke/01-analysis.md"), "team edit");
+  const md = onMain("sdlc/runs/2026-11-30-ke/run.md");
+  assert.match(md, /## Team notes\n\nhand edit/);
+  assert.match(md, /Late note\./);
+  assert.equal(frontmatter(md).status, "abandoned");
+  assert.equal(existsSync(interim(b, "ke")), false);
+});
+
+test("re-archiving a run overwrites only the files it publishes; a migrated run's report.html and subdirs survive", async () => {
+  const b = "feat/mr";
+  await setup([b]);
+  const dir = sealedRun(b, "mr");
+  assert.equal((await archive(["mr"], wtOf(b))).code, 0);
+  const team = teamClone("docs-team");
+  const run = join(team, "sdlc", "runs", "2026-11-30-mr");
+  writeFileSync(join(run, "report.html"), "<html></html>\n");
+  mkdirSync(join(run, ".checkpoint"));
+  writeFileSync(join(run, ".checkpoint", "_run.json"), "{}\n");
+  teamPush(team, "docs: migrated extras");
+  writeFileSync(join(dir, "01-analysis.md"), "rewritten\n");
+  const r = await archive(["mr"], wtOf(b));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.path, "sdlc/runs/2026-11-30-mr");
+  assert.equal(onMain("sdlc/runs/2026-11-30-mr/01-analysis.md"), "rewritten");
+  assert.equal(onMain("sdlc/runs/2026-11-30-mr/report.html"), "<html></html>");
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-mr/.checkpoint/_run.json"));
+});
+
+test("abandon flips only the run whose started_at matches; another clone's same-slug run stays sealed", async () => {
+  const b = "feat/sid";
+  await setup([b]);
+  assert.equal((await mark([b, "in-progress", "--run", "sid"])).code, 0);
+  sealedRun(b, "sid");
+  assert.equal((await archive(["sid"], wtOf(b))).code, 0);
+  foreignRun("2026-11-29-sid", { branch: b, slug: "sid", started: "2026-11-29T09:00:00Z" });
+  const r = await abandon([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-sid/run.md")).status, "abandoned");
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-29-sid/run.md")).status, "sealed");
+});
+
+test("the retried flip skips an older same-slug run of a reused branch name", async () => {
+  const b = "feat/reuse";
+  await setup([b]);
+  assert.equal((await mark([b, "in-progress", "--run", "ru"])).code, 0);
+  sealedRun(b, "ru");
+  assert.equal((await archive(["ru"], wtOf(b))).code, 0);
+  foreignRun("2026-10-01-ru", { branch: b, slug: "ru", started: "2026-10-01T09:00:00Z" });
+  writeState(common(), b, { ...readState(common(), b), stage: "abandoned" });
+  const r = await archive([], fx.clone);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-ru/run.md")).status, "abandoned");
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-10-01-ru/run.md")).status, "sealed");
+});
+
+function ignoreOnDocsMain(rules) {
+  const team = teamClone("docs-ignore");
+  writeFileSync(join(team, ".gitignore"), rules);
+  teamPush(team, "docs: ignore");
+}
+
+test("an archive dir ignored by the docs repo is refused, naming the rule; never deferred", async () => {
+  ignoreOnDocsMain("sdlc/\n");
+  await setup(["feat/ig"]);
+  sealedRun("feat/ig", "ig");
+  const before = docsR("rev-parse", "main");
+  const r = await archive(["ig"], wtOf("feat/ig"));
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, /\.gitignore:1:sdlc\//);
+  assert.equal(docsR("rev-parse", "main"), before);
+  assert.equal(existsSync(interim("feat/ig", "ig")), false);
+});
+
+test("a partially ignored archive (*.json) is refused with no stray run dirs", async () => {
+  ignoreOnDocsMain("*.json\n");
+  await setup(["feat/pj"]);
+  sealedRun("feat/pj", "pj");
+  const before = docsR("rev-parse", "main");
+  for (let i = 0; i < 2; i += 1) {
+    const r = await archive(["pj"], wtOf("feat/pj"));
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.result.error, /\.gitignore:1:\*\.json/);
+    assert.match(r.result.error, /_telemetry\.json/);
+  }
+  assert.equal(docsR("rev-parse", "main"), before);
+  assert.equal(existsSync(join(intDocs(), "sdlc", "runs")), false);
+  assert.equal(existsSync(interim("feat/pj", "pj")), false);
+});
+
+test("finish never creates _integration inline: it stashes the run and returns; the next archive drains it", async () => {
+  await setup(["feat/fq"]);
+  const dir = sealedRun("feat/fq", "fq", { sealed: false });
+  const r = finishRun(dir, { enrich: () => ({}), renderReport: () => ({ htmlPath: "x.html" }), skillScope: () => null });
+  assert.ok(r.sealed);
+  assert.equal(r.archive.deferred, true);
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "_integration")), false);
+  assert.ok(existsSync(interim("feat/fq", "fq")));
+  assert.ok(r.warnings.some((w) => /deferred/.test(w)), r.warnings.join("\n"));
+  const drained = await archive([], fx.clone);
+  assert.equal(drained.code, 0, drained.text);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-fq/run.md"));
+});
+
+test("finish does not wait out a busy lock", async () => {
+  await setup(["feat/fw"]);
+  assert.equal((await archive([], fx.clone)).code, 0);
+  const dir = sealedRun("feat/fw", "fw", { sealed: false });
+  const lock = acquireLock(common(), { branch: "someone-else" });
+  let r;
+  const t0 = Date.now();
+  try {
+    r = finishRun(dir, { enrich: () => ({}), renderReport: () => ({ htmlPath: "x.html" }), skillScope: () => null });
+  } finally {
+    lock.release();
+  }
+  assert.ok(Date.now() - t0 < 10000, `took ${Date.now() - t0} ms`);
+  assert.equal(r.archive.deferred, true);
+  assert.ok(existsSync(interim("feat/fw", "fw")));
+});
+
+test("archive --quick defers instead of creating _integration", async () => {
+  await setup(["feat/qk"]);
+  sealedRun("feat/qk", "qk");
+  const r = await archive(["qk", "--quick"], wtOf("feat/qk"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.deferred, true);
+  assert.match(r.text, /warning: .*deferred/);
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "_integration")), false);
+  assert.ok(existsSync(interim("feat/qk", "qk")));
+});
+
+test("archive fetches and resets only the docs checkout, never the code side", async () => {
+  await setup(["feat/dc"]);
+  assert.equal((await archive([], fx.clone)).code, 0);
+  const intHead = fx.git(join(fx.clone, ".worktrees", "_integration"), "rev-parse", "HEAD");
+  const codeBefore = fx.git(fx.clone, "rev-parse", "refs/remotes/origin/main");
+  pushUnrelated("elsewhere", "elsewhere.txt");
+  sealedRun("feat/dc", "dc");
+  const r = await archive(["dc"], wtOf("feat/dc"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.deferred, false);
+  assert.equal(fx.git(fx.clone, "rev-parse", "refs/remotes/origin/main"), codeBefore);
+  assert.equal(fx.git(join(fx.clone, ".worktrees", "_integration"), "rev-parse", "HEAD"), intHead);
+});
+
+test("stashRun sweeps .tmp- and .old- leftovers older than an hour", () => {
+  const root = mkdtempSync(join(tmpdir(), "sweep-"));
+  try {
+    const dir = join(root, "sdlc", "runs", stateKey("b"));
+    const old = Date.now() / 1000 - 7200;
+    for (const name of [".tmp-s-1-1-a", ".old-s-1-1-b", ".tmp-s-2-2-c"]) mkdirSync(join(dir, name), { recursive: true });
+    for (const name of [".tmp-s-1-1-a", ".old-s-1-1-b"]) utimesSync(join(dir, name), old, old);
+    const src = join(root, "src");
+    mkdirSync(src);
+    writeFileSync(join(src, "a.md"), "v1\n");
+    stashRun(root, "b", "s", src);
+    assert.deepEqual(readdirSync(dir).sort(), [".tmp-s-2-2-c", "s"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a deferred archive records its error; a later successful archive clears it", async () => {
+  await setup(["feat/le"]);
+  sealedRun("feat/le", "le");
+  const lock = acquireLock(common(), { branch: "someone-else" });
+  try {
+    assert.equal((await archive(["le", "--wait", "0"], wtOf("feat/le"))).result.deferred, true);
+  } finally {
+    lock.release();
+  }
+  const errFile = join(common(), "sdlc", "runs", ".last-error.json");
+  const rec = JSON.parse(readFileSync(errFile, "utf8"));
+  assert.match(rec.error, /lock/);
+  assert.match(rec.at, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal((await archive([], fx.clone)).code, 0);
+  assert.equal(existsSync(errFile), false);
+});
+
+test("unattended archive callers get a long Bash timeout and --quick", () => {
+  const recorder = readFileSync(RECORDER, "utf8");
+  assert.match(recorder, /archive \{task_slug\} --quick --json/);
+  assert.match(recorder, /timeout: 600000/);
+  assert.match(recorder, /journal_path[^\n]*ignored in docs_repo mode/);
+  const skill = readFileSync(fileURLToPath(new URL("../../../plugins/sdlc/skills/pipeline-orchestrator/SKILL.md", import.meta.url)), "utf8");
+  const step5b = skill.slice(skill.indexOf("### Step 5b"), skill.indexOf("### Step 6"));
+  assert.match(step5b, /timeout: 600000/);
+  const land = readFileSync(fileURLToPath(new URL("../../../plugins/sdlc/commands/land.md", import.meta.url)), "utf8");
+  assert.match(land, /\| `\/sdlc:land archive \[<slug>\][^`]*` \| `archive /);
+  assert.match(land, /## Retrying the run archive/);
+});
+
+test("a symlink in the archived run dir is replaced, never written through", async () => {
+  const b = "feat/sl";
+  await setup([b]);
+  const dir = sealedRun(b, "sl");
+  assert.equal((await archive(["sl"], wtOf(b))).code, 0);
+  const outside = join(fx.root, "outside.md");
+  writeFileSync(outside, "keep me\n");
+  const team = teamClone("docs-team");
+  const run = join(team, "sdlc", "runs", "2026-11-30-sl");
+  rmSync(join(run, "01-analysis.md"));
+  symlinkSync(outside, join(run, "01-analysis.md"));
+  teamPush(team, "docs: symlink");
+  writeFileSync(join(dir, "01-analysis.md"), "fresh\n");
+  const r = await archive(["sl"], wtOf(b));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(readFileSync(outside, "utf8"), "keep me\n");
+  assert.equal(onMain("sdlc/runs/2026-11-30-sl/01-analysis.md"), "fresh");
 });

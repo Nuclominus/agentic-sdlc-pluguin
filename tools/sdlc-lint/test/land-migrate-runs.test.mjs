@@ -120,7 +120,7 @@ test("runs moved to sdlc/runs/<date>-<slug> with run.md", async () => {
   const fm = frontmatter(onMain("sdlc/runs/2026-10-05-add-billing/run.md"));
   assert.equal(fm.slug, "add-billing");
   assert.equal(String(fm.date), "2026-10-05");
-  assert.equal(fm.status, "sealed");
+  assert.equal(fm.status, "migrated");
   assert.equal(fm.phases, 2);
   assert.equal(String(frontmatter(onMain("sdlc/runs/2026-09-12-fix-crash/run.md")).date), "2026-09-12");
   assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/01-analysis.md"), "facts of add-billing");
@@ -308,6 +308,16 @@ test("a journal without parsed entries but with a body is kept", async () => {
   const r = await migrate(["--apply"]);
   assert.equal(r.code, 0, r.text);
   assert.equal(r.result.journal.action, "keep");
+  assert.ok(hasOnMain("pipeline/_journal.md"));
+});
+
+test("a journal with neither entries nor --- delimiters but with text is kept", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  journalOnMain("# SDLC Run Journal\n\nA hand-kept log, never in the entry format.\nfix-crash shipped on Friday.\n");
+  const dry = await migrate([]);
+  assert.equal(dry.result.journal.action, "keep");
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
   assert.ok(hasOnMain("pipeline/_journal.md"));
 });
 
