@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { projectContext, runGit } from "./git.mjs";
 import { LOCK_NAME, isStale } from "./lock.mjs";
-import { stageLabel, docsPushedStage, codeNotPushed } from "./guards.mjs";
+import { stageLabel, docsPushedStage, codeNotPushed, unsealedRuns } from "./guards.mjs";
 import { listStates, stateKey, STAGES, LOCAL_LANDING } from "./state.mjs";
 import { prStatus, defaultExec, failFast } from "./pr.mjs";
 
@@ -13,14 +13,17 @@ const HIDDEN = ["cleaned", "abandoned"];
 const NO_PR_YET = ["setup", "in-progress", "docs-committed"];
 const DERIVABLE = ["docs-committed", "pr-open", "awaiting-decision", ...LOCAL_LANDING, "docs-pushed"];
 const DOCS_DONE = ["docs-pushed", "code-pushed", "landed", "cleaned"];
-const RETRYABLE = ["awaiting-decision", "failed"];
 const PR_STATES = ["OPEN", "MERGED", "CLOSED"];
 const UNKNOWN_HINT = "gh unavailable, not authenticated, or offline";
-const BLOCKING_NOTE = "docs may already be on main, code not landed — blocks other lands; abandon is closed";
+const BLOCKING_NOTE = {
+  certain: "docs already on main, code not landed — blocks other lands; abandon is closed",
+  likely: "docs may already be on main, code not landed — likely blocks other lands; abandon may be refused",
+};
+const RUN_FREE = ["landed", "cleaned", "abandoned", "code-pushed"];
 const COLUMNS = ["branch", "stage", "runs", "docs↑", "PR", "next"];
 
 const resumeAt = (s) => (s.stage === "failed" ? s.failed_at : s.stage);
-const blocksOthers = (s) => docsPushedStage(s) || (codeNotPushed(s) && Boolean(s.docs_published));
+const blockKind = (s) => (docsPushedStage(s) ? "certain" : codeNotPushed(s) && s.docs_published ? "likely" : null);
 const isLandAction = (a) => /(^|then )\/sdlc:land (?!cleanup )/.test(a);
 
 export const normaliseNext = (text) => String(text).replace(/(^|then )land (?=\S)/g, "$1/sdlc:land ");
@@ -57,14 +60,31 @@ function prRef(pr) {
   return pr && typeof pr === "object" ? { url: pr.url ?? null, number: pr.number ?? null } : null;
 }
 
+const sameUrl = (a, b) => a.toLowerCase().replace(/\/+$/, "") === b.toLowerCase().replace(/\/+$/, "");
+
 function otherPr(ref, pr) {
   if (!ref || !pr || !PR_STATES.includes(pr.state)) return false;
-  return (ref.number != null && pr.number != null && ref.number !== pr.number) || Boolean(ref.url && pr.url && ref.url !== pr.url);
+  if (ref.number != null && pr.number != null) return ref.number !== pr.number;
+  return Boolean(ref.url && pr.url && !sameUrl(ref.url, pr.url));
 }
 
-function nextActionOf(s, derived) {
+function currentError(s) {
+  const le = s.last_error;
+  if (!le || !["failed", "awaiting-decision"].includes(s.stage)) return false;
+  if (s.stage === "failed") return true;
+  const at = Date.parse(le.at);
+  return !(s.history ?? []).some((h) => Date.parse(h.at) > at);
+}
+
+function openRunsOf(s) {
+  if (!s.worktree || RUN_FREE.includes(resumeAt(s)) || !existsSync(s.worktree)) return [];
+  return unsealedRuns(s.worktree);
+}
+
+function nextActionOf(s, { derived, openRuns, errorCurrent }) {
+  if (openRuns.length) return `finish or seal run(s) ${openRuns.join(", ")} in ${s.worktree}`;
   if (derived) return `/sdlc:land ${s.branch} --docs-only`;
-  if (RETRYABLE.includes(s.stage) && s.last_error?.next_action) return normaliseNext(s.last_error.next_action);
+  if (errorCurrent && s.last_error.next_action) return normaliseNext(s.last_error.next_action);
   switch (s.stage) {
     case "setup":
     case "in-progress":
@@ -93,7 +113,8 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
   const lock = readLock(commonDir);
   const gh = failFast(exec);
   const states = listStates(commonDir).filter((s) => !s.corrupt);
-  const blocker = states.find(blocksOthers);
+  const blocker = states.find((s) => blockKind(s) === "certain") ?? states.find((s) => blockKind(s) === "likely");
+  const blockedBy = blocker && blockKind(blocker);
   return states
     .filter((s) => (branch ? s.branch === branch : all || !HIDDEN.includes(s.stage)))
     .map((s) => {
@@ -102,13 +123,19 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
       const mismatch = otherPr(pr_ref, live) ? live : null;
       const pr = mismatch ? null : live;
       const derived = pr?.state === "MERGED" && DERIVABLE.includes(resumeAt(s)) ? "pr-merged-externally" : null;
-      const note = blocksOthers(s) ? BLOCKING_NOTE : null;
-      const proposed = nextActionOf(s, derived);
+      const kind = blockKind(s);
+      const openRuns = openRunsOf(s);
+      const errorCurrent = currentError(s);
+      const proposed = nextActionOf(s, { derived, openRuns, errorCurrent });
+      const blocked = Boolean(blocker && !kind && isLandAction(proposed));
+      const finish = `finish /sdlc:land ${blocker?.branch} first`;
       return {
-        ...s, pr, pr_ref, pr_mismatch: mismatch ? (mismatch.url ?? `#${mismatch.number}`) : null, derived, note,
+        ...s, pr, pr_ref, pr_mismatch: mismatch ? (mismatch.url ?? `#${mismatch.number}`) : null, derived,
+        note: kind ? BLOCKING_NOTE[kind] : null, openRuns, last_error_current: errorCurrent,
         lock: lock && (lock.corrupt || lock.branch === s.branch) ? lock : null,
         docsAhead: docsAheadOf(cfg, s),
-        nextAction: blocker && !note && isLandAction(proposed) ? `finish /sdlc:land ${blocker.branch} first` : proposed,
+        nextAction: !blocked ? proposed : blockedBy === "likely" ? `likely blocked: ${finish}` : finish,
+        ...(blocked && blockedBy === "likely" ? { blockedLand: proposed } : {}),
       };
     });
 }
@@ -152,6 +179,7 @@ export function renderHandoff(row) {
   const worktree = row.worktree ? `${row.worktree}${existsSync(row.worktree) ? "" : " (removed)"}` : "none recorded";
   const stands = [`Branch \`${row.branch}\` is at \`${stageLabel(row)}\`.`, `Worktree: ${worktree}`];
   if (row.note) stands.push(`Note: ${row.note}.`);
+  if (row.openRuns?.length) stands.push(`Open run(s): ${row.openRuns.join(", ")} — finish or seal them before landing.`);
   if (row.derived) stands.push(`Derived status: ${row.derived} (the PR is merged but the stage precedes landed).`);
   if (row.lock?.corrupt) stands.push(`Merge lock: ${UNREADABLE_LOCK}.`);
   else if (row.lock) stands.push(`Holds the merge lock (${holderText(row.lock)}).`);
@@ -160,10 +188,11 @@ export function renderHandoff(row) {
   if (row.stage === "abandoned") stage.push("The branch was abandoned.");
   const le = row.last_error;
   if (le) {
+    const current = row.last_error_current;
     const repeated = row.stage === "failed" && le.reason === row.reason;
     const why = repeated ? "." : `: ${le.reason ?? "no reason recorded"}`;
-    stage.push(`Last land attempt failed at step \`${le.step ?? "unknown"}\`${le.at ? ` (${le.at})` : ""}${why}`);
-    if (le.next_action) stage.push(`Its next step: ${normaliseNext(le.next_action)}`);
+    stage.push(`${current ? "Last" : "Earlier"} land attempt failed at step \`${le.step ?? "unknown"}\`${le.at ? ` (${le.at})` : ""}${why}`);
+    if (current && le.next_action) stage.push(`Its next step: ${normaliseNext(le.next_action)}`);
   }
   const runs = (row.runs ?? []).length ? row.runs.map((r) => `- ${r}`) : ["No runs recorded."];
   return `${[
@@ -172,7 +201,7 @@ export function renderHandoff(row) {
     "## Runs", ...runs, "",
     "## Pull request", ...prLines(row), "",
     "## Merge stage", ...stage, "",
-    "## Next step", row.nextAction,
+    "## Next step", row.nextAction, ...(row.blockedLand ? [`If you insist: ${row.blockedLand}`] : []),
   ].join("\n")}\n`;
 }
 

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext } from "./git.mjs";
@@ -6,7 +6,7 @@ import { loadDocsRepoConfig } from "./config.mjs";
 import { readState, writeState, listStates, transition, LOCAL_LANDING, IllegalTransition } from "./state.mjs";
 import { acquireLock, stillHeld } from "./lock.mjs";
 import { Refusal, LockBusy, cleanupBranch, docsLosses, codeLosses } from "./retire.mjs";
-import { stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
+import { stageLabel, docsPushedStage, codeNotPushed, docsShas, unsealedRuns } from "./guards.mjs";
 import {
   StepFailed, integrationOf, isAncestor, hasCommit, prepareIntegration, resetIntegration, fetchCode, fetchDocs, resetCode,
   deliverDocs, mergeDocs, mergeCode, bump, pushDocs, pushCode,
@@ -25,15 +25,6 @@ export class LandFailed extends Refusal {
 const refuse = (msg) => new Refusal(msg);
 const isRepo = (dir) => existsSync(join(dir, ".git"));
 const hasRef = (cwd, ref) => runGit(["show-ref", "--verify", "--quiet", ref], { cwd }).code === 0;
-
-function unsealedRuns(wt) {
-  const plans = join(wt, "docs", "plans");
-  if (!existsSync(plans)) return [];
-  return readdirSync(plans, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && existsSync(join(plans, d.name, ".checkpoint")) && !existsSync(join(plans, d.name, ".checkpoint", "_sealed")))
-    .map((d) => d.name)
-    .sort();
-}
 
 function docsSource(cfg, state, branch) {
   const local = join(state.worktree, state.docs_path);

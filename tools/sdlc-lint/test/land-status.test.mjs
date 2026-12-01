@@ -145,6 +145,45 @@ test("defaultExec: a command that outlives the timeout yields an error, and prSt
   assert.deepEqual(prStatus("b", { cwd: fx.clone, exec: () => r }), { state: "UNKNOWN" });
 });
 
+test("collectStatus: PR identity compares numbers when both are known, otherwise normalised urls", () => {
+  seed("feat/a", { pr: { url: "https://x/pull/5", number: 5 } });
+  seed("feat/b", { pr: { url: "https://x/pull/7/", number: null } });
+  const byBranch = { "feat/a": { number: 5, url: "https://X/pull/5/" }, "feat/b": { number: 7, url: "https://X/PULL/7" } };
+  const exec = (c, a) => ({ status: 0, stderr: "", stdout: JSON.stringify({ state: "MERGED", statusCheckRollup: [], ...byBranch[a[2]] }) });
+  const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec }).map((r) => [r.branch, r]));
+  for (const b of ["feat/a", "feat/b"]) {
+    assert.equal(rows[b].pr?.state, "MERGED");
+    assert.equal(rows[b].derived, "pr-merged-externally");
+  }
+});
+
+test("collectStatus: gh calls stop early only after a missing gh or a timeout", () => {
+  for (const b of ["a", "b", "c"]) seed(b);
+  const failing = (code) => {
+    let calls = 0;
+    const exec = () => { calls += 1; return { status: null, stdout: "", stderr: "", error: Object.assign(new Error(code), { code }) }; };
+    collectStatus({ cwd: fx.clone, exec });
+    return calls;
+  };
+  assert.equal(failing("ENOENT"), 1);
+  assert.equal(failing("ETIMEDOUT"), 1);
+  assert.equal(failing("ENOBUFS"), 3);
+});
+
+test("collectStatus: an open run blocks the land offer; the next action says to finish or seal it", () => {
+  seed("feat/a", { stage: "pr-open" });
+  seed("feat/gone", { stage: "pr-open", worktree: join(fx.root, "nowhere") });
+  const plans = join(fx.clone, "docs", "plans");
+  mkdirSync(join(plans, "run-open", ".checkpoint"), { recursive: true });
+  mkdirSync(join(plans, "run-done", ".checkpoint", "_sealed"), { recursive: true });
+  const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: noPr }).map((r) => [r.branch, r]));
+  assert.deepEqual(rows["feat/a"].openRuns, ["run-open"]);
+  assert.equal(rows["feat/a"].nextAction, `finish or seal run(s) run-open in ${fx.clone}`);
+  assert.match(renderHandoff(rows["feat/a"]), /Open run\(s\): run-open/);
+  assert.deepEqual(rows["feat/gone"].openRuns, []);
+  assert.equal(rows["feat/gone"].nextAction, "/sdlc:land feat/gone");
+});
+
 test("collectStatus: merged PR on a landed branch is not derived", () => {
   seed("feat/a", { stage: "landed" });
   const [row] = collectStatus({ cwd: fx.clone, exec: ghJson({ state: "MERGED" }) });
@@ -193,7 +232,10 @@ test("collectStatus: land's CLI-form next_action is normalised only where it sta
 test("collectStatus + renderHandoff: a land failure at awaiting-decision shows last_error and prefers its next action", () => {
   const docs = join(fx.clone, DOCS);
   const next = `resolve the conflict on docs branch a in ${docs} (rerun the pipeline or fix by hand), then land a`;
-  seed("a", { stage: "awaiting-decision", last_error: lastError("docs-merge", "CONFLICT (content): Merge conflict in x.md", next) });
+  seed("a", {
+    stage: "awaiting-decision", last_error: lastError("docs-merge", "CONFLICT (content): Merge conflict in x.md", next),
+    history: hist(["pr-open", "awaiting-decision", "2026-11-30T00:00:00.000Z"]),
+  });
   const [row] = collectStatus({ cwd: fx.clone, exec: noPr });
   const want = `resolve the conflict on docs branch a in ${docs} (rerun the pipeline or fix by hand), then /sdlc:land a`;
   assert.equal(row.nextAction, want);
@@ -204,10 +246,33 @@ test("collectStatus + renderHandoff: a land failure at awaiting-decision shows l
   assert.doesNotMatch(md, /then land a/);
 });
 
+const hist = (...steps) => steps.map(([from, to, at]) => ({ from, to, at }));
+
 test("collectStatus: a stale last_error never turns a pre-decision stage into a land", () => {
-  seed("a", { stage: "in-progress", last_error: lastError("docs-merge", "r", "land a") });
+  seed("a", {
+    stage: "in-progress", last_error: lastError("docs-merge", "r", "land a"),
+    history: hist(["pr-open", "awaiting-decision", "2026-11-30T00:00:00.000Z"], ["awaiting-decision", "in-progress", "2026-12-01T01:00:00.000Z"]),
+  });
   const [row] = collectStatus({ cwd: fx.clone, exec: noPr });
   assert.equal(row.nextAction, `run the pipeline in ${fx.clone}`);
+  assert.match(renderHandoff(row), /Earlier land attempt failed at step `docs-merge`/);
+});
+
+test("collectStatus: last_error older than the latest transition is shown as earlier and its next step is not used", () => {
+  seed("a", {
+    stage: "awaiting-decision", last_error: lastError("docs-merge", "CONFLICT", "resolve the conflict, then land a"),
+    history: hist(
+      ["pr-open", "awaiting-decision", "2026-11-30T00:00:00.000Z"],
+      ["awaiting-decision", "in-progress", "2026-12-01T01:00:00.000Z"],
+      ["in-progress", "awaiting-decision", "2026-12-01T02:00:00.000Z"],
+    ),
+  });
+  const [row] = collectStatus({ cwd: fx.clone, exec: noPr });
+  assert.equal(row.nextAction, "/sdlc:land a");
+  const md = renderHandoff(row);
+  assert.match(md, /Earlier land attempt failed at step `docs-merge`/);
+  assert.doesNotMatch(md, /Last land attempt/);
+  assert.doesNotMatch(md, /Its next step/);
 });
 
 test("collectStatus: default hides cleaned and abandoned, keeps landed; --all shows everything", () => {
@@ -257,7 +322,7 @@ test("collectStatus: a branch with docs on main but code not landed blocks the o
   let calls = 0;
   const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: () => { calls += 1; return noPr(); } }).map((r) => [r.branch, r]));
   assert.equal(rows.x.nextAction, "/sdlc:land x");
-  assert.equal(rows.x.note, "docs may already be on main, code not landed — blocks other lands; abandon is closed");
+  assert.equal(rows.x.note, "docs already on main, code not landed — blocks other lands; abandon is closed");
   assert.match(renderHandoff(rows.x), /blocks other lands/);
   assert.equal(rows.y.nextAction, "finish /sdlc:land x first");
   assert.equal(rows.y.note ?? null, null);
@@ -270,8 +335,10 @@ test("collectStatus: a published docs sha with code not pushed also blocks", () 
   seed("x", { ...failedAs("landing:gitlink-bumped", "docs-push", "docs push rejected", "land x"), docs_commit: "abc", docs_published: "abc" });
   seed("y", { stage: "pr-open" });
   const rows = Object.fromEntries(collectStatus({ cwd: fx.clone, exec: noPr }).map((r) => [r.branch, r]));
-  assert.match(rows.x.note, /blocks other lands/);
-  assert.equal(rows.y.nextAction, "finish /sdlc:land x first");
+  assert.equal(rows.x.note, "docs may already be on main, code not landed — likely blocks other lands; abandon may be refused");
+  assert.equal(rows.y.nextAction, "likely blocked: finish /sdlc:land x first");
+  assert.equal(rows.y.blockedLand, "/sdlc:land y");
+  assert.match(renderHandoff(rows.y), /If you insist: \/sdlc:land y/);
 });
 
 test("renderStatus: fixed columns for two rows, null docsAhead shown as a dash", () => {

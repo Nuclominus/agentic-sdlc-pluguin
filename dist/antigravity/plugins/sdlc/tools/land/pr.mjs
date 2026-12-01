@@ -3,8 +3,10 @@ import { spawnSync } from "node:child_process";
 export const GH_TIMEOUT_MS = 10000;
 
 export function defaultExec(cmd, args, { cwd, timeout = GH_TIMEOUT_MS } = {}) {
-  return spawnSync(cmd, args, { cwd, encoding: "utf8", timeout, killSignal: "SIGKILL" });
+  return spawnSync(cmd, args, { cwd, encoding: "utf8", timeout, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 });
 }
+
+const UNREACHABLE = new Set(["ENOENT", "ETIMEDOUT"]);
 
 export function failFast(exec) {
   let down = null;
@@ -14,10 +16,10 @@ export function failFast(exec) {
     try {
       r = exec(cmd, args, opts);
     } catch (e) {
-      down = e;
+      if (UNREACHABLE.has(e?.code)) down = e;
       throw e;
     }
-    if (r?.error) down = r.error;
+    if (UNREACHABLE.has(r?.error?.code)) down = r.error;
     return r;
   };
 }

@@ -33,9 +33,13 @@ names it.
 ## Landing a branch
 
 1. Run `status <branch> --handoff` and show it. Its first line names the stage.
-2. If the stage is `setup`, `in-progress`, `landed`, `cleaned` or `abandoned`, do not offer landing:
-   point at the handoff's next step and stop. If the next step reads `finish /sdlc:land <other>
-   first`, `land` would refuse: say so and offer to land `<other>` instead.
+2. Do not offer landing, and never run `mark`, when the stage is `setup`, `in-progress`, `landed`,
+   `cleaned` or `abandoned`, or when the handoff lists `Open run(s)` (`land` refuses an unsealed
+   run, and a `mark` would leave the run's own stage updates illegal). Point at the handoff's next
+   step and stop. If the next step reads `finish /sdlc:land <other> first`, `land` will refuse:
+   say so and offer to land `<other>` instead. If it reads `likely blocked: finish /sdlc:land
+   <other> first`, say `land` will likely refuse, offer to land `<other>` first, and continue with
+   the handoff's `If you insist:` command only when the user insists.
 3. Otherwise ask the user to confirm landing. Do not run `land` (or the `mark` below) without a yes.
 4. If the stage is `docs-committed` or `pr-open`, first run
    `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> awaiting-decision --json`; `land`
