@@ -146,9 +146,10 @@ Then do exactly three things:
    that fails schema validation, a `--stack=NAME` no installed foundation declares, a
    `block`-policy dependency, or a docs-repo run started where it cannot run (the main checkout, a
    detached HEAD, a land state that refuses a run or records another worktree, a `docs/plans` that
-   is a symlink, resolves outside the task worktree or is not git-ignored; ADR-0044, skipped under
-   `--dry-run`) — all of which are the user's to fix. This is the whole degraded path; there is
-   deliberately no fallback procedure, because a second implementation of resolution is exactly what
+   is a symlink, resolves outside the task worktree, is tracked or is not git-ignored; ADR-0044,
+   skipped under `--dry-run`) — all of which are the user's to fix. This is the whole degraded
+   path; there is deliberately no fallback procedure, because a second implementation of
+   resolution is exactly what
    [ADR-0019](../../../../.brain/decisions/ADR-0019-the-run-start-is-one-command.md) removed.
 
 #### 0-blocks. Where each agent's blocks come from — `plan_file`, or the plan itself
@@ -261,7 +262,7 @@ that status is available to a wrapper script, but it is not the hosting session'
 | `headless` | `CONTEXT.headless_mode` | every headless rule |
 | `worktree_guard.active` | `CONTEXT.worktree_guard` *(**Step 2a**)* | Step 2a rules, 3b-1 trailer, Step 5, Step 6 |
 | `brief` | `CONTEXT.brief` — `null`, or `{path, title, slug, narrative_language}` | Output language policy, Step 2 items 1 and 3 |
-| `docs_repo` | `CONTEXT.docs_repo` — `null` (off), or `{enabled, path, branch, stage, worktree, worktrees_dir, managed, in_main_checkout, can_start_run, plans_outside, plans_ignored, state_worktree, rules}` *(**ADR-0044**)* | Step 2 item 2b, 3b-1 trailer, documentation phase, Step 5, Step 6b |
+| `docs_repo` | `CONTEXT.docs_repo` — `null` (off), or `{enabled, path, branch, stage, worktree, worktrees_dir, managed, in_main_checkout, can_start_run, plans_outside, plans_ignored, plans_tracked, state_worktree, rules}` *(**ADR-0044**)* | Step 2 item 2b, 3b-1 trailer, documentation phase, Step 5, Step 6b |
 
 In docs repo mode an active worktree guard halts the resolve (ADR-0044 D31), so a docs-repo run
 never carries one.
@@ -310,7 +311,8 @@ with a new number is the defect.
 With `plan.docs_repo` set, a dry run runs no land command and the resolver skips its docs-repo
 HALTs. After the preview, say in one line what a real run would do, read from the plan values
 alone: halt (`in_main_checkout`, a `null` `branch`, `can_start_run.ok` false, a non-null
-`state_worktree` or `plans_outside`, `plans_ignored` false, or an active `worktree_guard`), else adopt (`managed` false) and mark `in-progress`.
+`state_worktree` or `plans_outside`, `plans_tracked` true, `plans_ignored` false, or an active
+`worktree_guard`), else adopt (`managed` false) and mark `in-progress`.
 
 `cap_estimate` (`within` | `exceeds`) is a verdict on the *pre-run estimate*. It is deliberately not
 `cap_status`, which Step 5 records for what enforcement actually did.
@@ -373,7 +375,7 @@ since: 2026-07-06
 2b. **Docs repo mode** (ADR-0044) — only when `CONTEXT.docs_repo` is set. `<branch>` below is
    `CONTEXT.docs_repo.branch`. The run-start HALTs (main checkout, detached HEAD, a land state that
    refuses a run or records another worktree, a symlinked `docs/plans`, one outside the task
-   worktree or one not git-ignored on this branch — D31) already happened in Step 0's resolve,
+   worktree, tracked or not git-ignored on this branch — D31) already happened in Step 0's resolve,
    which exits non-zero with the reason in `halt`; nothing here re-checks them. After item 1's clock:
    - When `managed` is `false`, adopt this worktree; on success set `CONTEXT.docs_repo.managed = true`
      and set `CONTEXT.docs_repo.stage = "setup"` (the stage `setup --adopt` leaves), and
@@ -1950,8 +1952,9 @@ cleanup removes this worktree. Skipped under `--dry-run`.
 1. **Close the stage.** When the run completed (not aborted or halted) and no `awaiting-decision`
    mark succeeded this run (a recipe with no documentation phase, a resume, an interruption between
    marks), run the mark below. A refusal is a `WARN: docs_repo mark refused: {error}` line. When
-   this run made no `pr-open` mark and `docs/plans/{task_slug}/05-pr.md` holds a PR URL
-   (`https://…/pull/N`), first run `mark <branch> pr-open --pr <url> --json` (skip it when the
+   this run made no `pr-open` mark and `docs/plans/{task_slug}/05-pr.md` has a `PR_URL:` line, or a
+   `https://github.com/<owner>/<repo>/pull/N` URL whose `<owner>/<repo>` equals
+   `gh repo view --json nameWithOwner` (never any other `/pull/N` in the body), first run `mark <branch> pr-open --pr <url> --json` (skip it when the
    stage is `setup`, where it is illegal) and add `--pr <url>` to the mark below. Skip this whole
    item after a rejected code push (the documentation phase's `PUSH_REJECTED` line), and print
    `⚠️ docs_repo: rejected code push — {PUSH_REJECTED}; push the branch, then /sdlc:land <branch>`

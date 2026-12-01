@@ -50,9 +50,12 @@ function probeDocsRepo(cwd) {
   try {
     const ctx = projectContext(cwd);
     if (!ctx.mainRoot) return { docsRepo: null, warnings };
+    let raw = "";
+    try { raw = readFileSync(join(ctx.mainRoot, PROJECT_DIR, "sdlc.local.yaml"), "utf8"); } catch {}
+    const declared = /^docs_repo\s*:/m.test(raw);
     const cfg = loadDocsRepoConfig(ctx.mainRoot);
     warnings.push(...cfg.warnings.map((m) => `WARN: docs_repo: ${m}`));
-    if (!cfg.enabled) return { docsRepo: null, warnings };
+    if (!cfg.enabled) return { docsRepo: null, warnings, declared };
     const worktree = realOr(ctx.worktreeRoot);
     const head = runGit(["symbolic-ref", "--short", "HEAD"], { cwd: ctx.worktreeRoot });
     const branch = head.code === 0 && head.stdout ? head.stdout : null;
@@ -67,13 +70,13 @@ function probeDocsRepo(cwd) {
     if (unreadable) warnings.push(`WARN: docs_repo: land state unreadable (${unreadable})`);
     const p = cfg.path;
     const outside = plansOutside(worktree);
-    const plansTracked = Boolean(outside && runGit(["ls-files", "--", "docs/plans"], { cwd: worktree }).stdout);
     return {
-      plansTracked,
+      declared,
       docsRepo: {
         enabled: true, path: p, branch, stage: state?.stage ?? null, worktree, worktrees_dir: cfg.worktreesDir, managed,
         in_main_checkout: cmp(worktree) === cmp(realOr(ctx.mainRoot)), can_start_run: canStart,
         plans_outside: outside, plans_ignored: isDirIgnored(worktree, "docs/plans"),
+        plans_tracked: Boolean(runGit(["ls-files", "--", "docs/plans"], { cwd: worktree }).stdout),
         state_worktree: live && state.worktree && !managed ? state.worktree : null,
         rules: `Docs repo: commit documentation only in ${worktree}/${p} on branch ${branch ?? "(detached)"} as 'docs: <slug>' commits (docs main branch: ${cfg.remote}/${cfg.mainBranch}; code base branch: ${cfg.remote}/${cfg.baseBranch}); never push the docs branch. Stage code with git -C "${worktree}" add -A -- . ':(exclude)${p}'; never commit the ${p} gitlink.`,
       },
@@ -85,7 +88,7 @@ function probeDocsRepo(cwd) {
   }
 }
 
-function docsRepoStartHalt(docsRepo, guard, slug, { plansTracked = false } = {}) {
+function docsRepoStartHalt(docsRepo, guard, slug) {
   if (!docsRepo) return null;
   if (docsRepo.in_main_checkout) {
     const branch = `feat/${slug || "<task-slug>"}`;
@@ -105,9 +108,12 @@ function docsRepoStartHalt(docsRepo, guard, slug, { plansTracked = false } = {})
   const outside = docsRepo.plans_outside ?? (guard?.active ? guard.plans_real : null);
   if (outside) {
     const head = "⛔ docs_repo: docs/plans must be a plain git-ignored directory in the task worktree (D31)";
-    return plansTracked
+    return docsRepo.plans_tracked
       ? `${head}; here it is tracked by git and resolves to ${outside} (the legacy committed layout).\n   Run /sdlc:doctor to migrate it, then re-run.`
       : `${head}; here it resolves to ${outside}.\n   Replace the docs/plans link with a plain directory, then re-run.`;
+  }
+  if (docsRepo.plans_tracked) {
+    return `⛔ docs_repo: docs/plans is tracked by git on ${docsRepo.branch} (D31): run records must never be committed.\n   Remove them from the branch with git rm -r --cached docs/plans and commit, or run /sdlc:doctor for the legacy layout.`;
   }
   if (!docsRepo.plans_ignored) {
     return `⛔ docs_repo: add /docs/plans/ to .gitignore on ${docsRepo.branch} (D31): run records must never be committed.`;
@@ -740,7 +746,7 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   const docsRepo = probe.docsRepo;
   const parseReported = prints.some((l) => l.startsWith(`⚠️ Failed to parse ${PROJECT_DIR}/sdlc.local.yaml`));
   // Without this a project with no docs_repo would see its yaml parse failure twice.
-  warnAll(parseReported ? probe.warnings.filter((m) => !m.includes("could not be parsed")) : probe.warnings);
+  warnAll(parseReported && !probe.declared ? probe.warnings.filter((m) => !m.includes("could not be parsed")) : probe.warnings);
   if (docsRepo) {
     const where = docsRepo.in_main_checkout ? "main checkout" : "worktree";
     prints.push(`📚 Docs repo: ${docsRepo.path} · branch ${docsRepo.branch ?? "detached"} · stage ${docsRepo.stage ?? "none"} · ${docsRepo.managed ? "managed" : "unmanaged"} ${where}`);
@@ -748,7 +754,7 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   const worktreeGuard = detectWorktreeGuard(cwd);
   // A blocking dependency keeps its machine-readable halt, reported by the final return.
   if (!flag(args, "--dry-run") && !deps.abort) {
-    const docsHalt = docsRepoStartHalt(docsRepo, worktreeGuard, startSlug(brief, rawArgs), { plansTracked: probe.plansTracked });
+    const docsHalt = docsRepoStartHalt(docsRepo, worktreeGuard, startSlug(brief, rawArgs));
     if (docsHalt) return { plan: null, prints, warnings, halt: docsHalt };
   }
   const guardPrint = renderWorktreeGuardPrint(worktreeGuard);

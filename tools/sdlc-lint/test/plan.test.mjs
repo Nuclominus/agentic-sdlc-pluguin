@@ -977,6 +977,7 @@ test("a managed worktree reports docs_repo.managed and keeps the guard (inactive
     assert.match(dr.rules, /origin\/main/);
     assert.match(dr.rules, /code base branch: origin\/main/);
     assert.equal(dr.plans_ignored, true);
+    assert.equal(dr.plans_tracked, false);
     assert.equal(dr.state_worktree, null);
     assert.equal(plan.worktree_guard.active, false);
     assert.ok(prints.some((l) => /^📚 Docs repo: docs-site · branch feat-x · stage in-progress · managed worktree$/.test(l)), prints.join("\n"));
@@ -1004,6 +1005,18 @@ test("a project without docs_repo sees no docs_repo lines, even with a malformed
     assert.ok(bad.prints.some((l) => l.startsWith("⚠️ Failed to parse .sdlc/sdlc.local.yaml")), bad.prints.join("\n"));
     assert.ok(!bad.prints.some((l) => l.startsWith("📚") || l.includes("WARN: docs_repo")), bad.prints.join("\n"));
     assert.equal(bad.plan.docs_repo, null);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("a docs_repo project with a yaml typo keeps exactly one docs_repo parse warning (R72 N2)", () => {
+  const w = world();
+  try {
+    mkdirSync(join(w.proj, ".sdlc"), { recursive: true });
+    writeFileSync(join(w.proj, ".sdlc", "sdlc.local.yaml"), "docs_repo:\n  path: docs-site\ncost_cap: [oops\n");
+    const { plan, prints } = resolvePlan({ cwd: w.proj, args: "", env: w.env });
+    assert.equal(plan.docs_repo, null);
+    assert.ok(prints.some((l) => l.startsWith("⚠️ Failed to parse .sdlc/sdlc.local.yaml")), prints.join("\n"));
+    assert.equal(prints.filter((l) => /^WARN: docs_repo: .*could not be parsed.*docs_repo disabled/.test(l)).length, 1, prints.join("\n"));
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
 
@@ -1192,6 +1205,25 @@ test("docs_repo halts when docs/plans is not git-ignored on the worktree's branc
     const dry = d.plan(d.wt, "--dry-run");
     assert.equal(dry.halt, null);
     assert.equal(dry.plan.docs_repo.plans_ignored, false);
+  } finally { d.done(); }
+});
+
+test("docs_repo halts when run records under docs/plans are tracked on the branch, even if ignored (R72)", () => {
+  const d = docsFixture();
+  try {
+    d.state();
+    mkdirSync(join(d.wt, "docs", "plans", "old-run"), { recursive: true });
+    writeFileSync(join(d.wt, "docs", "plans", "old-run", "_brief.md"), "old\n");
+    d.fx.git(d.wt, "add", "-f", "docs/plans/old-run/_brief.md");
+    d.fx.git(d.wt, "commit", "-q", "-m", "legacy: tracked run record");
+    const { plan, halt } = d.plan(d.wt, "Add dark mode");
+    assert.equal(plan, null);
+    assert.match(halt, /^⛔ docs_repo: docs\/plans is tracked by git on feat-x \(D31\)/);
+    assert.ok(halt.includes("git rm -r --cached docs/plans") && halt.includes("/sdlc:doctor"), halt);
+    const dry = d.plan(d.wt, "--dry-run");
+    assert.equal(dry.halt, null);
+    assert.equal(dry.plan.docs_repo.plans_tracked, true);
+    assert.equal(dry.plan.docs_repo.plans_ignored, true);
   } finally { d.done(); }
 });
 

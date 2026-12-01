@@ -236,7 +236,7 @@ test("document-writer's docs-repo flow survives re-runs and rejected pushes (R69
   assert.doesNotMatch(text, /log -F --grep/, "N1: no fixed-string grep");
   assert.match(text, /Run <slug>/, "I1: per-run comment heading");
   assert.match(text, /--body-file "<worktree>\/docs\/plans\//, "M4: absolute body file");
-  assert.match(text, /\(cd "<worktree>" && gh pr view <docs_repo_branch> --json state,url\)/, "M4: gh runs with repo context");
+  assert.match(text, /\(cd "<worktree>" && gh pr view <docs_repo_branch> --json state,url,headRefOid\)/, "M4: gh runs with repo context");
   assert.match(text, /push is rejected/, "N2");
 });
 
@@ -284,4 +284,16 @@ test("the R71 review fixes are in the orchestrator and document-writer prose", (
   assert.match(s6b, /05-pr\.md/, "M5: the awaiting-decision path recovers the PR URL");
   assert.match(dw, /"<worktree>\/docs\/plans\/<run>\/"/, "M8: absolute run paths");
   assert.match(dw, /Write this run's summary to "<worktree>\/docs\/plans\/\{task_slug\}\/05-comment\.md"/, "M8: the comment file is written first");
+});
+
+test("the R72 fixes: no duplicate PR after a squash merge, a safe PR URL recovery", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  const dw = readFileSync(join(REPO, "plugins/sdlc/agents/document-writer.md"), "utf8");
+  const s6b = text.slice(text.indexOf("### Step 6b"), text.indexOf("## Base prompts per phase"));
+  assert.match(dw, /--json state,url,headRefOid/, "N1: the merged PR's head is read");
+  assert.match(dw, /rev-list --count <headRefOid>\.\.HEAD/, "N1: new commits are counted from the merged head");
+  assert.match(dw, /merge-base --is-ancestor HEAD <remote>\/<base>/, "N1: the ancestor check stays as a fast path");
+  assert.match(s6b, /has a `PR_URL:` line/, "N3: only a PR_URL line");
+  assert.match(s6b, /gh repo view --json nameWithOwner/, "N3: or a URL of this repository");
+  assert.doesNotMatch(s6b, /holds a PR URL\s+\(`https:\/\/…\/pull\/N`\)/, "N3: never any /pull/N in the body");
 });

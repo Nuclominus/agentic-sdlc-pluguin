@@ -86,7 +86,7 @@ Only when your per-call context carries `docs_repo_rules` (with `docs_repo_branc
 - **Run every `gh` command from the worktree**, as `(cd "<worktree>" && gh …)`, and pass body
   files by absolute path (`--body-file "<worktree>/docs/plans/{task_slug}/05-pr.md"`), so the
   repository and the file never depend on your shell's cwd.
-- **One PR per branch.** Run `(cd "<worktree>" && gh pr view <docs_repo_branch> --json state,url)`.
+- **One PR per branch.** Run `(cd "<worktree>" && gh pr view <docs_repo_branch> --json state,url,headRefOid)`.
   When `state` is `OPEN`:
   1. Push the code branch with `git -C "<worktree>" push origin <docs_repo_branch>` (never the
      submodule, never the base branch). **If the push is rejected**, skip steps 2 and 3, return
@@ -103,14 +103,16 @@ Only when your per-call context carries `docs_repo_rules` (with `docs_repo_branc
      `(cd "<worktree>" && gh pr comment <docs_repo_branch> --body-file "<worktree>/docs/plans/{task_slug}/05-comment.md")`.
   4. Return that PR's `url` as `PR_URL`.
 
-  When `state` is `MERGED`, check whether this run added code the merged PR does not carry:
-  `git -C "<worktree>" fetch <remote>`, then
-  `git -C "<worktree>" merge-base --is-ancestor HEAD <remote>/<base>` (`<remote>/<base>` is the
-  code base branch the rules name).
-  - Exit 0 (HEAD is already in the base branch): do not push, edit, comment or open a PR; return
+  When `state` is `MERGED`, check whether this run added code the merged PR does not carry. Run
+  `git -C "<worktree>" fetch <remote>`. Fast path: when
+  `git -C "<worktree>" merge-base --is-ancestor HEAD <remote>/<base>` exits 0 (`<remote>/<base>`
+  is the code base branch the rules name), there are no new commits. Otherwise count them from the
+  merged PR's head, because a squash or rebase merge never makes HEAD an ancestor of the base:
+  `git -C "<worktree>" rev-list --count <headRefOid>..HEAD`.
+  - No new commits (fast path, or a count of 0): do not push, edit, comment or open a PR; return
     the merged PR's `url` as `PR_URL` and add the line `PR_STATE: MERGED`. `land` finishes the
     docs side.
-  - Non-zero (new commits after the merge): push the code branch as in step 1 (a rejection is
+  - New commits (a count above 0): push the code branch as in step 1 (a rejection is
     reported the same way, with the merged PR's `url`) and open a new PR for it as in step 3,
     from the worktree. Return the new PR's URL as `PR_URL`.
 
