@@ -9,6 +9,7 @@
   "properties": {
     "task_slug": { "type": "string", "minLength": 1 },
     "workflow": { "type": "string", "minLength": 1 },
+    "policy": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "The orchestration policy the run started with (ADR-0045). --resume restores it instead of re-resolving active_policy." },
     "stack": { "type": "string" },
     "branch_name": { "type": "string", "minLength": 1 },
     "written_at": { "type": "string", "format": "date-time" },

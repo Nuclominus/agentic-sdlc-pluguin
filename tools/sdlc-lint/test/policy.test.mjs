@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Ajv from "ajv/dist/2020.js";
 import {
-  discoverPolicies, validatePolicy, resolvePolicyName, locatePolicy, checkRequiredPhases,
-  mergePolicy, applyPolicyToPhases, renderPolicyPrint, BUILTIN_DEFAULTS, DEFAULT_POLICY,
+  discoverPolicies, validatePolicy, resolvePolicyName, readRunPolicy, locatePolicy, checkPolicyName, checkRequiredPhases,
+  mergePolicy, applyPolicyToPhases, unenforcedKnobs, renderPolicyPrint, BUILTIN_DEFAULTS, DEFAULT_POLICY,
 } from "../../../plugins/sdlc/tools/resolve/policy.mjs";
 import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
 import { iterFiles } from "../../../plugins/sdlc/tools/resolve/fsglob.mjs";
@@ -265,4 +265,80 @@ test("standard prints nothing; any other policy prints one summary line", () => 
   assert.match(line, /^ {3}policy: goal \(project\) — review ≤5× blocks ≥low/);
   assert.match(line, /test ≤3× \(failing≤0, uncovered≤0, skipped≤0\)/);
   assert.match(line, /security loop ≤3× ≥low · qa ask · on cap ask · stall detection · cap ×2/);
+});
+
+// ---------------------------------------------------------------- review fixes
+
+test("a quoted --policy value resolves without its quotes", () => {
+  assert.equal(resolvePolicyName({ args: 'add x --policy="goal"' }).name, "goal");
+  assert.equal(resolvePolicyName({ args: "add x --policy='goal'" }).name, "goal");
+  assert.match(resolvePolicyName({ args: 'add x --policy=""' }).halt, /empty policy name/);
+});
+
+test("a resumed run keeps its policy ahead of active_policy, and a different --policy halts", () => {
+  assert.deepEqual(resolvePolicyName({ args: "--resume=x", activePolicy: "lenient", savedPolicy: "goal" }), { name: "goal", tier: "resume" });
+  assert.deepEqual(resolvePolicyName({ args: "--resume=x --policy=goal", savedPolicy: "goal" }), { name: "goal", tier: "--policy" });
+  assert.match(resolvePolicyName({ args: "--resume=x --policy=standard", savedPolicy: "goal" }).halt, /started with policy 'goal'/);
+});
+
+test("readRunPolicy reads _run.json.policy and tolerates its absence", () => {
+  const dir = scratch();
+  try {
+    assert.equal(readRunPolicy(dir), null, "no _run.json");
+    writeFileSync(join(dir, "_run.json"), JSON.stringify({ task_slug: "x", workflow: "w", resolved_phases: [] }));
+    assert.equal(readRunPolicy(dir), null, "a run from before policies");
+    writeFileSync(join(dir, "_run.json"), JSON.stringify({ task_slug: "x", workflow: "w", policy: "goal", resolved_phases: [] }));
+    assert.equal(readRunPolicy(dir), "goal");
+    writeFileSync(join(dir, "_run.json"), "{not json");
+    assert.equal(readRunPolicy(dir), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a policy file whose name differs from its file name is refused", () => {
+  assert.match(checkPolicyName({ file: "/p/strict.yaml", name: "strict", doc: { name: "goal" } }), /declares name 'goal'.*'strict'/);
+  assert.equal(checkPolicyName({ file: "/p/goal.yaml", name: "goal", doc: { name: "goal" } }), null);
+  assert.equal(checkPolicyName(locatePolicy(DEFAULT_POLICY, []).policy), null, "the built-in standard has no file");
+});
+
+test("requires_phases names the skip that removed a phase instead of suggesting the same workflow", () => {
+  const recipes = [{ name: "android-feature", doc: { phases: ["development", { name: "review" }, { parallel: ["security", "test"] }] } }];
+  const phases = ANDROID_FEATURE.filter((p) => p.name !== "review");
+  const halt = checkRequiredPhases({
+    policyName: "goal", required: ["review", "test"], phases, workflowName: "android-feature", recipes,
+    skipped: new Map([["review", "skip_phases"]]),
+  });
+  assert.match(halt, /which this run of workflow 'android-feature' does not include/);
+  assert.match(halt, /Skipped this run: review \(skip_phases\)/);
+  assert.doesNotMatch(halt, /Workflows that run them/);
+});
+
+test("requires_phases never offers the current workflow as the alternative", () => {
+  const recipes = [{ name: "w", doc: { phases: ["development", { name: "review" }] } }, { name: "other", doc: { phases: ["review"] } }];
+  const halt = checkRequiredPhases({ policyName: "g", required: ["review"], phases: [{ name: "development" }], workflowName: "w", recipes });
+  assert.match(halt, /Workflows that run them: other$/m);
+});
+
+test("security.min_severity with no gate on security is warned about, not silently dropped", () => {
+  const doc = { name: "x-y", security: { min_severity: "low" } };
+  const phases = [{ name: "business_analysis" }, { name: "security" }];
+  const { values } = mergePolicy({ doc, phases });
+  const r = applyPolicyToPhases(phases, { doc, values });
+  assert.ok(r.warnings.some((w) => /sets security\.min_severity but no phase in this workflow is gated on 'security'/.test(w)));
+});
+
+test("a knob aimed at a phase a skip removed says so", () => {
+  const doc = { name: "x-y", security: { mode: "loop" } };
+  const phases = [{ name: "development" }, { name: "qa" }];
+  const { values } = mergePolicy({ doc, phases });
+  const r = applyPolicyToPhases(phases, { doc, values, skipped: new Map([["security", "skip rule 'lightweight-no-db'"]]) });
+  assert.deepEqual(r.warnings, ["WARN: policy 'x-y' sets security.* but the 'security' phase is skipped this run (skip rule 'lightweight-no-db') — ignored"]);
+});
+
+test("unenforcedKnobs lists every set knob the orchestrator does not act on yet", () => {
+  assert.deepEqual(unenforcedKnobs({ name: "standard" }), []);
+  assert.deepEqual(unenforcedKnobs({ name: "x-y", review: { max_rounds: 4 }, security: { min_severity: "low" }, global: { cost_cap_multiplier: 2 } }), []);
+  assert.deepEqual(unenforcedKnobs(GOAL), [
+    "review.min_severity", "test.max_rounds", "test.require", "test.allow_waived",
+    "security.mode", "security.max_rounds", "qa.on_findings", "global.on_cap", "global.stall_detection",
+  ]);
 });

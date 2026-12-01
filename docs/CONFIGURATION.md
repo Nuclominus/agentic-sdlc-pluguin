@@ -59,17 +59,19 @@ review threshold and rounds, the test phase's exit condition, whether security l
 development, what QA does on a finding, and what happens on a cap or a stall (ADR-0045).
 
 ```yaml
-active_policy: goal     # default for this project; --policy=NAME on the command line wins
+active_policy: strict   # default for this project; --policy=NAME on the command line wins
 ```
 
-Precedence: `--policy=NAME` → `active_policy` → `standard`. `standard` sets nothing and is exactly
-the pre-policy behaviour. Policies are discovered from `plugins/*/policies/*.yaml` and from
+Precedence: `--policy=NAME` → `active_policy` → `standard`. A `--resume` keeps the policy the run
+started with (recorded in `.checkpoint/_run.json`); passing a different `--policy` there halts.
+`standard` sets nothing and is exactly the pre-policy behaviour. The core ships only `standard`
+for now, so any other name needs a policy file. Policies are discovered from `plugins/*/policies/*.yaml` and from
 `.sdlc/sdlc-policies/*.yaml`; a project file shadows a plugin one of the same name. Each knob
 resolves **policy → recipe → built-in default**:
 
 ```yaml
 # .sdlc/sdlc-policies/strict.yaml — every key optional; schema: schemas/policy.schema.json
-name: strict
+name: strict                        # must match the file name
 requires_phases: [review, test]     # refuse a recipe that does not run them
 review:   { max_rounds: 5, min_severity: low }        # Critical→critical, Important→high, Suggestion→low
 test:     { max_rounds: 3, require: { failing: 0, uncovered: 0, skipped: 0 }, allow_waived: true }
@@ -82,6 +84,11 @@ The resolved values are in `plan --json` under `policy`, with a `sources` map sa
 each one came from. `review.max_rounds` and `security.min_severity` are also written into the
 recipe's own `loop` and `gate` fields in `workflow.resolved_phases`, so the dry run prices them.
 `cost_cap_multiplier` scales the cap after any `cost_caps` override.
+
+**Enforced today:** `review.max_rounds`, `security.min_severity` and `global.cost_cap_multiplier`.
+Every other knob resolves into `plan.policy` but the orchestrator does not act on it yet; the
+resolver warns when a policy sets one. A knob aimed at a phase this run does not include (absent
+from the recipe, removed by `skip_phases` or by a skip rule) is warned about and ignored.
 
 ## Project Extension Manifest (`extensions:`)
 

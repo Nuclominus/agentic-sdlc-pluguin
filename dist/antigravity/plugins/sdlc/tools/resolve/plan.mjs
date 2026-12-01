@@ -23,7 +23,7 @@ import {
 } from "./profile.mjs";
 import { discoverRecipes, resolveWorkflowName, locateRecipe, validateWorkflow, normalizePhases, validateAcyclic, buildResolvedPhases, renderWorkflowPrint, availableNames } from "./workflow.mjs";
 import { resolveCostCap, renderCapOverridePrint, renderCapMultiplierPrint, expandRows, estimate, renderDryRun, renderHeadlessDryRun } from "./caps.mjs";
-import { discoverPolicies, resolvePolicyName, locatePolicy, validatePolicy, checkRequiredPhases, mergePolicy, applyPolicyToPhases, renderPolicyPrint, DEFAULT_POLICY } from "./policy.mjs";
+import { discoverPolicies, resolvePolicyName, readRunPolicy, locatePolicy, validatePolicy, checkPolicyName, checkRequiredPhases, mergePolicy, applyPolicyToPhases, unenforcedKnobs, renderPolicyPrint, DEFAULT_POLICY } from "./policy.mjs";
 import { loadCheckpoints, doneUnitIds } from "../run/reentry.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { scanLegacyLocation } from "../migrate/migrate.mjs";
@@ -725,7 +725,9 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   if (activePolicy !== undefined && activePolicy !== null && typeof activePolicy !== "string") {
     warn(`WARN: ${PROJECT_DIR}/sdlc.local.yaml: active_policy must be a policy name — ignored, using --policy or '${DEFAULT_POLICY}'`);
   }
-  const policyName = resolvePolicyName({ args, activePolicy: typeof activePolicy === "string" ? activePolicy : null });
+  const resumeSlug = resolveResume({ cwd, args }).slug;
+  const savedPolicy = resumeSlug ? readRunPolicy(join(cwd, "docs", "plans", resumeSlug, ".checkpoint")) : null;
+  const policyName = resolvePolicyName({ args, activePolicy: typeof activePolicy === "string" ? activePolicy : null, savedPolicy });
   if (policyName.halt) return { plan: null, prints, warnings, halt: policyName.halt };
   const locatedPolicy = locatePolicy(policyName.name, policies);
   if (!locatedPolicy.policy) return { plan: null, prints, warnings, halt: locatedPolicy.halt };
@@ -737,13 +739,23 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   if (policyErrors.length) {
     return { plan: null, prints, warnings, halt: `❌ Policy '${policyName.name}' failed schema validation.\n   Errors: ${policyErrors.join("; ")}\n   File: ${locatedPolicy.policy.file}` };
   }
+  const nameHalt = checkPolicyName(locatedPolicy.policy);
+  if (nameHalt) return { plan: null, prints, warnings, halt: nameHalt };
+  const skippedPhases = new Map([
+    ...(effective.skip_phases ?? []).map((p) => [p, "skip_phases"]),
+    ...skip.applied.map((a) => [a.phase_skipped, `skip rule '${a.rule}'`]),
+  ]);
   const requiredHalt = checkRequiredPhases({
-    policyName: policyName.name, required: policyDoc.requires_phases ?? [], phases: built.phases, workflowName: resolvedName.name, recipes,
+    policyName: policyName.name, required: policyDoc.requires_phases ?? [], phases: built.phases, workflowName: resolvedName.name, recipes, skipped: skippedPhases,
   });
   if (requiredHalt) return { plan: null, prints, warnings, halt: requiredHalt };
   const mergedPolicy = mergePolicy({ doc: policyDoc, phases: built.phases });
-  const appliedPolicy = applyPolicyToPhases(built.phases, { doc: policyDoc, values: mergedPolicy.values });
+  const appliedPolicy = applyPolicyToPhases(built.phases, { doc: policyDoc, values: mergedPolicy.values, skipped: skippedPhases });
   warnAll(appliedPolicy.warnings);
+  const unenforced = unenforcedKnobs(policyDoc);
+  if (unenforced.length) {
+    warn(`WARN: policy '${policyName.name}' sets ${unenforced.join(", ")} — resolved into plan.policy, but this version of the orchestrator does not act on them yet (ADR-0045)`);
+  }
   const resolvedPhases = appliedPolicy.phases;
   const policyBlock = {
     name: policyName.name,

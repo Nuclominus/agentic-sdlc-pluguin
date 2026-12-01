@@ -1,6 +1,6 @@
 // The plugin ships no ajv, so schemas/policy.schema.json is re-implemented here; a differential test keeps them equal.
 
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseYaml } from "./yaml.mjs";
 import { PROJECT_DIR } from "./roots.mjs";
@@ -20,6 +20,7 @@ export const BUILTIN_DEFAULTS = Object.freeze({
 });
 
 const SECTION_PHASE = { review: "review", test: "test", security: "security", qa: "qa" };
+const ENFORCED = new Set(["review.max_rounds", "security.min_severity", "global.cost_cap_multiplier"]);
 
 function yamlFiles(dir) {
   try { return readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).map((f) => join(dir, f)); }
@@ -105,17 +106,40 @@ export function validatePolicy(doc) {
   return errors;
 }
 
+const unquote = (v) => (/^(["'])(.*)\1$/.exec(v) ?? [null, null, v])[2];
+
 // A bare `--policy` halts: a strict run silently resolved as `standard` is the failure this flag must not have.
-export function resolvePolicyName({ args = "", activePolicy = null } = {}) {
+export function resolvePolicyName({ args = "", activePolicy = null, savedPolicy = null } = {}) {
   const text = String(args);
   const explicit = /(?:^|\s)--policy=(\S*)/.exec(text);
   if (explicit) {
-    if (!explicit[1]) return { halt: "❌ --policy=: empty policy name. Pass --policy=NAME." };
-    return { name: explicit[1], tier: "--policy" };
+    const name = unquote(explicit[1]);
+    if (!name) return { halt: "❌ --policy=: empty policy name. Pass --policy=NAME." };
+    if (savedPolicy && name !== savedPolicy) {
+      return { halt: `❌ --policy=${name}: this run started with policy '${savedPolicy}'. Resume without --policy, or start a new run to change it.` };
+    }
+    return { name, tier: "--policy" };
   }
   if (/(?:^|\s)--policy(?=\s|$)/.test(text)) return { halt: "❌ --policy needs a value written as --policy=NAME." };
+  if (savedPolicy) return { name: savedPolicy, tier: "resume" };
   if (typeof activePolicy === "string" && activePolicy) return { name: activePolicy, tier: "active_policy" };
   return { name: DEFAULT_POLICY, tier: "default" };
+}
+
+// A run started before `_run.json` carried `policy` has none to restore.
+export function readRunPolicy(checkpointDir) {
+  const file = join(checkpointDir, "_run.json");
+  if (!existsSync(file)) return null;
+  try {
+    const name = JSON.parse(readFileSync(file, "utf8"))?.policy;
+    return typeof name === "string" && NAME_RE.test(name) ? name : null;
+  } catch { return null; }
+}
+
+// The file name is the lookup key, so a different `name:` would make messages name a policy no file holds.
+export function checkPolicyName(policy) {
+  if (!policy?.file || policy.doc?.name === policy.name) return null;
+  return `❌ Policy file ${policy.file} declares name '${policy.doc?.name}'; it must match the file name ('${policy.name}').`;
 }
 
 // `standard` resolves without a file so a tree with no `policies/` directory does not halt every run.
@@ -146,15 +170,23 @@ export function locatePolicy(name, policies) {
 
 const flatNames = (phases) => phases.flatMap((p) => (Array.isArray(p.parallel) ? p.parallel : [p.name]));
 
+const phaseNames = (list) => list.flatMap((p) => (typeof p === "string" ? [p] : Array.isArray(p?.parallel) ? p.parallel : [p?.name]));
+
 // Checked after skips: a skip that removed `review` leaves a strict policy nothing to be strict about.
-export function checkRequiredPhases({ policyName, required = [], phases, workflowName, recipes = [] } = {}) {
+export function checkRequiredPhases({ policyName, required = [], phases, workflowName, recipes = [], skipped = new Map() } = {}) {
   const present = new Set(flatNames(phases));
   const missing = required.filter((p) => !present.has(p));
   if (missing.length === 0) return null;
+  const removed = missing.filter((p) => skipped.has(p));
+  if (removed.length) {
+    return [`❌ Policy '${policyName}' requires phase(s) ${missing.join(", ")}, which this run of workflow '${workflowName}' does not include.`,
+      `   Skipped this run: ${removed.map((p) => `${p} (${skipped.get(p)})`).join(", ")}`,
+      "   Remove the skip, or choose another --policy."].join("\n");
+  }
   const qualifying = recipes
-    .filter((r) => Array.isArray(r.doc?.phases))
+    .filter((r) => r.name !== workflowName && Array.isArray(r.doc?.phases))
     .filter((r) => {
-      const names = new Set(r.doc.phases.flatMap((p) => (typeof p === "string" ? [p] : Array.isArray(p?.parallel) ? p.parallel : [p?.name])));
+      const names = new Set(phaseNames(r.doc.phases).filter((n) => !skipped.has(n)));
       return required.every((n) => names.has(n));
     })
     .map((r) => r.name);
@@ -187,14 +219,16 @@ export function mergePolicy({ doc = {}, phases = [] } = {}) {
 }
 
 // Overrides land in the recipe fields the orchestrator already reads, so each value has one home.
-export function applyPolicyToPhases(phases, { doc = {}, values } = {}) {
+export function applyPolicyToPhases(phases, { doc = {}, values, skipped = new Map() } = {}) {
   const warnings = [];
   const present = new Set(flatNames(phases));
   for (const [section, phase] of Object.entries(SECTION_PHASE)) {
-    if (isPlainObject(doc[section]) && Object.keys(doc[section]).length && !present.has(phase)) {
-      warnings.push(`WARN: policy '${doc.name}' sets ${section}.* but this workflow runs no '${phase}' phase — ignored`);
-    }
+    if (!isPlainObject(doc[section]) || !Object.keys(doc[section]).length || present.has(phase)) continue;
+    warnings.push(skipped.has(phase)
+      ? `WARN: policy '${doc.name}' sets ${section}.* but the '${phase}' phase is skipped this run (${skipped.get(phase)}) — ignored`
+      : `WARN: policy '${doc.name}' sets ${section}.* but this workflow runs no '${phase}' phase — ignored`);
   }
+  let securityGated = false;
   const out = phases.map((p) => {
     if (p.name === "review" && doc.review?.max_rounds !== undefined) {
       if (!p.loop) {
@@ -204,11 +238,25 @@ export function applyPolicyToPhases(phases, { doc = {}, values } = {}) {
       return { ...p, loop: { ...p.loop, max_rounds: values.review.max_rounds } };
     }
     if (doc.security?.min_severity !== undefined && Array.isArray(p.gate?.after) && p.gate.after.includes("security")) {
+      securityGated = true;
       return { ...p, gate: { ...p.gate, min_severity: values.security.min_severity } };
     }
     return p;
   });
+  if (doc.security?.min_severity !== undefined && present.has("security") && !securityGated) {
+    warnings.push(`WARN: policy '${doc.name}' sets security.min_severity but no phase in this workflow is gated on 'security' — ignored`);
+  }
   return { phases: out, warnings };
+}
+
+// Knobs the orchestrator does not act on yet still resolve into plan.policy; saying so beats a silent promise.
+export function unenforcedKnobs(doc = {}) {
+  const set = [];
+  for (const section of Object.keys(BUILTIN_DEFAULTS)) {
+    if (!isPlainObject(doc[section])) continue;
+    for (const knob of Object.keys(doc[section])) if (!ENFORCED.has(`${section}.${knob}`)) set.push(`${section}.${knob}`);
+  }
+  return set;
 }
 
 const describe = (v) => {

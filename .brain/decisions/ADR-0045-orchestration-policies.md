@@ -46,6 +46,11 @@ hand-off rules are what actually differ, and today they are scattered and mostly
      colliding on a name halt.
    - Selection: `--policy=NAME`, then `active_policy:` in `.sdlc/sdlc.local.yaml`, then
      `standard`.
+   - A resumed run keeps the policy it started with. The orchestrator records it as
+     `_run.json.policy`, and `--resume` restores it ahead of `active_policy`. A conflicting
+     `--policy` on resume halts: a policy change mid-run would rescale the cap against cost
+     already spent.
+   - A policy file's `name:` must match its file name, which is the lookup key.
    - `sdlc.local.yaml` names a policy; it does not carry one. v1 has no inline field overrides.
 3. **`standard` is today, exactly.** It sets nothing. Each knob resolves **policy → recipe →
    built-in default** (3 rounds, `high`), so a recipe's own tuning (`android-debug`'s

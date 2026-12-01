@@ -1544,3 +1544,48 @@ test("policy: headless --dry-run names a non-standard policy in the machine line
     assert.equal("policy" in std, false);
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
+
+test("policy: --resume restores the policy the run started with, and refuses a different one", () => {
+  const w = world({ recipe: REVIEWED_RECIPE, localYaml: "active_policy: standard\n" });
+  try {
+    write(join(w.proj, ".sdlc", "sdlc-policies", "goal.yaml"), GOAL_YAML);
+    write(join(w.proj, "docs", "plans", "add-billing", ".checkpoint", "_run.json"),
+      { task_slug: "add-billing", workflow: "demo-flow", policy: "goal", resolved_phases: [{ name: "development", kind: "plain" }] });
+    const resumed = resolvePlan({ cwd: w.proj, args: "--resume=add-billing", env: w.env });
+    assert.equal(resumed.halt, null);
+    assert.equal(resumed.plan.policy.name, "goal");
+    assert.equal(resumed.plan.policy.tier, "resume");
+    assert.equal(resumed.plan.cost_cap, 40, "the cap keeps the multiplier the run started with");
+    assert.match(resolvePlan({ cwd: w.proj, args: "--resume=add-billing --policy=standard", env: w.env }).halt, /started with policy 'goal'/);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("policy: a required phase removed by skip_phases halts naming the skip", () => {
+  const w = world({ recipe: REVIEWED_RECIPE, localYaml: "skip_phases: [review]\n" });
+  try {
+    write(join(w.proj, ".sdlc", "sdlc-policies", "goal.yaml"), GOAL_YAML);
+    const { plan, halt } = resolvePlan({ cwd: w.proj, args: "--policy=goal", env: w.env });
+    assert.equal(plan, null);
+    assert.match(halt, /Skipped this run: review \(skip_phases\)/);
+    assert.doesNotMatch(halt, /Workflows that run them: demo-flow/);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("policy: a file whose name: differs from its file name halts", () => {
+  const w = world({ recipe: REVIEWED_RECIPE });
+  try {
+    write(join(w.proj, ".sdlc", "sdlc-policies", "strict.yaml"), GOAL_YAML);
+    assert.match(resolvePlan({ cwd: w.proj, args: "--policy=strict", env: w.env }).halt, /declares name 'goal'; it must match the file name \('strict'\)/);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("policy: knobs the orchestrator does not act on yet are warned about", () => {
+  const w = world({ recipe: REVIEWED_RECIPE });
+  try {
+    write(join(w.proj, ".sdlc", "sdlc-policies", "goal.yaml"), GOAL_YAML);
+    const { prints } = resolvePlan({ cwd: w.proj, args: "--policy=goal", env: w.env });
+    assert.ok(prints.some((p) => /policy 'goal' sets .*qa\.on_findings.* does not act on them yet/.test(p)));
+    const std = resolvePlan({ cwd: w.proj, args: "", env: w.env });
+    assert.ok(!std.prints.some((p) => /does not act on them yet/.test(p)));
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});

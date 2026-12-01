@@ -31,17 +31,19 @@ sorted, deduped set of recipe names this consumer could name.
 
 After the phases resolve, the policy resolves (`plugins/sdlc/tools/resolve/policy.mjs`):
 
-1. **Name.** `--policy=NAME`, then `active_policy` in sdlc.local.yaml, then `standard`. A bare
-   `--policy` or `--policy NAME` halts and asks for `--policy=NAME`.
+1. **Name.** `--policy=NAME`, then the policy a resumed run started with (`_run.json.policy`),
+   then `active_policy` in sdlc.local.yaml, then `standard`. A bare `--policy` or `--policy NAME`
+   halts and asks for `--policy=NAME`; so does a `--policy` that contradicts a resumed run's.
 2. **File.** `<project>/.sdlc/sdlc-policies/NAME.yaml` shadows `{plugin}/policies/NAME.yaml`. Two
    plugins shipping the same name halt as ambiguous. `standard` resolves with no file at all.
-3. **Validate** against `schemas/policy.schema.json`.
+3. **Validate** against `schemas/policy.schema.json`; the file's `name:` must match its file name.
 4. **`requires_phases`** is checked against the resolved phases (after extras and skips). If one
-   is missing, the run halts and names the recipes that run them.
+   is missing, the run halts: it names the skip that removed it, or the other recipes that run it.
 5. **Merge** each knob policy → recipe → built-in default. `review.max_rounds` overrides the
    review phase's `loop.max_rounds`, and `security.min_severity` overrides the `gate` that follows
    `security`, in `workflow.resolved_phases` itself. The full result is `plan.policy`, with
-   `sources`.
+   `sources`. A knob the orchestrator does not act on yet is warned about, as is one aimed at a
+   phase or gate this run lacks.
 
 Search path — workflow recipes are discovered from **two sources**: project-local recipes in the
 current project, and recipes shipped across **all installed plugins** (the same aggregation pattern
