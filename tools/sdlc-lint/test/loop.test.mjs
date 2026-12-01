@@ -1,0 +1,378 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+import { spawnSync, execFileSync } from "node:child_process";
+import {
+  parseCountLine, parseCounts, blockingCount, isStall, capAction, decide,
+  recordRound, recordAnswer, prepareDelta, readLoops, snapshotTree,
+} from "../lib/run.mjs";
+import { finishRun } from "../lib/run.mjs";
+import { loadCheckpoints } from "../../../plugins/sdlc/tools/run/reentry.mjs";
+import { BUILTIN_DEFAULTS } from "../../../plugins/sdlc/tools/resolve/policy.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO = resolve(HERE, "..", "..", "..");
+const CLI = join(REPO, "plugins", "sdlc", "tools", "run", "cli.mjs");
+
+const STANDARD = structuredClone(BUILTIN_DEFAULTS);
+const GOAL = {
+  review: { max_rounds: 5, min_severity: "low" },
+  test: { max_rounds: 3, require: { failing: 0, uncovered: 0, skipped: 0 }, allow_waived: true },
+  security: { mode: "loop", max_rounds: 3, min_severity: "low" },
+  qa: { on_findings: "ask" },
+  global: { on_cap: "ask", stall_detection: true, cost_cap_multiplier: 2 },
+};
+const with_ = (base, patch) => {
+  const out = structuredClone(base);
+  for (const [s, v] of Object.entries(patch)) out[s] = { ...out[s], ...v };
+  return out;
+};
+
+function runDir({ policy = "goal", values = GOAL } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "loop-"));
+  mkdirSync(join(dir, ".checkpoint"), { recursive: true });
+  const run = { task_slug: "x", workflow: "demo-flow", policy, resolved_phases: [{ name: "review", kind: "loop" }] };
+  if (values) run.policy_values = values;
+  writeFileSync(join(dir, ".checkpoint", "_run.json"), JSON.stringify(run));
+  return dir;
+}
+const cp = (dir) => join(dir, ".checkpoint");
+const noSnap = () => null;
+
+// ---------------------------------------------------------------- count lines
+
+test("parseCountLine reads each contract line, with bullets, backticks or other lines around it", () => {
+  assert.deepEqual(parseCountLine("FINDINGS: critical=1 important=0 suggestion=2", "FINDINGS"), { critical: 1, important: 0, suggestion: 2 });
+  assert.deepEqual(parseCountLine("REVIEW_STATUS: x\n- `FINDINGS: critical=0 important=3 suggestion=0 withdrawn=1`\nMUST_FIX: []", "FINDINGS"),
+    { critical: 0, important: 3, suggestion: 0, withdrawn: 1 });
+  assert.deepEqual(parseCountLine("ISSUES_FOUND: critical=0 high=1 medium=2 low=3", "ISSUES_FOUND"), { critical: 0, high: 1, medium: 2, low: 3 });
+  assert.deepEqual(parseCountLine("STACK: x\nTESTS: added=4 passing=3 failing=1 skipped=0\nAC: total=5 covered=3 waived=1 uncovered=1", "AC"),
+    { total: 5, covered: 3, waived: 1, uncovered: 1 });
+});
+
+test("parseCountLine reads two lines passed on one line, which is how --summary carries them", () => {
+  const one = "TESTS: added=1 passing=2 failing=3 skipped=0 AC: total=5 covered=4 waived=1 uncovered=0";
+  assert.deepEqual(parseCountLine(one, "TESTS"), { added: 1, passing: 2, failing: 3, skipped: 0 });
+  assert.deepEqual(parseCountLine(one, "AC"), { total: 5, covered: 4, waived: 1, uncovered: 0 });
+});
+
+test("parseCountLine refuses a line missing a key the decision needs", () => {
+  assert.equal(parseCountLine("ISSUES_FOUND: critical=1 high=0", "ISSUES_FOUND"), null);
+  assert.equal(parseCountLine("FINDINGS: none", "FINDINGS"), null);
+  assert.equal(parseCountLine("no lines at all", "TESTS"), null);
+  assert.equal(parseCountLine("MAC: uncovered=1 waived=0", "AC"), null, "AC must not match inside another key");
+});
+
+test("parseCounts names the lines it could not read", () => {
+  const r = parseCounts("test", "TESTS: added=1 passing=1 failing=0 skipped=0");
+  assert.deepEqual(r.missing, ["AC"]);
+  assert.ok(r.counts.TESTS);
+});
+
+// ---------------------------------------------------------------- thresholds
+
+test("review blocking count follows the severity map, medium behaving as high", () => {
+  const counts = { FINDINGS: { critical: 1, important: 2, suggestion: 4 } };
+  const at = (min) => blockingCount("review", counts, with_(STANDARD, { review: { min_severity: min } }));
+  assert.equal(at("critical"), 1);
+  assert.equal(at("high"), 3);
+  assert.equal(at("medium"), 3);
+  assert.equal(at("low"), 7);
+});
+
+test("the approved-with-Suggestions round advances under standard and loops under low", () => {
+  const counts = { FINDINGS: { critical: 0, important: 0, suggestion: 2 } };
+  assert.equal(blockingCount("review", counts, STANDARD), 0);
+  assert.equal(blockingCount("review", counts, GOAL), 2);
+});
+
+test("security blocking count sums at and above min_severity", () => {
+  const counts = { ISSUES_FOUND: { critical: 1, high: 1, medium: 1, low: 1 } };
+  for (const [min, n] of [["critical", 1], ["high", 2], ["medium", 3], ["low", 4]]) {
+    assert.equal(blockingCount("security", counts, with_(STANDARD, { security: { min_severity: min } })), n);
+  }
+});
+
+test("test blocking count is the excess over each tolerance, waivers counted only when not allowed", () => {
+  const counts = { TESTS: { failing: 2, skipped: 1 }, AC: { uncovered: 1, waived: 2 } };
+  assert.equal(blockingCount("test", counts, GOAL), 4);
+  assert.equal(blockingCount("test", counts, with_(GOAL, { test: { allow_waived: false } })), 6);
+  assert.equal(blockingCount("test", counts, with_(GOAL, { test: { require: { failing: 2 } } })), 0, "an unset metric is unconstrained");
+});
+
+test("qa without a test.require judges failing and uncovered at zero", () => {
+  const counts = { TESTS: { failing: 1, skipped: 5 }, AC: { uncovered: 1, waived: 0 } };
+  assert.equal(blockingCount("qa", counts, with_(STANDARD, { qa: { on_findings: "ask" } })), 2);
+});
+
+test("a missing line makes the blocking count null, never zero", () => {
+  assert.equal(blockingCount("review", {}, STANDARD), null);
+  assert.equal(blockingCount("test", { TESTS: { failing: 0, skipped: 0 } }, GOAL), null);
+});
+
+// ---------------------------------------------------------------- stall, on_cap, decide
+
+test("stall: the blocking count must strictly fall from one round to the next", () => {
+  assert.equal(isStall(3, 2), false);
+  assert.equal(isStall(3, 3), true);
+  assert.equal(isStall(3, 4), true);
+  assert.equal(isStall(null, 3), false, "a first round has nothing to stall against");
+  assert.equal(isStall(3, null), false, "an unread round is escalated as unread, not as a stall");
+});
+
+test("on_cap matrix: headless turns ask into abort and leaves the rest alone", () => {
+  assert.equal(capAction("ask", false), "ask");
+  assert.equal(capAction("ask", true), "abort");
+  assert.equal(capAction("continue", false), "continue");
+  assert.equal(capAction("continue", true), "continue");
+  assert.equal(capAction("abort", false), "abort");
+  assert.equal(capAction("abort", true), "abort");
+});
+
+test("decide: advance, return, cap — review under goal", () => {
+  assert.equal(decide({ kind: "review", round: 1, blocking: 0, values: GOAL }).decision, "advance");
+  const r = decide({ kind: "review", round: 2, blocking: 2, previous: 3, values: GOAL });
+  assert.deepEqual([r.decision, r.action, r.max_rounds], ["return", null, 5]);
+  const c = decide({ kind: "review", round: 5, blocking: 1, previous: 2, values: GOAL });
+  assert.deepEqual([c.decision, c.action], ["cap", "ask"]);
+  assert.equal(decide({ kind: "review", round: 5, blocking: 1, previous: 2, values: GOAL, headless: true }).action, "abort");
+});
+
+test("decide: a stall escalates before the cap is reached, only with stall_detection", () => {
+  const s = decide({ kind: "review", round: 2, blocking: 2, previous: 2, values: GOAL });
+  assert.deepEqual([s.decision, s.action], ["stall", "ask"]);
+  const off = with_(GOAL, { global: { stall_detection: false } });
+  assert.equal(decide({ kind: "review", round: 2, blocking: 2, previous: 2, values: off }).decision, "return");
+});
+
+test("decide: on_cap continue and abort pass straight through", () => {
+  for (const onCap of ["continue", "abort"]) {
+    const v = with_(GOAL, { global: { on_cap: onCap } });
+    assert.equal(decide({ kind: "test", round: 3, blocking: 1, previous: 2, values: v }).action, onCap);
+  }
+});
+
+test("decide: an unread round escalates per on_cap instead of passing or looping", () => {
+  const u = decide({ kind: "review", round: 1, blocking: null, values: STANDARD });
+  assert.deepEqual([u.decision, u.action], ["unread", "ask"]);
+});
+
+test("decide: a clean review round that skipped a MANDATORY skill is redone, never advanced", () => {
+  const r = decide({ kind: "review", round: 1, blocking: 0, values: STANDARD, blocked: true });
+  assert.equal(r.decision, "repeat");
+  assert.equal(decide({ kind: "review", round: 3, blocking: 0, values: STANDARD, blocked: true }).decision, "cap");
+  assert.equal(decide({ kind: "review", round: 1, blocking: 2, values: STANDARD, blocked: true }).decision, "return", "findings still go to development");
+  assert.equal(decide({ kind: "test", round: 1, blocking: 0, values: GOAL, blocked: true }).decision, "advance", "only review rounds are redone");
+});
+
+test("decide: no test.require means the test phase only records", () => {
+  assert.equal(decide({ kind: "test", round: 1, blocking: 3, values: STANDARD }).decision, "advance");
+});
+
+test("decide: security in gate mode never loops — the remediation gate owns it", () => {
+  assert.equal(decide({ kind: "security", round: 1, blocking: 4, values: STANDARD }).decision, "advance");
+  assert.equal(decide({ kind: "security", round: 1, blocking: 4, values: GOAL }).decision, "return");
+  assert.equal(decide({ kind: "security", round: 3, blocking: 1, previous: 2, values: GOAL }).decision, "cap");
+});
+
+test("decide: qa record advances, ask asks (abort headless), loop returns", () => {
+  const v = (on) => with_(GOAL, { qa: { on_findings: on } });
+  assert.equal(decide({ kind: "qa", round: 1, blocking: 2, values: v("record") }).decision, "advance");
+  const a = decide({ kind: "qa", round: 1, blocking: 2, values: v("ask") });
+  assert.deepEqual([a.decision, a.action], ["ask", "ask"]);
+  assert.equal(decide({ kind: "qa", round: 1, blocking: 2, values: v("ask"), headless: true }).action, "abort");
+  assert.equal(decide({ kind: "qa", round: 1, blocking: 2, values: v("loop") }).decision, "return");
+  assert.equal(decide({ kind: "qa", round: 3, blocking: 1, previous: 2, values: v("loop") }).decision, "cap");
+});
+
+// ---------------------------------------------------------------- state on disk
+
+test("recordRound numbers rounds from disk and feeds the previous count to the stall rule", () => {
+  const dir = runDir();
+  try {
+    const r1 = recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=0 important=1 suggestion=2", snapshot: noSnap });
+    assert.deepEqual([r1.round, r1.blocking, r1.decision, r1.policy], [1, 3, "return", "goal"]);
+    const r2 = recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=0 important=0 suggestion=3", snapshot: noSnap });
+    assert.deepEqual([r2.round, r2.decision], [2, "stall"]);
+    const loops = readLoops(cp(dir));
+    assert.equal(loops.policy, "goal");
+    assert.deepEqual(loops.rounds.map((r) => [r.phase, r.round, r.blocking]), [["review", 1, 3], ["review", 2, 3]]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("recordRound counts each phase's rounds separately", () => {
+  const dir = runDir();
+  try {
+    recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=1 important=0 suggestion=0", snapshot: noSnap });
+    const t = recordRound({ checkpointDir: cp(dir), phase: "test", summary: "TESTS: added=1 passing=1 failing=1 skipped=0\nAC: total=1 covered=1 waived=0 uncovered=0" });
+    assert.deepEqual([t.round, t.blocking, t.decision], [1, 1, "return"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("recordRound snapshots the reviewed tree only on a review that loops back", () => {
+  const dir = runDir();
+  let calls = 0;
+  const snap = () => { calls += 1; return "tree-sha"; };
+  try {
+    const r = recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=1 important=0 suggestion=0", snapshot: snap });
+    assert.equal(r.snapshot, "tree-sha");
+    recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=0 important=0 suggestion=0", snapshot: snap });
+    recordRound({ checkpointDir: cp(dir), phase: "security", summary: "ISSUES_FOUND: critical=1 high=0 medium=0 low=0", snapshot: snap });
+    assert.equal(calls, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("recordRound without policy_values judges against the built-in defaults and says so", () => {
+  const dir = runDir({ policy: "standard", values: null });
+  try {
+    const r = recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=0 important=0 suggestion=2", snapshot: noSnap });
+    assert.equal(r.decision, "advance");
+    assert.ok(r.warnings.some((w) => /no policy_values/.test(w)));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("recordRound rejects a kind it cannot judge", () => {
+  const dir = runDir();
+  try {
+    assert.throws(() => recordRound({ checkpointDir: cp(dir), phase: "iterate", summary: "" }), /unknown loop kind 'iterate'/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("recordAnswer records the user's choice on the round that asked, and only a valid one", () => {
+  const dir = runDir();
+  try {
+    recordRound({ checkpointDir: cp(dir), phase: "qa", summary: "TESTS: added=1 passing=0 failing=1 skipped=0\nAC: total=2 covered=1 waived=0 uncovered=1" });
+    assert.throws(() => recordAnswer({ checkpointDir: cp(dir), phase: "qa", answer: "continue" }), /not one of fix \| update-ac \| accept \| abort/);
+    const a = recordAnswer({ checkpointDir: cp(dir), phase: "qa", answer: "accept", note: "AC-2 offline mode" });
+    assert.deepEqual([a.answer, a.note], ["accept", "AC-2 offline mode"]);
+    assert.equal(readLoops(cp(dir)).rounds[0].answer, "accept");
+    recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=0 important=0 suggestion=0", snapshot: noSnap });
+    assert.throws(() => recordAnswer({ checkpointDir: cp(dir), phase: "review", answer: "continue" }), /nothing to answer/);
+    assert.throws(() => recordAnswer({ checkpointDir: cp(dir), phase: "security", answer: "continue" }), /no recorded round/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("loadCheckpoints ignores _loops.json like _run.json — run state, not a phase", () => {
+  const dir = runDir();
+  try {
+    recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=0 important=0 suggestion=0", snapshot: noSnap });
+    const { units, warnings } = loadCheckpoints(cp(dir));
+    assert.equal(units.size, 0);
+    assert.deepEqual(warnings, []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------- delta review (real git)
+
+function gitRepo() {
+  const root = mkdtempSync(join(tmpdir(), "loop-git-"));
+  const git = (...a) => execFileSync("git", a, { cwd: root, encoding: "utf8" });
+  git("init", "-q");
+  git("config", "user.email", "t@example.com");
+  git("config", "user.name", "t");
+  writeFileSync(join(root, "a.txt"), "one\n");
+  git("add", "a.txt");
+  git("commit", "-qm", "init");
+  return { root, git };
+}
+
+test("snapshotTree captures untracked files without touching the user's index", () => {
+  const { root, git } = gitRepo();
+  try {
+    writeFileSync(join(root, "new.txt"), "fresh\n");
+    const before = git("status", "--porcelain");
+    const tree = snapshotTree(root);
+    assert.match(tree, /^[0-9a-f]{40,64}$/);
+    assert.match(git("ls-tree", "--name-only", tree), /new\.txt/);
+    assert.equal(git("status", "--porcelain"), before);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("snapshotTree is null outside a git repository", () => {
+  const dir = mkdtempSync(join(tmpdir(), "loop-nogit-"));
+  try { assert.equal(snapshotTree(dir), null); } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("prepareDelta hands the next review round the previous report and the fix diff", () => {
+  const { root } = gitRepo();
+  const plan = join(root, "docs", "plans", "x");
+  try {
+    mkdirSync(join(plan, ".checkpoint"), { recursive: true });
+    writeFileSync(join(plan, ".checkpoint", "_run.json"), JSON.stringify({ task_slug: "x", workflow: "w", policy: "goal", resolved_phases: [{ name: "review", kind: "loop" }], policy_values: GOAL }));
+    const report = join(plan, "03-review.md");
+    writeFileSync(report, "# Review round 1\n- Important: a.txt:1\n");
+    recordRound({ checkpointDir: join(plan, ".checkpoint"), phase: "review", summary: "FINDINGS: critical=0 important=1 suggestion=0", cwd: root });
+
+    writeFileSync(join(root, "a.txt"), "two\n");
+    writeFileSync(join(root, "b.txt"), "added in the fix\n");
+    writeFileSync(join(plan, "02-development.md"), "dev report\n");
+    const d = prepareDelta({ checkpointDir: join(plan, ".checkpoint"), phase: "review", report, cwd: root });
+    assert.equal(d.round, 2);
+    assert.equal(readFileSync(d.previous_findings, "utf8"), "# Review round 1\n- Important: a.txt:1\n");
+    const diff = readFileSync(d.fix_diff, "utf8");
+    assert.match(diff, /^-one$/m);
+    assert.match(diff, /^\+two$/m);
+    assert.match(diff, /b\.txt/);
+    assert.doesNotMatch(diff, /docs\/plans/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("prepareDelta degrades to null pieces rather than inventing them", () => {
+  const dir = runDir();
+  try {
+    recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=1 important=0 suggestion=0", snapshot: noSnap });
+    const d = prepareDelta({ checkpointDir: cp(dir), phase: "review", report: join(dir, "missing.md"), cwd: dir });
+    assert.deepEqual([d.previous_findings, d.fix_diff], [null, null]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------- telemetry + CLI
+
+test("finish copies the policy name and every recorded round into _telemetry.json", () => {
+  const dir = runDir();
+  try {
+    writeFileSync(join(dir, "_telemetry.json"), JSON.stringify({ task_slug: "x", phases: [] }));
+    recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=0 important=1 suggestion=0", snapshot: noSnap });
+    recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=0 important=0 suggestion=0", snapshot: noSnap });
+    finishRun(dir, { noReport: true, enrich: () => ({}), skillScope: () => null });
+    const tel = JSON.parse(readFileSync(join(dir, "_telemetry.json"), "utf8"));
+    assert.equal(tel.policy, "goal");
+    assert.deepEqual(tel.loop_rounds.map((r) => [r.round, r.decision]), [[1, "return"], [2, "advance"]]);
+    assert.equal(tel.workflow, "demo-flow");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("finish adds no loop_rounds when no loop was judged", () => {
+  const dir = runDir();
+  try {
+    writeFileSync(join(dir, "_telemetry.json"), JSON.stringify({ task_slug: "x", phases: [] }));
+    finishRun(dir, { noReport: true, enrich: () => ({}), skillScope: () => null });
+    const tel = JSON.parse(readFileSync(join(dir, "_telemetry.json"), "utf8"));
+    assert.equal(tel.loop_rounds, undefined);
+    assert.equal(tel.policy, "goal");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("cli loop reads SDLC_NONINTERACTIVE itself, so a headless ask comes back abort", () => {
+  const dir = runDir();
+  try {
+    writeFileSync(join(dir, ".checkpoint", "_run.json"), JSON.stringify({ task_slug: "x", workflow: "w", policy: "goal",
+      resolved_phases: [{ name: "qa", kind: "plain" }], policy_values: GOAL }));
+    const run = (env, ...a) => spawnSync(process.execPath, [CLI, ...a], { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } });
+    const r = run({ SDLC_NONINTERACTIVE: "1" }, "loop", dir, "--phase", "qa", "--summary",
+      "TESTS: added=1 passing=0 failing=1 skipped=0 AC: total=1 covered=1 waived=0 uncovered=0", "--json");
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.deepEqual([out.ok, out.decision, out.action], [true, "ask", "abort"]);
+    const a = run({}, "loop", dir, "--phase", "qa", "--answer", "abort", "--json");
+    assert.equal(JSON.parse(a.stdout).answer, "abort");
+    assert.equal(run({}, "loop", dir, "--phase", "qa").status, 2, "neither --summary nor --answer is a usage error");
+    assert.equal(run({}, "loop", dir, "--phase", "qa", "--summary", "x", "--answer", "abort").status, 2, "both is a usage error");
+    const d = run({}, "delta", dir, "--phase", "qa", "--report", "nope.md", "--json");
+    assert.equal(JSON.parse(d.stdout).ok, true);
+    assert.ok(existsSync(join(dir, ".checkpoint", "_loops.json")));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

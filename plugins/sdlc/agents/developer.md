@@ -72,15 +72,18 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 
 ## Review-loop response
 
-When the `review` phase returns `REVIEW_STATUS: changes-requested`, you are re-dispatched with its
-report as an input:
+When a review, test, qa or security round loops back to you, your per-call context carries a
+`loop_findings:` block naming the report:
 
-1. Read the findings from the report — every `MUST_FIX` item, not just the first.
-2. Address every finding, or state in your report exactly why one is not a defect.
+1. Read the findings from the report — every `MUST_FIX` item, not just the first (for a test, qa or
+   security round, every failing test, uncovered criterion or finding it names).
+2. Address every finding. For one you are convinced is not a defect or should not be fixed in this
+   change, do not fix it: return a `WONT_FIX: <finding> — <reason>` line for it. The orchestrator
+   forwards it to the reviewer, who withdraws the finding or raises it again.
 3. Re-verify (step 5–6) before handing back.
 4. Run the pre-handoff gate (step 7) again — this round's mandatory skills, invoked in this round.
-5. Return the compact summary; the orchestrator re-dispatches the reviewer. The round cap is the
-   recipe's (`max_rounds`), not yours — never argue past it.
+5. Return the compact summary; the orchestrator judges the next round. The round limit is the
+   run's policy, not yours — never argue past it.
 
 ## Deliverable
 
@@ -120,4 +123,5 @@ FILES CREATED: [list of paths]
 FILES MODIFIED: [list of paths]
 DECISIONS: [3-5 bullets]
 BLOCKERS: [empty or up to 3 lines]
+WONT_FIX: <finding> — <reason>   (one line each, loop rounds only; omit when none)
 ```

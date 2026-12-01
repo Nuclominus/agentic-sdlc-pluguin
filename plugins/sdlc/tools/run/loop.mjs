@@ -1,0 +1,227 @@
+// Policy loops (ADR-0045) are judged here from count lines, never from an agent's verdict prose.
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { BUILTIN_DEFAULTS } from "../resolve/policy.mjs";
+
+export const KINDS = ["review", "test", "security", "qa"];
+export const ANSWERS = {
+  cap: ["continue", "abort"],
+  qa: ["fix", "update-ac", "accept", "abort"],
+};
+export const LOOPS_FILE = "_loops.json";
+
+const LINES = {
+  FINDINGS: ["critical", "important", "suggestion"],
+  ISSUES_FOUND: ["critical", "high", "medium", "low"],
+  TESTS: ["failing", "skipped"],
+  AC: ["uncovered", "waived"],
+};
+const KIND_LINES = { review: ["FINDINGS"], security: ["ISSUES_FOUND"], test: ["TESTS", "AC"], qa: ["TESTS", "AC"] };
+
+// The reviewer has no `medium`, so a review threshold of `medium` behaves as `high` (ADR-0045 §4).
+const REVIEW_AT = {
+  critical: ["critical"],
+  high: ["critical", "important"],
+  medium: ["critical", "important"],
+  low: ["critical", "important", "suggestion"],
+};
+const SECURITY_AT = {
+  critical: ["critical"],
+  high: ["critical", "high"],
+  medium: ["critical", "high", "medium"],
+  low: ["critical", "high", "medium", "low"],
+};
+const QA_DEFAULT_REQUIRE = { failing: 0, uncovered: 0 };
+
+// A line start wins over an inline match, so `--summary "TESTS: … AC: …"` on one line still reads.
+export function parseCountLine(text, key) {
+  const src = String(text ?? "");
+  const m = new RegExp(`^[\\s>*\`-]*${key}:[ \\t]*([^\\n]*?)(?=\\s+[A-Z][A-Z_]*:|$)`, "m").exec(src)
+    ?? new RegExp(`(?:^|[^A-Za-z_])${key}:[ \\t]*([^\\n]*?)(?=\\s+[A-Z][A-Z_]*:|$)`, "m").exec(src);
+  if (!m) return null;
+  const out = {};
+  for (const [, k, v] of m[1].matchAll(/([a-z_]+)\s*=\s*(\d+)/g)) out[k] = Number(v);
+  return (LINES[key] ?? []).every((k) => Number.isInteger(out[k])) ? out : null;
+}
+
+export function parseCounts(kind, text) {
+  const counts = {};
+  const missing = [];
+  for (const key of KIND_LINES[kind]) {
+    const c = parseCountLine(text, key);
+    if (c) counts[key] = c;
+    else missing.push(key);
+  }
+  return { counts, missing };
+}
+
+const sum = (obj, keys) => keys.reduce((n, k) => n + (obj[k] ?? 0), 0);
+
+function requirementExcess(counts, require, allowWaived) {
+  const actual = {
+    failing: counts.TESTS.failing,
+    skipped: counts.TESTS.skipped,
+    uncovered: counts.AC.uncovered + (allowWaived ? 0 : counts.AC.waived),
+  };
+  let excess = 0;
+  for (const [metric, tolerance] of Object.entries(require)) excess += Math.max(0, actual[metric] - tolerance);
+  return excess;
+}
+
+// null, not 0, for a missing line: an unread round must never read as a clean one.
+export function blockingCount(kind, counts, values) {
+  if (KIND_LINES[kind].some((k) => !counts[k])) return null;
+  switch (kind) {
+    case "review": return sum(counts.FINDINGS, REVIEW_AT[values.review.min_severity]);
+    case "security": return sum(counts.ISSUES_FOUND, SECURITY_AT[values.security.min_severity]);
+    case "test": return requirementExcess(counts, values.test.require ?? {}, values.test.allow_waived);
+    case "qa": return requirementExcess(counts, values.test.require ?? QA_DEFAULT_REQUIRE, values.test.allow_waived);
+    default: throw new Error(`unknown loop kind '${kind}'`);
+  }
+}
+
+export function maxRoundsFor(kind, values) {
+  if (kind === "review") return values.review.max_rounds;
+  if (kind === "security") return values.security.max_rounds;
+  return values.test.max_rounds;
+}
+
+export function isStall(previous, current) {
+  return Number.isInteger(previous) && Number.isInteger(current) && current >= previous;
+}
+
+// Nobody can answer `ask` headless, so it aborts with the round recorded.
+export function capAction(onCap, headless) {
+  return onCap === "ask" && headless ? "abort" : onCap;
+}
+
+export function decide({ kind, round, blocking, previous = null, values, headless = false, blocked = false }) {
+  const maxRounds = maxRoundsFor(kind, values);
+  const escalate = (decision, reason) => ({ decision, action: capAction(values.global.on_cap, headless), max_rounds: maxRounds, reason });
+
+  if (kind === "test" && !values.test.require) {
+    return { decision: "advance", action: null, max_rounds: maxRounds, reason: "policy sets no test.require — counts recorded only" };
+  }
+  if (kind === "security" && values.security.mode !== "loop") {
+    return { decision: "advance", action: null, max_rounds: maxRounds, reason: "security.mode is gate — the remediation gate decides (ADR-0018)" };
+  }
+  // A clean count from a reviewer that skipped a MANDATORY skill is not a clean review: redo the round.
+  if (kind === "review" && blocked && blocking === 0) {
+    if (round >= maxRounds) return escalate("cap", `round ${round}/${maxRounds} skipped a MANDATORY skill`);
+    return { decision: "repeat", action: null, max_rounds: maxRounds, reason: "a MANDATORY skill was not invoked — the review round is redone" };
+  }
+  if (blocking === 0) return { decision: "advance", action: null, max_rounds: maxRounds, reason: "no blocking count left" };
+  if (kind === "qa" && values.qa.on_findings === "record") {
+    return { decision: "advance", action: null, max_rounds: maxRounds, reason: "qa.on_findings is record — findings recorded, run continues" };
+  }
+  if (blocking == null) return escalate("unread", `no parsable ${KIND_LINES[kind].join("/")} line — the round cannot be judged`);
+  if (values.global.stall_detection && isStall(previous, blocking)) {
+    return escalate("stall", `blocking count ${previous} → ${blocking} did not strictly decrease`);
+  }
+  if (round >= maxRounds) return escalate("cap", `round ${round}/${maxRounds} still has ${blocking} blocking`);
+  if (kind === "qa" && values.qa.on_findings === "ask") {
+    return { decision: "ask", action: capAction("ask", headless), max_rounds: maxRounds, reason: `${blocking} blocking — ask the user` };
+  }
+  return { decision: "return", action: null, max_rounds: maxRounds, reason: `${blocking} blocking — round ${round}/${maxRounds}` };
+}
+
+export function readLoops(checkpointDir) {
+  try {
+    const doc = JSON.parse(readFileSync(join(checkpointDir, LOOPS_FILE), "utf8"));
+    return { policy: doc.policy ?? null, rounds: Array.isArray(doc.rounds) ? doc.rounds : [] };
+  } catch { return { policy: null, rounds: [] }; }
+}
+
+function writeLoops(checkpointDir, doc) {
+  mkdirSync(checkpointDir, { recursive: true });
+  const file = join(checkpointDir, LOOPS_FILE);
+  writeFileSync(`${file}.tmp`, JSON.stringify(doc, null, 2) + "\n");
+  renameSync(`${file}.tmp`, file);
+}
+
+export function readRunPolicyValues(checkpointDir) {
+  let run = null;
+  try { run = JSON.parse(readFileSync(join(checkpointDir, "_run.json"), "utf8")); } catch { /* no manifest */ }
+  const saved = run?.policy_values;
+  const values = {};
+  for (const [section, defaults] of Object.entries(BUILTIN_DEFAULTS)) values[section] = { ...defaults, ...(saved?.[section] ?? {}) };
+  return { name: typeof run?.policy === "string" ? run.policy : null, values, fromRun: Boolean(saved) };
+}
+
+// A private copy of the index, so snapshotting never touches the user's staging area.
+export function snapshotTree(cwd) {
+  const tmp = mkdtempSync(join(tmpdir(), "sdlc-snap-"));
+  try {
+    const git = (args, env) => execFileSync("git", args, { cwd, env: { ...process.env, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const real = git(["rev-parse", "--git-path", "index"]);
+    const index = join(tmp, "index");
+    const realAbs = isAbsolute(real) ? real : join(cwd, real);
+    if (existsSync(realAbs)) copyFileSync(realAbs, index);
+    git(["add", "-A", "--", "."], { GIT_INDEX_FILE: index });
+    return git(["write-tree"], { GIT_INDEX_FILE: index }) || null;
+  } catch { return null; }
+  finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
+// The round number comes from disk, so a resumed run continues the count instead of restarting it.
+export function recordRound({ checkpointDir, phase, kind = phase, summary, headless = false, blocked = false, cwd = process.cwd(), now = Date.now(), snapshot = snapshotTree }) {
+  if (!KINDS.includes(kind)) throw new Error(`unknown loop kind '${kind}' (expected ${KINDS.join(" | ")})`);
+  const policy = readRunPolicyValues(checkpointDir);
+  const loops = readLoops(checkpointDir);
+  const mine = loops.rounds.filter((r) => r.phase === phase);
+  const round = mine.length + 1;
+  const previous = mine.length ? mine[mine.length - 1].blocking : null;
+  const { counts, missing } = parseCounts(kind, summary);
+  const blocking = blockingCount(kind, counts, policy.values);
+  const verdict = decide({ kind, round, blocking, previous, values: policy.values, headless, blocked });
+  const entry = {
+    phase, kind, round, max_rounds: verdict.max_rounds, counts, blocking, ...(blocked ? { blocked } : {}),
+    decision: verdict.decision, action: verdict.action, reason: verdict.reason,
+    at: new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z"),
+  };
+  if (kind === "review" && verdict.decision === "return") entry.snapshot = snapshot(cwd);
+  writeLoops(checkpointDir, { policy: policy.name ?? loops.policy, rounds: [...loops.rounds, entry] });
+  const warnings = [];
+  if (!policy.fromRun) warnings.push("WARN: .checkpoint/_run.json carries no policy_values — judged against the built-in defaults");
+  if (missing.length) warnings.push(`WARN: ${phase} round ${round} — no parsable ${missing.join(", ")} line`);
+  return { ...entry, policy: policy.name, warnings };
+}
+
+export function recordAnswer({ checkpointDir, phase, answer, note = null }) {
+  const loops = readLoops(checkpointDir);
+  const idx = loops.rounds.findLastIndex((r) => r.phase === phase);
+  if (idx < 0) throw new Error(`no recorded round for phase '${phase}'`);
+  const last = loops.rounds[idx];
+  const allowed = last.decision === "ask" ? ANSWERS.qa : ANSWERS.cap;
+  if (!["cap", "stall", "unread", "ask"].includes(last.decision)) throw new Error(`round ${last.round} of '${phase}' decided '${last.decision}' — nothing to answer`);
+  if (!allowed.includes(answer)) throw new Error(`answer '${answer}' is not one of ${allowed.join(" | ")}`);
+  const rounds = loops.rounds.slice();
+  rounds[idx] = { ...last, answer, ...(note ? { note } : {}) };
+  writeLoops(checkpointDir, { ...loops, rounds });
+  return rounds[idx];
+}
+
+export function prepareDelta({ checkpointDir, phase, report, cwd = process.cwd(), snapshot = snapshotTree }) {
+  const loops = readLoops(checkpointDir);
+  const last = loops.rounds.findLast((r) => r.phase === phase);
+  if (!last) throw new Error(`no recorded round for phase '${phase}'`);
+  const next = last.round + 1;
+  let previousFindings = null;
+  if (report && existsSync(report)) {
+    previousFindings = join(checkpointDir, `${phase}-round-${last.round}.md`);
+    copyFileSync(report, previousFindings);
+  }
+  let fixDiff = null;
+  const after = last.snapshot ? snapshot(cwd) : null;
+  if (last.snapshot && after) {
+    try {
+      const diff = execFileSync("git", ["diff", last.snapshot, after, "--", ".", ":(exclude)docs/plans"],
+        { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+      fixDiff = join(checkpointDir, `${phase}-round-${next}.diff`);
+      writeFileSync(fixDiff, diff);
+    } catch { fixDiff = null; }
+  }
+  return { phase, round: next, previous_findings: previousFindings, fix_diff: fixDiff };
+}

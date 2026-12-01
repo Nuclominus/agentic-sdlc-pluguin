@@ -23,7 +23,7 @@ import {
 } from "./profile.mjs";
 import { discoverRecipes, resolveWorkflowName, locateRecipe, validateWorkflow, normalizePhases, validateAcyclic, buildResolvedPhases, renderWorkflowPrint, availableNames } from "./workflow.mjs";
 import { resolveCostCap, renderCapOverridePrint, renderCapMultiplierPrint, expandRows, estimate, renderDryRun, renderHeadlessDryRun } from "./caps.mjs";
-import { discoverPolicies, resolvePolicyName, readRunPolicy, locatePolicy, validatePolicy, checkPolicyName, checkRequiredPhases, mergePolicy, applyPolicyToPhases, unenforcedKnobs, renderPolicyPrint, DEFAULT_POLICY } from "./policy.mjs";
+import { discoverPolicies, resolvePolicyName, readRunPolicy, locatePolicy, validatePolicy, checkPolicyName, checkRequiredPhases, mergePolicy, applyPolicyToPhases, renderPolicyPrint, DEFAULT_POLICY } from "./policy.mjs";
 import { loadCheckpoints, doneUnitIds } from "../run/reentry.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { scanLegacyLocation } from "../migrate/migrate.mjs";
@@ -864,10 +864,6 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   const mergedPolicy = mergePolicy({ doc: policyDoc, phases: built.phases });
   const appliedPolicy = applyPolicyToPhases(built.phases, { doc: policyDoc, values: mergedPolicy.values, skipped: skippedPhases });
   warnAll(appliedPolicy.warnings);
-  const unenforced = unenforcedKnobs(policyDoc);
-  if (unenforced.length) {
-    warn(`WARN: policy '${policyName.name}' sets ${unenforced.join(", ")} — resolved into plan.policy, but this version of the orchestrator does not act on them yet (ADR-0045)`);
-  }
   const resolvedPhases = appliedPolicy.phases;
   const policyBlock = {
     name: policyName.name,

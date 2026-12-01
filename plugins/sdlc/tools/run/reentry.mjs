@@ -17,7 +17,7 @@ export function loadCheckpoints(checkpointDir) {
   const warnings = [];
   if (!existsSync(checkpointDir)) return { units, warnings };
   for (const f of readdirSync(checkpointDir)) {
-    if (!f.endsWith(".json") || f === "_run.json") continue; // .tmp and _run.json ignored
+    if (!f.endsWith(".json") || f.startsWith("_")) continue; // .tmp and run-level state (_run.json, _loops.json) ignored
     let data;
     try {
       data = JSON.parse(readFileSync(join(checkpointDir, f), "utf8"));
@@ -122,7 +122,7 @@ export function resumePreflight({ runPath, checkpointDir, currentBranch, nowMs =
       // reflects when the DAG was resolved, not phase progress) and would otherwise mask a
       // genuinely stale phase checkpoint whenever it happens to be newer than the last completed
       // unit — which is every run that hasn't finished a phase yet.
-      if (!f.endsWith(".json") || f === "_run.json") continue;
+      if (!f.endsWith(".json") || f.startsWith("_")) continue;
       const p = join(checkpointDir, f);
       let st;
       try { st = statSync(p); } catch { continue; }

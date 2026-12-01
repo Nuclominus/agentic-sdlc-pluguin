@@ -12,6 +12,7 @@ import { enrichTelemetry } from "../usage/usage.mjs";
 import { renderReportFile } from "../report/report.mjs";
 import { auditRunSkillScope } from "../usage/skill-scope.mjs";
 import { resolveSkillScope } from "../resolve/plan.mjs";
+import { readLoops } from "./loop.mjs";
 
 /** `<project>/docs/plans/<slug>` → `<project>`; any other layout → the process cwd. */
 function projectRootOf(runDir) {
@@ -158,12 +159,15 @@ export function finishRun(runDir, opts = {}) {
     // already rewriting the file (ADR-0015: a value the machine can compute is never left to
     // prose). Fill only — a run that already states its own workflow keeps what it said, and a
     // missing or unreadable `_run.json` leaves the key absent rather than failing the seal.
-    if (tel.workflow == null) {
-      try {
-        const run = JSON.parse(readFileSync(join(runDir, ".checkpoint", "_run.json"), "utf8"));
-        if (typeof run.workflow === "string" && run.workflow) tel.workflow = run.workflow;
-      } catch { /* no resolved-run manifest: nothing to copy, and nothing to report */ }
-    }
+    let run = null;
+    try { run = JSON.parse(readFileSync(join(runDir, ".checkpoint", "_run.json"), "utf8")); } catch { /* no resolved-run manifest */ }
+    if (tel.workflow == null && typeof run?.workflow === "string" && run.workflow) tel.workflow = run.workflow;
+    // Machine-owned (ADR-0045): whatever the orchestrator wrote under these keys is replaced or removed.
+    if (typeof run?.policy === "string" && run.policy) tel.policy = run.policy;
+    else delete tel.policy;
+    const loops = readLoops(join(runDir, ".checkpoint"));
+    if (loops.rounds.length) tel.loop_rounds = loops.rounds;
+    else delete tel.loop_rounds;
     writeFileSync(telPath, JSON.stringify(tel, null, 2) + "\n");
     mkdirSync(join(runDir, ".checkpoint"), { recursive: true });
     writeFileSync(join(runDir, ".checkpoint", "_sealed"),

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import Ajv from "ajv/dist/2020.js";
 import {
   discoverPolicies, validatePolicy, resolvePolicyName, readRunPolicy, locatePolicy, checkPolicyName, checkRequiredPhases,
-  mergePolicy, applyPolicyToPhases, unenforcedKnobs, renderPolicyPrint, BUILTIN_DEFAULTS, DEFAULT_POLICY,
+  mergePolicy, applyPolicyToPhases, renderPolicyPrint, BUILTIN_DEFAULTS, DEFAULT_POLICY,
 } from "../../../plugins/sdlc/tools/resolve/policy.mjs";
 import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
 import { iterFiles } from "../../../plugins/sdlc/tools/resolve/fsglob.mjs";
@@ -334,17 +334,14 @@ test("a knob aimed at a phase a skip removed says so", () => {
   assert.deepEqual(r.warnings, ["WARN: policy 'x-y' sets security.* but the 'security' phase is skipped this run (skip rule 'lightweight-no-db') — ignored"]);
 });
 
-test("unenforcedKnobs lists every set knob the orchestrator does not act on yet", () => {
-  assert.deepEqual(unenforcedKnobs({ name: "standard" }), []);
-  assert.deepEqual(unenforcedKnobs({ name: "x-y", review: { max_rounds: 4 }, security: { min_severity: "low" }, global: { cost_cap_multiplier: 2 } }), []);
-  assert.deepEqual(unenforcedKnobs(GOAL), [
-    "review.min_severity", "test.require", "security.mode", "qa.on_findings", "global.stall_detection",
-  ]);
-});
-
-test("unenforcedKnobs stays quiet about a knob spelled out at its default", () => {
-  assert.deepEqual(unenforcedKnobs({ name: "x-y", security: { mode: "gate" }, qa: { on_findings: "record" }, global: { on_cap: "ask" } }), []);
-  assert.deepEqual(unenforcedKnobs({ name: "x-y", test: { require: { failing: 0 } } }), ["test.require"], "require has no non-null default");
+test("security.mode: loop with no gate on security says there is nothing to loop through", () => {
+  const doc = { name: "x-y", security: { mode: "loop" } };
+  const phases = [{ name: "development" }, { name: "security" }, { name: "documentation" }];
+  const { values } = mergePolicy({ doc, phases });
+  const r = applyPolicyToPhases(phases, { doc, values });
+  assert.deepEqual(r.warnings, ["WARN: policy 'x-y' sets security.mode: loop but no phase in this workflow is gated on 'security' — nothing to loop through, ignored"]);
+  const gated = [...phases, { name: "remediation", gate: { after: ["security"], min_severity: "high" } }];
+  assert.deepEqual(applyPolicyToPhases(gated, { doc, values }).warnings, []);
 });
 
 test("requires_phases with one phase skipped and another absent names both and the way out", () => {

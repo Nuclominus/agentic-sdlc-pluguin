@@ -53,7 +53,7 @@ otherwise on-demand `debugger` into a real pipeline phase (`debugging` → `debu
 | Shape | Syntax | Meaning |
 | ----- | ------ | ------- |
 | plain | `- development` or `- {name, when}` | run the phase |
-| loop  | `- {name: review, loop: {return_to: development, max_rounds: 3}}` | re-run `return_to` on changes-requested, capped, then escalate |
+| loop  | `- {name: review, loop: {return_to: development, max_rounds: 3}}` | re-run `return_to` while the policy finds a blocking count, capped, then the policy's `on_cap` |
 | gate  | `- {name: remediation, gate: {after: [security], min_severity: high}}` | dispatch ONLY if a listed phase reported a finding at that severity; else skip at zero cost |
 | parallel | `- {parallel: [security, test]}` | dispatch listed phases concurrently |
 

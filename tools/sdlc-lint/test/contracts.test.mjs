@@ -297,3 +297,37 @@ test("the R72 fixes: no duplicate PR after a squash merge, a safe PR URL recover
   assert.match(s6b, /gh repo view --json nameWithOwner/, "N3: or a URL of this repository");
   assert.doesNotMatch(s6b, /holds a PR URL\s+\(`https:\/\/…\/pull\/N`\)/, "N3: never any /pull/N in the body");
 });
+
+test("loops are judged by counters through run/cli.mjs, never by verdict prose (ADR-0045 PR-2)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  const loop = text.slice(text.indexOf("**3-loop."), text.indexOf("**3-resume-skip"));
+  assert.match(loop, /run\/cli\.mjs"?\s+loop \{task_slug\} --phase \{phase\} --summary/, "3-judge runs the command");
+  assert.match(loop, /run\/cli\.mjs"?\s+delta \{task_slug\} --phase \{loop_phase\} --report/, "3-delta runs the command");
+  assert.match(loop, /--answer continue\|abort/, "3-escalate records the ask answer");
+  for (const d of ["advance", "return", "repeat", "ask", "cap", "stall", "unread"]) assert.match(loop, new RegExp(`\`${d}\``), `decision ${d} is handled`);
+  for (const a of ["fix", "update-ac", "accept"]) assert.match(loop, new RegExp(`--answer ${a}`), `3-qa-ask records ${a}`);
+  assert.match(loop, /`wont_fix:` block/, "WONT_FIX lines reach the reviewer");
+  assert.doesNotMatch(text, /keys off "findings present\?"/, "no prose verdict");
+  assert.doesNotMatch(text, /PAUSE for user direction \(do not silently continue\)/, "the old max_rounds pause is gone");
+  assert.match(text, /policy_values: \{review, test, security, qa, global\} copied verbatim from plan\.policy/, "3-checkpoint-init stores the thresholds");
+  const gate = text.slice(text.indexOf("**3-gate."), text.indexOf("**3-loop."));
+  assert.match(gate, /Under `plan\.policy\.security\.mode: loop`/, "security loop amends the gate");
+  assert.match(gate, /re-dispatch\s+`security` \*\*alone\*\*/, "a parallel group is not re-run");
+});
+
+test("agents report counts; the orchestrator owns thresholds and round limits (ADR-0045 PR-2)", () => {
+  const read = (a) => readFileSync(join(REPO, `plugins/sdlc/agents/${a}.md`), "utf8");
+  const reviewer = read("reviewer");
+  assert.doesNotMatch(reviewer, /Loop cap|exceeded 3 rounds/, "no reviewer-owned cap");
+  assert.doesNotMatch(reviewer, /approved` requires|Blocks approval|REVIEW_STATUS/, "no reviewer-owned approval rule");
+  assert.match(reviewer, /FINDINGS: critical=N important=N suggestion=N withdrawn=N/);
+  assert.match(reviewer, /## Withdrawn/);
+  for (const sev of ["**Critical**", "**Important**", "**Suggestion**"]) assert.ok(reviewer.includes(sev), `severity ${sev} kept`);
+  assert.match(read("developer"), /WONT_FIX: <finding> — <reason>/);
+  for (const a of ["tester", "qa-engineer"]) {
+    const t = read(a);
+    assert.match(t, /3 ATTEMPTS to fix a failing test's own code/, `${a} keeps only the hygiene cap`);
+    assert.doesNotMatch(t, /next pipeline run/, `${a} does not decide what happens next`);
+    assert.match(t, /AC: total=N covered=N waived=N uncovered=N/, `${a} returns the AC count line`);
+  }
+});

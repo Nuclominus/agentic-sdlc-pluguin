@@ -112,9 +112,63 @@ hand-off rules are what actually differ, and today they are scattered and mostly
     QA ask gate, delta review and `WONT_FIX`.
   - PR-3 ships `goal.yaml`, telemetry by policy, evals and docs.
 
+## Addendum — how PR-2 enforces it
+
+The decision above is unchanged. These are the details PR-2 settled while making the orchestrator
+act on it.
+
+1. **One command judges every round.** `run/cli.mjs loop {slug} --phase P --summary "<count lines>"`
+   (`plugins/sdlc/tools/run/loop.mjs`) runs after every review, test and qa dispatch, and after
+   every security dispatch under `mode: loop`. It reads the thresholds from `.checkpoint/_run.json`
+   `policy_values` (copied from `plan.policy` at run start), numbers the round from
+   `.checkpoint/_loops.json`, reads `SDLC_NONINTERACTIVE` itself, and records the round. `finish`
+   copies `policy` and `loop_rounds` into `_telemetry.json`, so the model writes neither.
+2. **Blocking counts.**
+   - Review: the `FINDINGS:` counts at or above `review.min_severity`.
+   - Security: the `ISSUES_FOUND:` counts at or above `security.min_severity`.
+   - Test: the sum of each `test.require` metric's excess over its tolerance. When
+     `allow_waived: false`, waived criteria count as uncovered.
+   - QA: the same rule, using `test.require` or, when that is unset, `failing: 0, uncovered: 0`.
+     A QA loop or a QA "fix" answer is bounded by `test.max_rounds`, because v1 has no
+     `qa.max_rounds` knob.
+3. **The stall rule, read literally.** Round *k* stalls when its blocking count is greater than or
+   equal to round *k−1*'s. The count must strictly fall across every pair of consecutive rounds.
+4. **An unread round never passes.** When the count line is missing, the decision is `unread`,
+   which escalates per `on_cap`. The round neither advances nor loops.
+5. **A review round that skipped a MANDATORY skill is redone.** A clean count with such a blocker
+   (`--blocked`) returns `repeat`: the reviewer runs again, with no development round in between.
+6. **Escalation.** `cap`, `stall` and `unread` resolve `on_cap` as follows:
+   - `continue` advances and records the open findings;
+   - `abort` stops with `aborted_at_phase`;
+   - `ask` offers continue or abort, and becomes `abort` in a headless run.
+   QA `on_findings: ask` offers three choices, each recorded with `--answer`: `fix`, `update-ac`
+   (the accepted AC mutation, with its new wording) and `accept` (a known issue for the PR).
+7. **The security loop runs at the gate.** Under `mode: loop`, the gate that follows `security` is
+   judged by the command. Each `return` runs the gated remediation, then `security` again on its
+   own, outside the parallel group it first ran in. The gate's `min_severity` is the remediation
+   threshold, and it is written into the security and remediation prompts.
+8. **Delta review.** On each `return`, a review records a git tree of the working tree, built
+   through a private copy of the index so the user's staging area is untouched. From round 2,
+   `run/cli.mjs delta` hands the reviewer:
+   - a copy of the previous round's report;
+   - the fix diff, excluding `docs/plans`;
+   - every `WONT_FIX: <finding> — <reason>` line the developer returned.
+   The reviewer withdraws each such finding (it then counts in `withdrawn`, not in its severity,
+   and is listed in the PR) or raises it again.
+9. **Agents report; the orchestrator decides.**
+   - `reviewer.md` loses its approval rule, its 3-round cap and `REVIEW_STATUS`. It keeps the
+     severity definitions and returns `FINDINGS: critical important suggestion withdrawn`.
+   - `tester.md` and `qa-engineer.md` keep only the 3-attempt cap on fixing a test's own code.
+   - `qa-engineer` gains an `AC:` line.
+10. **`standard` behaves as before.**
+    - Review blocks on Critical and Important for the recipe's rounds, then asks: the old pause.
+    - Test, gate-mode security and QA only record.
+    - The resolver's "not enforced yet" warning is gone, because every knob is now enforced.
+    - `security.mode: loop` on a recipe with no gate after `security` is warned about and ignored.
+
 ## Related
 
-- Implemented by: #281 (PR-1, resolution). PR-2 and PR-3 pending.
+- Implemented by: #281 (PR-1, resolution) and PR-2 (enforcement). PR-3 pending.
 - Relates to:
   - [[decisions/ADR-0018-reviewers-do-not-write-code]]: `security.mode: loop` amends its one-way
     hand-off.

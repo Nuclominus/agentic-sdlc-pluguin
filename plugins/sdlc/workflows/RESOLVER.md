@@ -42,8 +42,9 @@ After the phases resolve, the policy resolves (`plugins/sdlc/tools/resolve/polic
 5. **Merge** each knob policy → recipe → built-in default. `review.max_rounds` overrides the
    review phase's `loop.max_rounds`, and `security.min_severity` overrides the `gate` that follows
    `security`, in `workflow.resolved_phases` itself. The full result is `plan.policy`, with
-   `sources`. A knob the orchestrator does not act on yet is warned about when set to a non-default value, as is one aimed at a
-   phase or gate this run lacks.
+   `sources`. A knob aimed at a phase or gate this run lacks is warned about and ignored. The
+   orchestrator copies `plan.policy` into `.checkpoint/_run.json` as `policy_values`, and
+   `tools/run/cli.mjs loop` judges every review, test, security and qa round against it.
 
 Search path — workflow recipes are discovered from **two sources**: project-local recipes in the
 current project, and recipes shipped across **all installed plugins** (the same aggregation pattern

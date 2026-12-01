@@ -85,10 +85,15 @@ each one came from. `review.max_rounds` and `security.min_severity` are also wri
 recipe's own `loop` and `gate` fields in `workflow.resolved_phases`, so the dry run prices them.
 `cost_cap_multiplier` scales the cap after any `cost_caps` override.
 
-**Enforced today:** `review.max_rounds`, `security.min_severity` and `global.cost_cap_multiplier`.
-Every other knob resolves into `plan.policy` but the orchestrator does not act on it yet; the
-resolver warns when a policy sets one to anything but its default. A knob aimed at a phase this run does not include (absent
-from the recipe, removed by `skip_phases` or by a skip rule) is warned about and ignored.
+Every knob is enforced. The orchestrator never decides a loop from an agent's verdict prose: after
+each review, test, qa and (under `security.mode: loop`) security round it runs
+`tools/run/cli.mjs loop`, which compares the agent's count line (`FINDINGS:`, `TESTS:` + `AC:`,
+`ISSUES_FOUND:`) with the policy and answers advance, loop back, or escalate. A cap, a stall
+(`stall_detection`: the blocking count did not strictly fall from one round to the next) or an
+unreadable count line escalates per `on_cap`; a headless run turns `ask` into `abort`. Every round
+lands in `_telemetry.json` as `loop_rounds`, next to `policy`. A knob aimed at a phase this run
+does not include (absent from the recipe, removed by `skip_phases` or by a skip rule) is warned
+about and ignored.
 
 ## Project Extension Manifest (`extensions:`)
 

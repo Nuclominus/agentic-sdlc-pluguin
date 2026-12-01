@@ -1917,13 +1917,12 @@ test("policy: a file whose name: differs from its file name halts", () => {
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
 
-test("policy: knobs the orchestrator does not act on yet are warned about", () => {
+test("policy: every knob is enforced, so a strict policy resolves without a not-enforced warning", () => {
   const w = world({ recipe: REVIEWED_RECIPE });
   try {
     write(join(w.proj, ".sdlc", "sdlc-policies", "goal.yaml"), GOAL_YAML);
-    const { prints } = resolvePlan({ cwd: w.proj, args: "--policy=goal", env: w.env });
-    assert.ok(prints.some((p) => /policy 'goal' sets .*qa\.on_findings.* does not act on them yet/.test(p)));
-    const std = resolvePlan({ cwd: w.proj, args: "", env: w.env });
-    assert.ok(!std.prints.some((p) => /does not act on them yet/.test(p)));
+    const { plan, prints } = resolvePlan({ cwd: w.proj, args: "--policy=goal", env: w.env });
+    assert.equal(plan.policy.qa.on_findings, "ask");
+    assert.ok(!prints.some((p) => /not act on|not enforced/.test(p)), prints.join("\n"));
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });

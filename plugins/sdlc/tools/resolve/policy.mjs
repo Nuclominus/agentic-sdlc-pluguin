@@ -20,7 +20,6 @@ export const BUILTIN_DEFAULTS = Object.freeze({
 });
 
 const SECTION_PHASE = { review: "review", test: "test", security: "security", qa: "qa" };
-const ENFORCED = new Set(["review.max_rounds", "security.min_severity", "global.cost_cap_multiplier"]);
 
 function yamlFiles(dir) {
   try { return readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).map((f) => join(dir, f)); }
@@ -259,20 +258,11 @@ export function applyPolicyToPhases(phases, { doc = {}, values, skipped = new Ma
   if (doc.security?.min_severity !== undefined && present.has("security") && !securityGated) {
     warnings.push(`WARN: policy '${doc.name}' sets security.min_severity but no phase in this workflow is gated on 'security' — ignored`);
   }
-  return { phases: out, warnings };
-}
-
-// Knobs the orchestrator does not act on yet still resolve into plan.policy; saying so beats a silent promise.
-export function unenforcedKnobs(doc = {}) {
-  const set = [];
-  for (const section of Object.keys(BUILTIN_DEFAULTS)) {
-    if (!isPlainObject(doc[section])) continue;
-    for (const [knob, value] of Object.entries(doc[section])) {
-      if (ENFORCED.has(`${section}.${knob}`) || JSON.stringify(value) === JSON.stringify(BUILTIN_DEFAULTS[section][knob])) continue;
-      set.push(`${section}.${knob}`);
-    }
+  const hasSecurityGate = phases.some((p) => Array.isArray(p.gate?.after) && p.gate.after.includes("security"));
+  if (doc.security?.mode === "loop" && present.has("security") && !hasSecurityGate) {
+    warnings.push(`WARN: policy '${doc.name}' sets security.mode: loop but no phase in this workflow is gated on 'security' — nothing to loop through, ignored`);
   }
-  return set;
+  return { phases: out, warnings };
 }
 
 const describe = (v) => {

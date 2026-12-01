@@ -53,6 +53,7 @@ started_at: tools/run/cli.mjs finish
 completed_at: tools/run/cli.mjs finish
 wall_clock_seconds: tools/run/cli.mjs finish
 sealed_by: tools/run/cli.mjs finish
+loop_rounds: tools/run/cli.mjs loop, then tools/run/cli.mjs finish
 ```
 
 ## Audit — what the orchestrator was asked to produce
@@ -70,6 +71,7 @@ became of it.
 | `cache_hit_ratio` | Step 5 | **removed** — `usage.mjs:628`, and the two definitions had already diverged |
 | `started_at` / `completed_at` / `wall_clock_seconds` | Step 5 | **removed by H2** — `clock.mjs` is their sole writer (`ADR-0014`) |
 | `sealed_by` | — | **new in H6** — records which path sealed the run (orchestrator or `Stop` hook); the model must never write it, since the whole point is that it says who did |
+| `loop_rounds` | 3-loop "explicit verdict", 3-loop step 3 | **removed by ADR-0045** — the orchestrator decided a loop from verdict prose and counted rounds itself; `run/cli.mjs loop` now numbers, judges and records every round, and `finish` copies them into telemetry |
 
 Values that stay with the model, and why the invariant does not reach them:
 
