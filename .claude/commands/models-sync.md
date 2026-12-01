@@ -1,5 +1,5 @@
 ---
-description: Update the model registry — add or retire models, move a dispatched tier to a new model, refresh per-model pricing, and carry the change through tests, docs, ADR and the Antigravity host map. Repo-maintainer command; not shipped in any plugin.
+description: Update the model registry — add or retire models, move a dispatched tier to a new model, refresh per-model pricing, and carry the change through tests, docs and ADR. Repo-maintainer command; not shipped in any plugin.
 argument-hint: "[<tier|model-id> ...]"
 ---
 
@@ -9,7 +9,7 @@ Keeps `plugins/sdlc/config/models/<host>.yaml` — the registry that maps a tier
 `model_id` and prices every model (ADR-0029, prefer-registry-SSOT) — in step with what the
 providers actually ship and charge. The registry is the only place a model id or rate is edited;
 README, PLUGIN-PATHS and the orchestrator link to it. This command is the checklist around that one
-edit, so a tier move does not leave the estimator test, the ADR or `dist/` behind.
+edit, so a tier move does not leave the estimator test or the ADR behind.
 
 It does **not** touch a project's `.sdlc/model.local.json` — that is the user-facing
 `/sdlc:model-config`, which picks among tiers and is unaffected by a tier moving to a new model.
@@ -29,7 +29,8 @@ Antigravity), with the date read. If you cannot confirm one, stop and ask — an
    - **Which change?** (a) *move a tier* to a new model (e.g. `sonnet` → a newer id);
      (b) *add a model* (reference/pin-only, or a new tier); (c) *reprice* an existing model;
      (d) *retire* a model.
-   - **Which host?** `claude.yaml` (default) or `antigravity.yaml`.
+   - **Which host?** `claude.yaml`. `antigravity.yaml` is dormant (the host is muted, ADR-0046);
+     edit it only when reviving that host.
    - Gather facts from a named source: model id, input / cached-input / output USD per MTok,
      any intro-pricing expiry date. Note quirks — cached rate is not always 10% of input (Opus 5.5
      and Fable/Mythos 5.1 differ), and an intro price needs its end date in a comment.
@@ -54,8 +55,8 @@ Antigravity), with the date read. If you cannot confirm one, stop and ask — an
      model it was measured on).
    - `plugins/sdlc/skills/pipeline-orchestrator/SKILL.md`: the example `_telemetry.json` `model`
      string, when it names the moved tier's old id.
-   - **Antigravity map** (`tools/sdlc-lint/hosts/antigravity.json` `models.map`) only for a change
-     on that host; verify ids with `agy models` and bump `verified_on`.
+   - **Antigravity map** (`tools/sdlc-lint/hosts/antigravity.json` `models.map`): dormant since
+     ADR-0046; leave it unless reviving that host.
    - `grep -rn "<old-id>" --include=*.md --include=*.yaml --include=*.json --include=*.mjs . `
      excluding `bench/`, `.brain/changes/`, `dist/` — anything left is either a legitimate
      pin-only reference or a stale copy to link instead of restate.
@@ -72,13 +73,12 @@ Antigravity), with the date read. If you cannot confirm one, stop and ask — an
 6. **Verify.**
    - `npm test --prefix tools/sdlc-lint`
    - `node tools/sdlc-lint/cli.mjs all`
-   - `node tools/sdlc-lint/cli.mjs emit` (regenerates `dist/`; `emit --check` is what CI runs)
    - `node tools/brain-sync/cli.mjs check --vault .brain`
    - Dry-run sanity: `/sdlc:start "<any change>" --dry-run` should price the moved tier at the new
      rate. Report the actual output of each command, including failures.
 
 7. **Commit and PR.** Stage the specific paths (registry, test, SKILL.md, ADR + MOC, CHANGELOG,
-   plugin.json, `dist/`). Commit message: `chore(models): <what>; bump sdlc to <ver>` with the
+   plugin.json). Commit message: `chore(models): <what>; bump sdlc to <ver>` with the
    price source in the body. `gh pr create --base develop`; list sources and read dates in the body
    (no `[[wikilinks]]` shorthand — write plain text or the full `[[decisions/ADR-NNNN-slug]]`).
    Then offer the user a review (repo rule). After merge, enrich the brain-sync follow-up PR and
@@ -90,4 +90,4 @@ Antigravity), with the date read. If you cannot confirm one, stop and ask — an
 - Delete a model entry that recorded telemetry may still reference.
 - Edit `pipeline_tiers` without the matching `enforce-agent-model.sh` change.
 - Touch a project's `.sdlc/model.local.json` — that is `/sdlc:model-config`.
-- Edit `dist/` by hand — it is `emit` output.
+- Commit a `dist/` package — the only host package is muted (ADR-0046).
