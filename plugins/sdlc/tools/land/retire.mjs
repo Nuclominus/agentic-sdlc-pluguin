@@ -44,11 +44,10 @@ function preserveRuns(ctx, state, warnings) {
   const plans = join(state.worktree, "docs", "plans");
   if (!existsSync(plans)) return;
   for (const d of readdirSync(plans, { withFileTypes: true }).filter((e) => e.isDirectory())) {
-    const target = join(ctx.commonDir, "sdlc", "runs", stateKey(state.branch), d.name);
-    if (existsSync(target)) {
-      warnings.push(`run record ${d.name} already preserved at ${target}; not overwritten`);
-      continue;
-    }
+    const first = join(ctx.commonDir, "sdlc", "runs", stateKey(state.branch), d.name);
+    let target = first;
+    for (let n = 2; existsSync(target); n += 1) target = `${first}.${n}`;
+    if (target !== first) warnings.push(`run record ${d.name} already preserved at ${first}; not overwritten`);
     try {
       cpSync(join(plans, d.name), target, { recursive: true });
     } catch (e) {

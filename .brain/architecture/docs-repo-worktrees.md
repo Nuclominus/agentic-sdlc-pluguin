@@ -162,7 +162,9 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
   each `<wt>/docs/plans/<slug>/` of a non-adopted worktree to
   `<git-common-dir>/sdlc/runs/<encodeURIComponent(branch)>/<slug>/` (usually `.git/sdlc/runs/`; keyed
   by branch so the same slug on two branches keeps both, R40) right before removing it, with one warning naming the target. An
-  existing target is never overwritten (warning). A failed copy refuses before anything is removed.
+  existing target is never overwritten (warning); the newer record goes to the first free
+  `<slug>.<n>` (n = 2, 3, ...) beside it, so a re-setup run with the same slug survives (R58). A
+  failed copy refuses before anything is removed.
   `land` gets this through `cleanupBranch`. This is a holding area, not a second archive: when
   `land archive` ships it must also drain `.git/sdlc/runs/<branch-key>/<slug>/` into the run archive,
   not just stop preserving there.
@@ -206,10 +208,15 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
    lacks: "the remote branch has commits your local branch lacks; update it first".
    Under the lock, land also refuses while any other branch is at `docs-pushed` or
    `failed@docs-pushed` (R51, cross-branch D9): its docs are on main without its code, and this
-   land's gitlink bump would publish them. The message says to finish `land <other>` first and
+   land's gitlink bump would publish them. The stage alone misses a docs push whose stage was never
+   persisted, so after the fetch land also refuses while any other branch whose code is not pushed
+   (any stage before `code-pushed`, `landing:gitlink-bumped` and `awaiting-decision` included) has
+   a `docs_published` or `docs_commit` that is an ancestor of `<remote>/<main_branch>` (R56). The message says to finish `land <other>` first and
    adds: "if that branch cannot land, resolve its cause (update it from base or remote, retry the
    push); as a last resort a human may edit its state file". Doctor reports such a branch as
-   `docs-without-code` (error, fix `land <branch>`) unless it holds the live lock.
+   `docs-without-code` (error, fix `land <branch>`) unless it holds the live lock; for the sha rule
+   it checks the integration docs repo (else another docs checkout) offline, against the
+   remote-tracking ref of the last fetch.
 3. **Docs merge, local.** The docs branch is fetched into `refs/sdlc/land/<key>` (D7) and merged
    with `--no-ff` (`Merge docs branch '<branch>'`); the merge sha is kept as `docs_commit`. Stage
    `landing:docs-merged-local`. Zero commits ahead skips this, the bump and the docs push.
@@ -244,8 +251,10 @@ reset and `last_error: {at, step, reason, next_action}` is recorded with the sta
 left) with the same `last_error`. A docs conflict is therefore exit 1 with the stage unchanged; a
 code conflict after the docs merge is `failed@landing:docs-merged-local`. Nothing is pushed in
 either case. A local failure (`failed_at` in the `landing:*` stages) clears `docs_commit` unless
-the docs may be on the server: the docs push was attempted in this run, or the run reused a
-`docs_commit` already on docs main (R53). So `mark in-progress` after an ordinary local failure
+the docs may be on the server: the docs push was attempted in this run, the run reused a
+`docs_commit` already on docs main (R53), or the run resumed at `landing:gitlink-bumped` and failed
+before it could check docs main (R57; a crashed docs push may have landed, and `docs_published`
+may still name an older merge). So `mark in-progress` after an ordinary local failure
 needs no network, while the N2 resume (R47) keeps the commit it depends on.
 
 **Fencing (R32).** `acquireLock` returns the exact string it wrote (`raw`); `stillHeld(commonDir,

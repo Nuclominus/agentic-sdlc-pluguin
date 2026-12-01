@@ -7,6 +7,7 @@ import { runGit, projectContext, isDirIgnored, gitVersion as realGitVersion } fr
 import { loadDocsRepoConfig, overlapsPlans } from "./config.mjs";
 import { listStates } from "./state.mjs";
 import { LOCK_NAME, defaultPidAlive, isStale, releaseStaleLock as releaseStale } from "./lock.mjs";
+import { isRepo, docsRepoFor, stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
 
 export const MIN_GIT = [2, 33, 0];
 
@@ -150,8 +151,8 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
     }
     const liveHolder = h && !h.corrupt && !isStale(h) ? h.branch : null;
     for (const s of listStates(ctx.commonDir)) {
-      if (!s.corrupt && s.branch !== liveHolder && (s.stage === "docs-pushed" || (s.stage === "failed" && s.failed_at === "docs-pushed"))) {
-        findings.push(finding("docs-without-code", "error", `${s.branch} has its docs on the docs main branch but its code is not landed (stage ${s.stage}${s.stage === "failed" ? `@${s.failed_at}` : ""})`, `land ${s.branch}`));
+      if (!s.corrupt && s.branch !== liveHolder && (docsPushedStage(s) || (cfg.enabled && codeNotPushed(s) && docsOnMainLocally(ctx, cfg, s)))) {
+        findings.push(finding("docs-without-code", "error", `${s.branch} has its docs on the docs main branch but its code is not landed (stage ${stageLabel(s)})`, `land ${s.branch}`));
       }
       if (s.corrupt) findings.push(finding("corrupt-state", "warn", `corrupt land state file ${s.file}: ${s.error}`));
       else if (s.stage === "failed") {
@@ -160,6 +161,17 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
     }
   }
   return { findings, warnings: cfg.warnings };
+}
+
+function docsOnMainLocally(ctx, cfg, state) {
+  const shas = docsShas(state);
+  if (!shas.length) return false;
+  const integ = join(ctx.mainRoot, cfg.worktreesDir, "_integration", cfg.path);
+  const repo = isRepo(integ) ? integ : docsRepoFor(ctx, cfg, state);
+  if (!repo) return false;
+  const target = `${cfg.remote}/${cfg.mainBranch}`;
+  return shas.some((sha) => runGit(["cat-file", "-e", `${sha}^{commit}`], { cwd: repo }).code === 0 &&
+    runGit(["merge-base", "--is-ancestor", sha, target], { cwd: repo }).code === 0);
 }
 
 export const doctorChecks = (cwd, opts) => inspect(cwd, opts).findings;

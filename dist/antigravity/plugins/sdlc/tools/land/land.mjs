@@ -6,6 +6,7 @@ import { loadDocsRepoConfig } from "./config.mjs";
 import { readState, writeState, listStates, transition, LOCAL_LANDING, IllegalTransition } from "./state.mjs";
 import { acquireLock, stillHeld } from "./lock.mjs";
 import { Refusal, LockBusy, cleanupBranch, docsLosses, codeLosses } from "./retire.mjs";
+import { stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
 import {
   StepFailed, integrationOf, isAncestor, hasCommit, prepareIntegration, resetIntegration, fetchCode, fetchDocs, resetCode,
   deliverDocs, mergeDocs, mergeCode, bump, pushDocs, pushCode,
@@ -49,11 +50,11 @@ function refuseRemoteAhead(cwd, remoteRef, localRef, where) {
   }
 }
 
-function refuseOverlap(ctx, branch) {
+function refuseOverlap(ctx, branch, onMain = null) {
   const other = listStates(ctx.commonDir).find((s) => !s.corrupt && s.branch !== branch &&
-    (s.stage === "docs-pushed" || (s.stage === "failed" && s.failed_at === "docs-pushed")));
+    (docsPushedStage(s) || (onMain !== null && codeNotPushed(s) && docsShas(s).some(onMain))));
   if (other) {
-    throw refuse(`${other.branch} has pushed its docs but not its code (stage ${other.stage}); finish \`land ${other.branch}\` first; if that branch cannot land, resolve its cause (update it from base or remote, retry the push); as a last resort a human may edit its state file`);
+    throw refuse(`${other.branch} has pushed its docs but not its code (stage ${stageLabel(other)}); finish \`land ${other.branch}\` first; if that branch cannot land, resolve its cause (update it from base or remote, retry the push); as a last resort a human may edit its state file`);
   }
 }
 
@@ -115,7 +116,7 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
   const I = integrationOf(ctx, cfg, branch);
   const again = `land ${branch}`;
 
-  let docsMayBeOnServer = false;
+  let docsMayBeOnServer = resumeAt(state) === "landing:gitlink-bumped";
   const onMain = (sha) => Boolean(sha) && hasCommit(I.docs, sha) && isAncestor(I.docs, sha, I.docsMain);
   const markPublished = (sha) => {
     if (state.docs_published === sha || onMain(state.docs_published)) return;
@@ -146,6 +147,7 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
     if (at !== "code-pushed") {
       prepareIntegration(I);
       step(`integration worktree ${I.int} at ${I.base}`);
+      refuseOverlap(ctx, branch, onMain);
       refuseRemoteAhead(I.int, `refs/remotes/${cfg.remote}/${branch}`, `refs/heads/${branch}`, `${cfg.remote}/${branch} in the code repo`);
       if (docsOnly && !isAncestor(I.int, branch, I.base)) throw refuse(`--docs-only needs ${branch} merged into ${I.base}; it is not merged`);
       const commitLanded = at !== "docs-pushed" && onMain(state.docs_commit);

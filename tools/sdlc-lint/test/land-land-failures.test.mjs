@@ -282,6 +282,39 @@ test("another branch waiting at docs-pushed blocks the land", async () => {
   }
 });
 
+test("another branch whose docs reached main before its stage did blocks the land", async () => {
+  await prepared("aa");
+  const intruder = JSON.stringify({ pid: 1, host: "elsewhere", branch: "intruder", started_at: "x" });
+  await assert.rejects(
+    landBranch({ cwd: fx.clone, branch: "aa" }, { beforeCodePush: () => writeFileSync(join(common(), LOCK_NAME), intruder) }),
+    /merge lock lost before push/,
+  );
+  rmSync(join(common(), LOCK_NAME));
+  const pushed = readState(common(), "aa");
+  assert.equal(pushed.failed_at, "docs-pushed");
+  assert.equal((await setup(["bb"])).code, 0);
+  commitFile(wtOf("bb"), "bb.txt", "bb\n", "feat: bb");
+  commitFile(join(wtOf("bb"), DOCS), "bb.md", "bb\n", "docs: bb");
+  writeState(common(), "bb", { ...readState(common(), "bb"), stage: "awaiting-decision" });
+  const crashed = { ...pushed, stage: "landing:gitlink-bumped", failed_at: undefined, reason: undefined, next_action: undefined };
+  const parked = { ...pushed, stage: "failed", failed_at: "landing:gitlink-bumped" };
+  for (const prepare of [() => writeState(common(), "aa", crashed), async () => {
+    writeState(common(), "aa", parked);
+    assert.equal((await mark(["aa", "awaiting-decision"])).code, 0);
+  }]) {
+    await prepare();
+    const before = remoteRefs();
+    const r = await land(["bb"]);
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.result.error, /finish `land aa` first/);
+    assert.deepEqual(remoteRefs(), before);
+    assert.equal(readState(common(), "bb").stage, "awaiting-decision");
+  }
+  assert.equal((await land(["aa"])).code, 0);
+  assert.equal((await land(["bb"])).code, 0);
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
+});
+
 test("an _integration directory that is not this repository's detached worktree is refused and left untouched", async () => {
   await prepared("ig");
   const int = join(fx.clone, ".worktrees", "_integration");

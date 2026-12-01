@@ -396,16 +396,19 @@ test("abandon preserves run records before removing the worktree", async () => {
   assert.ok(r.result.warnings.some((w) => w.includes(target)));
 });
 
-test("an already preserved run record is not overwritten", async () => {
+test("an already preserved run record is not overwritten, and the newer one is kept beside it", async () => {
   const target = join(common(), "sdlc", "runs", stateKey("ro"), "r2");
   mkdirSync(target, { recursive: true });
   writeFileSync(join(target, "01-analysis.md"), "old\n");
+  mkdirSync(`${target}.2`);
   await landedBranch("ro");
   sealedRun("ro", "r2", "new\n");
   const r = await cleanup(["ro"]);
   assert.equal(r.code, 0, r.text);
   assert.equal(existsSync(wtOf("ro")), false);
   assert.equal(readFileSync(join(target, "01-analysis.md"), "utf8"), "old\n");
+  assert.equal(readFileSync(join(`${target}.3`, "01-analysis.md"), "utf8"), "new\n");
+  assert.ok(r.result.warnings.some((w) => w.includes(`${target}.3`)));
 });
 
 test("a run record that cannot be copied refuses before removal", async () => {

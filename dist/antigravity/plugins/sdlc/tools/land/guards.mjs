@@ -9,6 +9,12 @@ const hasRef = (cwd, ref) => runGit(["show-ref", "--verify", "--quiet", ref], { 
 const docsOf = (state) => join(state.worktree, state.docs_path);
 
 export const DOCS_ON_MAIN = "docs already on main; only land may continue";
+
+const resumeStage = (s) => (s.stage === "failed" ? s.failed_at : s.stage);
+export const stageLabel = (s) => `${s.stage}${s.stage === "failed" ? `@${s.failed_at}` : ""}`;
+export const docsPushedStage = (s) => resumeStage(s) === "docs-pushed";
+export const codeNotPushed = (s) => !["code-pushed", "landed", "cleaned", "abandoned"].includes(resumeStage(s));
+export const docsShas = (s) => [...new Set([s.docs_published, s.docs_commit].filter(Boolean))];
 export const PLANS_HINT = "ignore docs/plans (D31): add /docs/plans/ to .gitignore; run records are never committed";
 
 const statusPath = (line) => line.slice(3).replace(/^"(.*)"$/, "$1");
@@ -97,7 +103,7 @@ export function docsRepoFor(ctx, cfg, state) {
 }
 
 export function refuseIfDocsOnMain(cfg, state, repo) {
-  const shas = [...new Set([state.docs_published, state.docs_commit].filter(Boolean))];
+  const shas = docsShas(state);
   if (!shas.length) return;
   const target = `${cfg.remote}/${cfg.mainBranch}`;
   const cannot = (why) => new Refusal(`cannot verify whether docs merge ${shas.join(" or ")} reached ${target}: ${why}`);

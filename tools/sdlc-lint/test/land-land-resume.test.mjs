@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, writeFileSync, mkdirSync, readFileSync, rmSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { landHarness, DOCS, CLI } from "./helpers/land-harness.mjs";
@@ -219,4 +219,35 @@ test("landing clears docs_published", async () => {
   const r = await land(["gc"]);
   assert.equal(r.code, 0, r.text);
   assert.equal(readState(common(), "gc").docs_published, undefined);
+});
+
+test("a resume at gitlink-bumped that fails before the docs check keeps docs_commit, so the gitlink ends at docs main", async () => {
+  await prepared("fk");
+  const intruder = JSON.stringify({ pid: 1, host: "elsewhere", branch: "intruder", started_at: "x" });
+  await assert.rejects(
+    landBranch({ cwd: fx.clone, branch: "fk" }, { beforeCodePush: () => writeFileSync(join(common(), LOCK_NAME), intruder) }),
+    /merge lock lost before push/,
+  );
+  rmSync(join(common(), LOCK_NAME));
+  writeState(common(), "fk", { ...readState(common(), "fk"), failed_at: "landing:gitlink-bumped" });
+  assert.equal((await mark(["fk", "awaiting-decision"])).code, 0);
+  commitFile(join(wtOf("fk"), DOCS), "more.md", "more\n", "docs: more");
+  await assert.rejects(
+    landBranch({ cwd: fx.clone, branch: "fk" }, { beforeCodePush: () => { throw new Error("crash"); } }),
+    /crash/,
+  );
+  const second = readState(common(), "fk");
+  assert.notEqual(second.docs_commit, second.docs_published);
+  assert.equal(docsR("rev-parse", "main"), second.docs_commit);
+  writeState(common(), "fk", { ...second, stage: "landing:gitlink-bumped" });
+  renameSync(fx.docsRemote, `${fx.docsRemote}.off`);
+  const down = await land(["fk"]);
+  renameSync(`${fx.docsRemote}.off`, fx.docsRemote);
+  assert.equal(down.code, 1, down.text);
+  const failed = readState(common(), "fk");
+  assert.equal(failed.failed_at, "landing:gitlink-bumped");
+  assert.equal(failed.docs_commit, second.docs_commit);
+  const r = await land(["fk"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
 });

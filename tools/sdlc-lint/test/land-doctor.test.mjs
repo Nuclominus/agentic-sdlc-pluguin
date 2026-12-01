@@ -406,3 +406,21 @@ test("docs-without-code: error for a branch whose docs are on main without its c
   writeFileSync(lockPath(), JSON.stringify({ pid: process.pid, host: hostname(), branch: "dp", started_at: "2026-01-01T00:00:00Z" }));
   assert.deepEqual(find(doctorChecks(fx.clone), "docs-without-code").map((f) => f.fix), ["land fp"]);
 });
+
+test("docs-without-code: error for an earlier stage whose recorded docs merge is already on docs main", () => {
+  writeConfig();
+  const docs = join(fx.clone, DOCS);
+  const onMain = fx.git(docs, "rev-parse", "origin/main");
+  writeFileSync(join(docs, "local.md"), "local\n");
+  fx.git(docs, "add", "local.md");
+  fx.git(docs, "commit", "-m", "docs: local only");
+  const local = fx.git(docs, "rev-parse", "HEAD");
+  const base = { runs: [], history: [], worktree: join(fx.root, "gone"), docs_path: DOCS };
+  writeState(common(), "cb", { ...base, branch: "cb", stage: "landing:gitlink-bumped", docs_commit: onMain });
+  writeState(common(), "ad", { ...base, branch: "ad", stage: "awaiting-decision", docs_published: onMain, docs_commit: local });
+  writeState(common(), "lo", { ...base, branch: "lo", stage: "failed", failed_at: "landing:gitlink-bumped", docs_commit: local });
+  writeState(common(), "ld", { ...base, branch: "ld", stage: "landed", docs_commit: onMain });
+  const fs = find(doctorChecks(fx.clone), "docs-without-code");
+  assert.deepEqual(fs.map((f) => f.fix).sort(), ["land ad", "land cb"]);
+  assert.ok(fs.some((f) => f.message.includes("stage awaiting-decision")));
+});
