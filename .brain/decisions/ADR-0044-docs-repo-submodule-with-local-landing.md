@@ -54,10 +54,10 @@ numbered D1-D36 and are condensed below.
 - **D6** Worktrees live inside the project at `worktrees_dir` (default `.worktrees/`), which must
   be git-ignored. `/sdlc:init` adds the `.gitignore` line, `setup` refuses if the directory is not
   ignored, `/sdlc:doctor` reports it.
-- **D13** In `docs_repo` mode inside a managed worktree the old worktree guard is off and the
-  orchestrator prints the docs-repo rules instead. Without `docs_repo` the guard is unchanged.
-  The guard is still computed, and the resolver HALTs under D31 in any docs_repo worktree whose
-  `docs/plans` is a symlink or resolves outside it, never turning the guard off.
+- **D13** In `docs_repo` mode the old worktree guard never fires: D31 keeps `docs/plans` a plain
+  directory inside the task worktree, and the resolver HALTs in any docs_repo worktree whose
+  `docs/plans` is a symlink or resolves outside it. Agents get the docs-repo rules instead. Without
+  `docs_repo` the guard is unchanged.
 
 ### Gitlink and delivery
 
