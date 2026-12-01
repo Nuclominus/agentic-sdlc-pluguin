@@ -46,7 +46,7 @@ it stays dormant, so the host can be revived with one `emit`.
 
 ## Changed areas
 
-- _Repo-level change (no plugin under `plugins/` touched beyond its generated package)._
+- _Repo-level change (no plugin under `plugins/` touched; only the generated `dist/` package was removed)._
 
 ## Decisions & rationale
 

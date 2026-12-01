@@ -25,8 +25,10 @@ decides *which* phases run. A policy decides *how control passes between them*:
 A run is recipe × policy.
 
 This is PR-1 of three and only the **resolution** half:
-- With no policy, a run is byte-for-byte what it was. `standard` ships empty, and `plan --json`
-  matches develop's apart from the new `plan.policy` block, diffed on two recipes.
+- With no policy, a run behaves as before. `standard` ships empty, and `plan --json` matches
+  develop's apart from the new `plan.policy` block, diffed on two recipes. The one new artifact
+  is `policy` in `.checkpoint/_run.json`, written on every run (`standard` included) for
+  `--resume`.
 - With a policy, three knobs take effect today, because they land in fields the orchestrator
   already reads: `review.max_rounds` (the review phase's `loop`), `security.min_severity` (the
   gate after `security`) and `cost_cap_multiplier`. The rest resolve into `plan.policy` and print
@@ -59,7 +61,8 @@ those rules were already scattered: part in recipes, part hard-coded in agent pr
   will require `review` and `test`, so it refuses core `default` until `default` gains them.
 - **`--resume` keeps the policy.** The orchestrator records it as `_run.json.policy`. On resume it
   is restored ahead of `active_policy`, and a conflicting `--policy` halts. Without this, a resumed
-  `goal` run silently fell back to `standard`: its cap dropped by half mid-run.
+  `goal` run would silently fall back to `standard`, and its cap would halve mid-run. The review
+  caught it before merge.
 - **Warnings instead of silence:**
   - a knob aimed at a phase the run does not have (saying when a skip-rule removed it);
   - `security.min_severity` with no gate after `security` (the `analysis` recipe);
@@ -68,8 +71,8 @@ those rules were already scattered: part in recipes, part hard-coded in agent pr
   The dry-run header and the headless line name a non-standard policy.
 - Docs: `commands/start.md`, `workflows/RESOLVER.md`, `docs/CONFIGURATION.md` (`active_policy` and
   a sample policy).
-- **Review.** A separate read-only review session ran two rounds: 7 findings, then 3. All are
-  fixed in this PR (316547d, cc84bcd).
+- **Review.** A separate read-only review session ran two rounds. Every finding is fixed in this
+  PR (316547d, cc84bcd).
 - **Merge.** `develop` was merged in after #282: the `dist/antigravity` package this PR had
   re-emitted was deleted with it.
 - **Tests:** 1436 pass locally, CI green.
