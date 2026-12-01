@@ -1,15 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync, mkdirSync, readFileSync, mkdtempSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, writeFileSync, mkdirSync, readFileSync, mkdtempSync, readdirSync, chmodSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { landHarness, DOCS, CLI } from "./helpers/land-harness.mjs";
-import { run as archiveVerb, archiveRun, renderRunMd } from "../../../plugins/sdlc/tools/land/archive.mjs";
+import { run as archiveVerb, archiveRun, renderRunMd, archiveSealedRun, stashRun } from "../../../plugins/sdlc/tools/land/archive.mjs";
 import { VERBS } from "../../../plugins/sdlc/tools/land/cli.mjs";
 import { readState, writeState, stateKey } from "../../../plugins/sdlc/tools/land/state.mjs";
-import { acquireLock } from "../../../plugins/sdlc/tools/land/lock.mjs";
+import { acquireLock, LOCK_NAME } from "../../../plugins/sdlc/tools/land/lock.mjs";
 import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
 import { finishRun } from "../../../plugins/sdlc/tools/run/finish.mjs";
 
@@ -23,7 +23,7 @@ function sealedRun(b, slug, { started = "2026-11-30T10:00:00Z", note, sealed = t
   mkdirSync(join(dir, ".checkpoint"), { recursive: true });
   if (sealed) writeFileSync(join(dir, ".checkpoint", "_sealed"), "{}\n");
   writeFileSync(join(dir, "_telemetry.json"), `${JSON.stringify({
-    task_slug: slug, workflow: "feature", stack: "generic", started_at: started,
+    task_slug: slug, workflow: "feature", stack: "generic", ...(started ? { started_at: started } : {}),
     wall_clock_seconds: 187, total_cost_usd: 0.2, phases: [{ phase: "a" }, { phase: "b" }],
     touched_files: ["app.txt", `${DOCS}/modules/billing.md`],
   }, null, 2)}\n`);
@@ -44,6 +44,8 @@ const hasOnMain = (p) => {
 };
 const frontmatter = (md) => parseYaml(/^---\n([\s\S]*?)\n---\n/.exec(md)[1]);
 const interim = (b, slug) => join(common(), "sdlc", "runs", stateKey(b), slug);
+const intDocs = () => join(fx.clone, ".worktrees", "_integration", DOCS);
+const today = () => new Date().toISOString().slice(0, 10);
 
 test("archive is a registered verb", () => {
   assert.equal(VERBS.archive, "archive.mjs");
@@ -60,7 +62,7 @@ test("archive copies run dir and pushes to docs main", async () => {
   assert.equal(r.result.commit, docsR("rev-parse", "main"));
   assert.equal(onMain("sdlc/runs/2026-11-30-r1/01-analysis.md"), "facts of r1");
   assert.ok(hasOnMain("sdlc/runs/2026-11-30-r1/_telemetry.json"));
-  assert.ok(hasOnMain("sdlc/runs/2026-11-30-r1/.checkpoint/_sealed"));
+  assert.equal(hasOnMain("sdlc/runs/2026-11-30-r1/.checkpoint/_sealed"), false);
   assert.match(onMain("sdlc/runs/2026-11-30-r1/run.md"), /^---\nslug: "r1"/);
   assert.match(onMain("sdlc/_journal.md"), /```dataview[\s\S]*FROM "sdlc\/runs"/);
   assert.equal(docsR("log", "-1", "--format=%s", "main"), "docs(runs): archive r1");
@@ -278,4 +280,170 @@ test("session-recorder keeps the journal outside docs_repo and archives the note
   assert.match(md, /docs\/plans\/\{task_slug\}\/_note\.md/);
   assert.match(md, /node "\$\{CLAUDE_PLUGIN_ROOT\}\/tools\/land\/cli\.mjs" archive \{task_slug\}/);
   assert.match(md, /never .*_journal\.md.* in docs_repo mode|docs_repo mode.*never.*_journal\.md/i);
+});
+
+test("only top-level md and json run artifacts are archived, and docs-repo ignores hold", async () => {
+  const other = join(fx.root, "docs-ign");
+  fx.git(fx.root, "clone", fx.docsRemote, other);
+  commitFile(other, ".gitignore", "*.private.md\n", "docs: ignore private notes");
+  fx.git(other, "push", "origin", "HEAD:main");
+  await setup(["feat/al"]);
+  const dir = sealedRun("feat/al", "al");
+  writeFileSync(join(dir, "secret.env"), "TOKEN=x\n");
+  writeFileSync(join(dir, ".hidden.md"), "dot\n");
+  writeFileSync(join(dir, "notes.private.md"), "private\n");
+  mkdirSync(join(dir, "sub"));
+  writeFileSync(join(dir, "sub", "x.md"), "nested\n");
+  writeFileSync(join(dir, "report.html"), "<html></html>\n");
+  const r = await archive(["al"], wtOf("feat/al"));
+  assert.equal(r.code, 0, r.text);
+  const files = docsR("ls-tree", "-r", "--name-only", "main", "sdlc/runs/2026-11-30-al").split("\n").sort();
+  assert.deepEqual(files, ["01-analysis.md", "_telemetry.json", "run.md"].map((f) => `sdlc/runs/2026-11-30-al/${f}`));
+});
+
+test("a foreign _integration is never reset or cleaned", async () => {
+  await setup(["feat/fo"]);
+  sealedRun("feat/fo", "fo");
+  const docs = intDocs();
+  mkdirSync(join(fx.clone, ".worktrees", "_integration"), { recursive: true });
+  fx.git(fx.root, "clone", fx.docsRemote, docs);
+  writeFileSync(join(docs, "wip.md"), "user work\n");
+  writeFileSync(join(docs, "README.md"), "edited\n");
+  const r = await archive(["fo"], wtOf("feat/fo"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.deferred, true);
+  assert.equal(readFileSync(join(docs, "wip.md"), "utf8"), "user work\n");
+  assert.equal(readFileSync(join(docs, "README.md"), "utf8"), "edited\n");
+});
+
+test("a lost lock leaves the integration checkout to the new holder", async () => {
+  await setup(["feat/ll"]);
+  sealedRun("feat/ll", "ll");
+  const before = docsR("rev-parse", "main");
+  const lockFile = join(common(), LOCK_NAME);
+  let marker;
+  const r = archiveRun({ cwd: wtOf("feat/ll"), slug: "ll" }, {
+    beforeDocsPush: () => {
+      rmSync(lockFile);
+      writeFileSync(lockFile, JSON.stringify({ pid: 999999, host: "elsewhere", branch: "thief", started_at: "2026-01-01T00:00:00.000Z" }));
+      marker = join(intDocs(), "holder-wip.md");
+      writeFileSync(marker, "new holder\n");
+    },
+  });
+  try {
+    assert.equal(r.deferred, true);
+    assert.ok(r.warnings.some((w) => /lock lost/.test(w)), r.warnings.join("\n"));
+    assert.equal(readFileSync(marker, "utf8"), "new holder\n");
+    assert.equal(docsR("rev-parse", "main"), before);
+    assert.ok(existsSync(interim("feat/ll", "ll")));
+  } finally {
+    rmSync(lockFile, { force: true });
+  }
+});
+
+test("finish spawns no git in a project without docs_repo", () => {
+  const root = mkdtempSync(join(tmpdir(), "nodocs-"));
+  const bin = join(root, "bin");
+  const marker = join(root, "git-was-called");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "git"), `#!/bin/sh\necho x >> "${marker}"\nexit 1\n`);
+  chmodSync(join(bin, "git"), 0o755);
+  mkdirSync(join(root, ".git"));
+  mkdirSync(join(root, ".sdlc"));
+  writeFileSync(join(root, ".sdlc", "sdlc.local.yaml"), "skip_phases: []\n");
+  const run = join(root, "docs", "plans", "r");
+  mkdirSync(run, { recursive: true });
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:${saved}`;
+  try {
+    assert.equal(archiveSealedRun(run), null);
+    rmSync(join(root, ".sdlc"), { recursive: true });
+    assert.equal(archiveSealedRun(run), null);
+    assert.equal(existsSync(marker), false);
+  } finally {
+    process.env.PATH = saved;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("stashRun swaps in the same run only after the new copy exists, leaving no temp dirs", { skip: process.getuid?.() === 0 }, () => {
+  const root = mkdtempSync(join(tmpdir(), "stash-"));
+  try {
+    const src = join(root, "src");
+    mkdirSync(join(src, ".checkpoint"), { recursive: true });
+    writeFileSync(join(src, ".checkpoint", "_started_at"), "100\n");
+    writeFileSync(join(src, "a.md"), "v1\n");
+    const target = stashRun(root, "b", "s", src);
+    writeFileSync(join(src, "a.md"), "v2\n");
+    writeFileSync(join(src, "locked.md"), "x\n");
+    chmodSync(join(src, "locked.md"), 0o000);
+    assert.throws(() => stashRun(root, "b", "s", src));
+    chmodSync(join(src, "locked.md"), 0o644);
+    assert.equal(readFileSync(join(target, "a.md"), "utf8"), "v1\n");
+    assert.equal(stashRun(root, "b", "s", src), target);
+    assert.equal(readFileSync(join(target, "a.md"), "utf8"), "v2\n");
+    assert.deepEqual(readdirSync(dirname(target)), ["s"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a draining archive never deletes a copy swapped in after it was read", async () => {
+  await setup(["feat/sw"]);
+  const dir = sealedRun("feat/sw", "sw");
+  stashRun(common(), "feat/sw", "sw", dir);
+  const r = archiveRun({ cwd: fx.clone }, {
+    beforeDocsPush: () => {
+      writeFileSync(join(dir, "02-late.md"), "late\n");
+      stashRun(common(), "feat/sw", "sw", dir);
+    },
+  });
+  assert.equal(r.deferred, false);
+  assert.equal(readFileSync(join(interim("feat/sw", "sw"), "02-late.md"), "utf8"), "late\n");
+});
+
+test("a run without a start identity never overwrites another archived run", async () => {
+  for (const [b, body] of [["feat/n1", "one"], ["feat/n2", "two"]]) {
+    await setup([b]);
+    const dir = sealedRun(b, "ni", { started: null });
+    writeFileSync(join(dir, "01-analysis.md"), `${body}\n`);
+    const r = await archive(["ni"], wtOf(b));
+    assert.equal(r.code, 0, r.text);
+  }
+  assert.equal(onMain(`sdlc/runs/${today()}-ni/01-analysis.md`), "one");
+  assert.equal(onMain(`sdlc/runs/${today()}-ni.2/01-analysis.md`), "two");
+});
+
+test("a dotted slug is not mistaken for a stash suffix", async () => {
+  const b = "feat/dot";
+  await setup([b]);
+  assert.equal((await mark([b, "in-progress", "--run", "upgrade-1.2"])).code, 0);
+  sealedRun(b, "upgrade-1.2");
+  assert.equal((await archive(["upgrade-1.2"], wtOf(b))).code, 0);
+  assert.equal((await abandon([b])).code, 0);
+  assert.equal(docsR("log", "-1", "--format=%s", "main"), "docs(runs): mark upgrade-1.2 abandoned");
+  const store = join(common(), "sdlc", "runs", stateKey("feat/rr"));
+  for (const [name, started] of [["rr", "2026-11-01T00:00:00Z"], ["rr.2", "2026-11-02T00:00:00Z"]]) {
+    mkdirSync(join(store, name), { recursive: true });
+    writeFileSync(join(store, name, "_telemetry.json"), JSON.stringify({ started_at: started }));
+  }
+  const r = await archive([], fx.clone);
+  assert.equal(r.code, 0, r.text);
+  const fm = frontmatter(onMain("sdlc/runs/2026-11-30-upgrade-1.2/run.md"));
+  assert.equal(fm.slug, "upgrade-1.2");
+  assert.equal(fm.status, "abandoned");
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-01-rr/run.md")).slug, "rr");
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-02-rr.2/run.md")).slug, "rr");
+});
+
+test("the next archive retries a status flip that did not happen", async () => {
+  const b = "feat/m5";
+  await setup([b]);
+  assert.equal((await mark([b, "in-progress", "--run", "m5"])).code, 0);
+  sealedRun(b, "m5");
+  assert.equal((await archive(["m5"], wtOf(b))).code, 0);
+  writeState(common(), b, { ...readState(common(), b), stage: "abandoned" });
+  const r = await archive([], fx.clone);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-m5/run.md")).status, "abandoned");
 });

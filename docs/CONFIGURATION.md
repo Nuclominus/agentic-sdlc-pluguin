@@ -182,11 +182,12 @@ The configuration rules:
 
 Run archive (`archive [<slug>] [--wait <sec>]`):
 
-- `run/cli.mjs finish` archives every sealed run it seals: the run directory is copied to
+- `run/cli.mjs finish` archives every sealed run it seals: the run's top-level `*.md` and `*.json`
+  files (no dotfiles, no subdirectories) are copied to
   `<docs_repo.path>/<runs_archive>/<YYYY-MM-DD>-<slug>/` (date from the telemetry's `started_at`)
   with a generated `run.md`, committed straight onto the docs `main_branch` and pushed. The commit
   is made in the `_integration` worktree's docs checkout under the merge lock, never in your
-  checkout.
+  checkout, and the docs repo's `.gitignore` applies.
 - `run.md` has flat frontmatter for Dataview (`slug, branch, date, status, stack, workflow, phases,
   cost_usd, wall_clock_seconds, pr_url, change_note`). `status` is `sealed`, then `landed` or
   `abandoned` once `land` or `abandon` finishes the branch (one extra commit).

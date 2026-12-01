@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext } from "./git.mjs";
@@ -6,13 +6,14 @@ import { loadDocsRepoConfig } from "./config.mjs";
 import { readState, stateKey } from "./state.mjs";
 import { acquireLock, stillHeld } from "./lock.mjs";
 import { Refusal, LockBusy } from "./errors.mjs";
-import { StepFailed, integrationOf, prepareIntegration, fetchDocs, resetDocs } from "./landing-steps.mjs";
+import { StepFailed, integrationOf, prepareIntegration, fetchDocs, resetDocs, isOurDetachedWorktree } from "./landing-steps.mjs";
 
 export const ARCHIVE_WAIT_SEC = 30;
 const STATUSES = ["sealed", "landed", "abandoned"];
 const DATED = /^(\d{4}-\d{2}-\d{2})-(.+)$/;
 const SLUG_SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}/;
+const ARTIFACT = /^[^.].*\.(md|json)$/;
 const LOCK_LOST = "merge lock lost before push";
 
 const refuse = (msg) => new Refusal(msg);
@@ -119,32 +120,65 @@ function runIds(a, b) {
   return as && bs ? [as, bs] : null;
 }
 
+// Unknown identity counts as a different run: a copy is never overwritten on a guess.
 const sameRun = (a, b) => {
   const ids = runIds(a, b);
   return ids !== null && ids[0] === ids[1];
 };
-const differentRun = (a, b) => {
-  const ids = runIds(a, b);
-  return ids !== null && ids[0] !== ids[1];
-};
 
 // The same run copied twice replaces its copy; a different run with the same slug goes beside it (R58).
 export function stashRun(commonDir, branch, name, src, warnings = []) {
-  const first = join(commonDir, "sdlc", "runs", stateKey(branch), name);
+  const dir = join(commonDir, "sdlc", "runs", stateKey(branch));
+  const first = join(dir, name);
   let target = first;
   for (let n = 2; existsSync(target) && !sameRun(target, src); n += 1) target = `${first}.${n}`;
   if (target !== first) warnings.push(`run record ${name} already preserved at ${first}; not overwritten`);
-  try {
-    rmSync(target, { recursive: true, force: true });
-    cpSync(src, target, { recursive: true });
-  } catch (e) {
+  const tag = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const tmp = join(dir, `.tmp-${name}-${tag}`);
+  const old = join(dir, `.old-${name}-${tag}`);
+  const drop = (p) => {
     try {
-      rmSync(target, { recursive: true, force: true });
+      rmSync(p, { recursive: true, force: true });
     } catch {}
+  };
+  try {
+    mkdirSync(dir, { recursive: true });
+    cpSync(src, tmp, { recursive: true });
+  } catch (e) {
+    drop(tmp);
     throw new Error(`${target}: ${e.message}`);
   }
+  const had = existsSync(target);
+  try {
+    if (had) renameSync(target, old);
+    renameSync(tmp, target);
+  } catch (e) {
+    if (had && !existsSync(target) && existsSync(old)) {
+      try {
+        renameSync(old, target);
+      } catch {}
+    }
+    drop(tmp);
+    throw new Error(`${target}: ${e.message}`);
+  }
+  if (had) drop(old);
   return target;
 }
+
+function stashSlug(src, name) {
+  const ts = readJson(join(src, "_telemetry.json"))?.task_slug;
+  if (typeof ts === "string" && SLUG_SAFE.test(ts) && (name === ts || name.startsWith(`${ts}.`))) return ts;
+  const m = /^(.+)\.\d+$/.exec(name);
+  return m && existsSync(join(dirname(src), m[1])) ? m[1] : name;
+}
+
+const inode = (p) => {
+  try {
+    return statSync(p).ino;
+  } catch {
+    return null;
+  }
+};
 
 function interimItems(commonDir) {
   const root = join(commonDir, "sdlc", "runs");
@@ -165,7 +199,8 @@ function interimItems(commonDir) {
     const state = readStateSafe(commonDir, branch);
     const runs = readdirSync(join(root, k.name), { withFileTypes: true }).filter((d) => d.isDirectory() && SLUG_SAFE.test(d.name));
     for (const r of runs.sort((a, b) => a.name.localeCompare(b.name))) {
-      out.push({ src: join(root, k.name, r.name), name: r.name, slug: r.name.replace(/\.\d+$/, ""), branch, state, interim: true });
+      const src = join(root, k.name, r.name);
+      out.push({ src, name: r.name, slug: stashSlug(src, r.name), branch, state, interim: true, ino: inode(src) });
     }
   }
   return out;
@@ -176,25 +211,66 @@ function placeRun(I, cfg, item) {
   const date = runDate(item.src, tel);
   const base = posix.join(cfg.runsArchive, `${date}-${item.name}`);
   let rel = base;
-  for (let n = 2; existsSync(join(I.docs, rel)) && differentRun(join(I.docs, rel), item.src); n += 1) rel = `${base}.${n}`;
+  for (let n = 2; existsSync(join(I.docs, rel)) && !sameRun(join(I.docs, rel), item.src); n += 1) rel = `${base}.${n}`;
   const dest = join(I.docs, rel);
   const prior = /^status: (\w+)$/m.exec(readText(join(dest, "run.md")) ?? "")?.[1];
   let status = statusFor(item.state);
   if (status === "sealed" && (prior === "landed" || prior === "abandoned")) status = prior;
   rmSync(dest, { recursive: true, force: true });
-  mkdirSync(dirname(dest), { recursive: true });
-  cpSync(item.src, dest, { recursive: true });
+  mkdirSync(dest, { recursive: true });
+  for (const e of readdirSync(item.src, { withFileTypes: true })) {
+    if (e.isFile() && ARTIFACT.test(e.name)) copyFileSync(join(item.src, e.name), join(dest, e.name));
+  }
   const note = readText(join(item.src, "_note.md")) ?? "";
   const state = { ...(item.state ?? {}), branch: item.branch };
   writeFileSync(join(dest, "run.md"), renderRunMd(tel, state, note, { slug: item.slug, date, status, docsPath: cfg.path }));
   return { rel, status };
 }
 
+function frontmatterOf(md) {
+  const fm = md && /^---\n[\s\S]*?\n---\n/.exec(md);
+  if (!fm) return null;
+  const field = (k) => {
+    const v = new RegExp(`^${k}: (.*)$`, "m").exec(fm[0])?.[1];
+    if (v === undefined || v === "null") return null;
+    try {
+      return v.startsWith('"') ? JSON.parse(v) : v;
+    } catch {
+      return null;
+    }
+  };
+  return { block: fm[0], slug: field("slug"), branch: field("branch"), status: field("status") };
+}
+
+function rewriteStatus(file, md, fm, status) {
+  writeFileSync(file, fm.block.replace(/^status: .*$/m, `status: ${status}`) + md.slice(fm.block.length));
+}
+
+function pendingFlips(ctx, I, cfg, skip) {
+  const root = join(I.docs, cfg.runsArchive);
+  if (!existsSync(root)) return [];
+  const out = [];
+  for (const d of readdirSync(root).sort()) {
+    const rel = posix.join(cfg.runsArchive, d);
+    if (!DATED.test(d) || skip.has(rel)) continue;
+    const file = join(root, d, "run.md");
+    const md = readText(file);
+    const fm = frontmatterOf(md);
+    if (!fm || fm.status !== "sealed" || !fm.slug || !fm.branch) continue;
+    const state = readStateSafe(ctx.commonDir, fm.branch);
+    const status = statusFor(state);
+    if (status === "sealed" || !(state.runs ?? []).includes(fm.slug)) continue;
+    rewriteStatus(file, md, fm, status);
+    out.push({ rel: posix.join(rel, "run.md"), slug: fm.slug, status });
+  }
+  return out;
+}
+
 function ensureJournal(I, cfg) {
   const dir = posix.dirname(cfg.runsArchive);
   const rel = dir === "." ? "_journal.md" : posix.join(dir, "_journal.md");
   const file = join(I.docs, rel);
-  if (existsSync(file)) return null;
+  if (existsSync(file) || runGit(["check-ignore", "-q", rel], { cwd: I.docs }).code === 0) return null;
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, journalNote(cfg.runsArchive));
   return rel;
@@ -210,7 +286,7 @@ function commitAndPush(ctx, cfg, I, lockRaw, write, message, seams) {
   for (let attempt = 1; ; attempt += 1) {
     const paths = write();
     if (!paths.length) return { changed: false, commit: null };
-    git("archive-commit", ["add", "-A", "-f", "--", ...paths], I.docs);
+    git("archive-commit", ["add", "-A", "--", ...paths], I.docs);
     const diff = runGit(["diff", "--cached", "--quiet"], { cwd: I.docs });
     if (diff.code === 0) return { changed: false, commit: git("archive-commit", ["rev-parse", "HEAD"], I.docs) };
     if (diff.code !== 1) throw new StepFailed("archive-commit", diff.stderr || "git diff --cached failed");
@@ -225,8 +301,10 @@ function commitAndPush(ctx, cfg, I, lockRaw, write, message, seams) {
   }
 }
 
-function quietReset(I) {
-  if (!existsSync(join(I.docs, ".git"))) return;
+// Never touch an _integration that is not ours (D14) or one whose lock passed to a new holder.
+function safeReset(I, e) {
+  if (e instanceof StepFailed && e.message === LOCK_LOST) return;
+  if (!existsSync(join(I.docs, ".git")) || !isOurDetachedWorktree(I)) return;
   runGit(["checkout", "--no-recurse-submodules", "--detach", "--force", I.docsMain], { cwd: I.docs });
   runGit(["clean", "-fdx"], { cwd: I.docs });
 }
@@ -268,7 +346,7 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC }, sea
     }
     try {
       const target = stashRun(ctx.commonDir, own.branch, own.name, own.src, warnings);
-      warnings.push(`run archive deferred (${why}); run ${slug} kept at ${target} until the next archive`);
+      warnings.push(`run archive deferred (${why}); run ${slug} copied to ${target}, which the next archive call publishes`);
     } catch (e) {
       warnings.push(`run archive deferred (${why}); copying run ${slug} to the interim store failed (${e.message}); it stays in ${own.src}`);
     }
@@ -281,18 +359,29 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC }, sea
     prepareIntegration(I);
     const items = [...interimItems(ctx.commonDir), ...(own ? [own] : [])];
     let placed = [];
+    let flips = [];
     const write = () => {
       placed = items.map((it) => ({ it, ...placeRun(I, cfg, it) }));
+      flips = pendingFlips(ctx, I, cfg, new Set(placed.map((p) => p.rel)));
       const journal = ensureJournal(I, cfg);
-      return [...placed.map((p) => p.rel), ...(journal ? [journal] : [])];
+      return [...placed.map((p) => p.rel), ...flips.map((f) => f.rel), ...(journal ? [journal] : [])];
     };
-    const names = () => [...new Set(placed.map((p) => p.it.slug))];
-    const out = commitAndPush(ctx, cfg, I, lock.raw, write, () => `docs(runs): archive ${summary(names())}`, seams);
+    const message = () => {
+      const parts = [];
+      if (placed.length) parts.push(`archive ${summary([...new Set(placed.map((p) => p.it.slug))])}`);
+      if (flips.length) parts.push(`mark ${summary(flips.map((f) => `${f.slug} ${f.status}`))}`);
+      return `docs(runs): ${parts.join("; ")}`;
+    };
+    const out = commitAndPush(ctx, cfg, I, lock.raw, write, message, seams);
     result.changed = out.changed;
     result.pushed = out.changed;
     result.commit = out.commit;
     for (const p of placed) {
       if (p.it.interim) {
+        if (inode(p.it.src) !== p.it.ino) {
+          warnings.push(`run ${p.it.name} of ${p.it.branch} was preserved again during the archive; kept for the next archive`);
+          continue;
+        }
         rmSync(p.it.src, { recursive: true, force: true });
         result.drained.push({ branch: p.it.branch, run: p.it.name, path: p.rel, status: p.status });
       } else {
@@ -306,18 +395,40 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC }, sea
     }
     return result;
   } catch (e) {
-    quietReset(I);
+    safeReset(I, e);
     return defer(e?.message ?? String(e));
   } finally {
     lock.release();
   }
 }
 
+// Pure fs, so finish spawns no git in a project that never configured docs_repo.
+function mainRootByFs(root) {
+  const dotgit = join(root, ".git");
+  let st;
+  try {
+    st = statSync(dotgit);
+  } catch {
+    return null;
+  }
+  if (st.isDirectory()) return root;
+  const m = /^gitdir:\s*(.+)$/m.exec(readText(dotgit) ?? "");
+  if (!m) return null;
+  const gitdir = resolve(root, m[1].trim());
+  const common = readText(join(gitdir, "commondir"))?.trim();
+  const cd = common ? resolve(gitdir, common) : gitdir;
+  return basename(cd) === ".git" ? dirname(cd) : null;
+}
+
+const declaresDocsRepo = (dir) => /^docs_repo\s*:/m.test(readText(join(dir, ".sdlc", "sdlc.local.yaml")) ?? "");
+
 export function archiveSealedRun(runDir) {
   const abs = resolve(runDir);
   const plans = dirname(abs);
   if (basename(plans) !== "plans" || basename(dirname(plans)) !== "docs") return null;
   const root = dirname(dirname(plans));
+  const main = mainRootByFs(root);
+  if (!declaresDocsRepo(root) && !(main && declaresDocsRepo(main))) return null;
   const ctx = projectContext(root);
   if (!ctx.mainRoot || !existsSync(join(ctx.mainRoot, ".sdlc", "sdlc.local.yaml"))) return null;
   if (!loadDocsRepoConfig(ctx.mainRoot).enabled) return null;
@@ -341,25 +452,22 @@ export function setRunStatus({ cwd, slug, slugs, status, branch = null, lock = n
       if (!existsSync(root)) return [];
       const paths = [];
       for (const d of readdirSync(root).sort()) {
-        const m = DATED.exec(d);
-        if (!m || !wanted.includes(m[2].replace(/\.\d+$/, ""))) continue;
+        if (!DATED.test(d)) continue;
         const file = join(root, d, "run.md");
         const md = readText(file);
-        const fm = md && /^---\n[\s\S]*?\n---\n/.exec(md);
-        if (!fm) continue;
-        if (branch && !fm[0].includes(`\nbranch: ${JSON.stringify(branch)}\n`)) continue;
-        const next = fm[0].replace(/^status: .*$/m, `status: ${status}`) + md.slice(fm[0].length);
-        if (next === md) continue;
-        writeFileSync(file, next);
+        const fm = frontmatterOf(md);
+        if (!fm || !wanted.includes(fm.slug) || fm.status === status) continue;
+        if (branch && fm.branch !== branch) continue;
+        rewriteStatus(file, md, fm, status);
         paths.push(posix.join(cfg.runsArchive, d, "run.md"));
-        marked.push(m[2]);
+        marked.push(fm.slug);
       }
       return paths;
     };
     const out = commitAndPush(ctx, cfg, I, held.raw, write, () => `docs(runs): mark ${summary([...new Set(marked)])} ${status}`, seams);
     return out.changed ? out.commit : null;
   } catch (e) {
-    quietReset(I);
+    safeReset(I, e);
     throw e instanceof StepFailed ? refuse(e.message) : e;
   } finally {
     if (!lock) held.release();

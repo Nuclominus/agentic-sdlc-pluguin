@@ -21,7 +21,7 @@ const real = (p) => {
   }
 };
 
-function isOurDetachedWorktree(I) {
+export function isOurDetachedWorktree(I) {
   const wl = runGit(["worktree", "list", "--porcelain"], { cwd: I.ctx.mainRoot });
   if (wl.code !== 0) return false;
   const target = real(I.int);

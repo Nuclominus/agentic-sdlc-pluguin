@@ -168,7 +168,9 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
   copy of the same run (equal `.checkpoint/_started_at`, else equal telemetry `started_at`) is
   replaced; any other existing target is never overwritten (warning) and the newer record goes to
   the first free `<slug>.<n>` (n = 2, 3, ...) beside it, so a re-setup run with the same slug
-  survives (R58). A failed copy refuses before anything is removed.
+  survives (R58). The copy goes to a temporary name in the store and is renamed into place, so a
+  replaced copy is removed only after the new one exists. A failed copy refuses before anything is
+  removed.
   `land` gets this through `cleanupBranch`. This is a holding area, not a second archive: every
   `land archive` call drains it into the run archive (see below).
 - Re-setup (R33, R46): a reused kept code branch loses an upstream that points at base or docs
@@ -412,25 +414,36 @@ shared append-only files remain; `_journal.md` and `_index.md` become Dataview q
   `docs/plans/<slug>/_note.md` and calls `land archive <slug>` again, which picks the note into
   `run.md`. Outside docs_repo it still appends `docs/plans/_journal.md`.
 - **Where.** Under the merge lock (30 s wait), `prepareIntegration` resets the `_integration`
-  worktree and its docs checkout to detached `<remote>/<main_branch>`. The run is copied to
-  `<runs_archive>/<YYYY-MM-DD>-<slug>/` (date from `_telemetry.json` `started_at`, else
-  `.checkpoint/_started_at`, else today), `run.md` is written beside it, `git add -A -f` stages it
-  (a docs `.gitignore` cannot drop run files), and the commit is pushed to `<main_branch>` after a
-  `stillHeld` fence. A rejected push fetches, resets and redoes the copy once. The user's checkout
-  is never touched.
+  worktree and its docs checkout to detached `<remote>/<main_branch>`. Only the run's top-level
+  `*.md` and `*.json` files (no dotfiles, no subdirectories, so no `.checkpoint/`, no
+  `report.html`) are copied to `<runs_archive>/<YYYY-MM-DD>-<slug>/` (date from `_telemetry.json`
+  `started_at`, else `.checkpoint/_started_at`, else today), `run.md` is written beside them, and
+  `git add -A` stages them without `-f`, so the docs repo's `.gitignore` still applies (R75). The
+  commit is pushed to `<main_branch>` after a `stillHeld` fence. A rejected push fetches, resets
+  and redoes the copy once. The user's checkout is never touched. On a failure the docs checkout is
+  reset only when `_integration` is this repository's detached worktree (D14) and the lock was not
+  lost; after a lost lock the new holder owns it (R76).
 - **Idempotent.** Re-archiving replaces the copy and rewrites `run.md`; nothing is committed when
-  the staged tree is unchanged. A different run already at the target (different start) goes to
-  `<date>-<slug>.<n>`. A re-archive never moves a `landed`/`abandoned` status back to `sealed`.
+  the staged tree is unchanged. A copy at the target is replaced only when it is provably the same
+  run (equal start); a different or unknown start goes to `<date>-<slug>.<n>`. A re-archive never
+  moves a `landed`/`abandoned` status back to `sealed`.
 - **Status.** `run.md` starts `sealed`. `land` (after cleanup) and `abandon` call `setRunStatus`
   for the state's `runs`, which rewrites the `status:` line of the branch's archived runs in one
-  `docs(runs): mark <slugs> <status>` commit; a failure is a warning in the verb's report.
+  `docs(runs): mark <slugs> <status>` commit; a failure is a warning in the verb's report. Runs
+  match by `run.md`'s `slug` and `branch`, never by the directory name. Every later archive call
+  retries a missed flip: an archived run still `sealed` whose branch state is past landing and
+  lists it in `runs` gets its status in the same commit.
 - **Drain.** Every archive call (also `archive` with no slug) archives each run under
   `<git-common-dir>/sdlc/runs/<branch-key>/` with the status from that branch's state
   (`landed`/`cleaned` → `landed`, `abandoned` → `abandoned`, else `sealed`), and deletes a copy only
-  after its commit is pushed (or found unchanged on main).
-- **Fallback.** Lock busy, or a failure in prepare/commit/push, resets the docs checkout, copies the
-  run into that store and returns a warning with exit `0`, so neither `finish` nor the recorder
-  fails; the next archive drains it.
+  after its commit is pushed (or found unchanged on main) and only if it is still the directory it
+  read (same inode), so a copy preserved again meanwhile waits for the next archive. A `<slug>.<n>`
+  name is read as a stash suffix only when the telemetry's `task_slug` says so or the base
+  `<slug>` copy exists beside it, so a slug like `upgrade-1.2` stays whole.
+- **Fallback.** Lock busy, or a failure in prepare/commit/push, copies the run into that store
+  (temporary name, then rename) and returns a warning with exit `0`, so neither `finish` nor the
+  recorder fails; the next archive drains it. `finish` checks `.sdlc/sdlc.local.yaml` for a
+  `docs_repo` key with plain file reads first, so a project without it spawns no git.
 - **Journal note.** The first archive commit adds `<dirname(runs_archive)>/_journal.md` (default
   `sdlc/_journal.md`), a Dataview `TABLE ... FROM "<runs_archive>" WHERE file.name = "run"` query.
   `/sdlc:init` does not create it: it cannot commit docs main safely.
