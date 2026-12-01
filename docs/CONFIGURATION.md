@@ -153,9 +153,9 @@ base_branch: develop       # default: the branch origin/HEAD points to, else mai
 The feature is active only when `docs_repo` is present and valid. Otherwise it is disabled and
 `tools/land` prints the reason as a warning; an absent key is silent.
 
-Today `tools/land` implements `setup`, `mark`, `land`, `abandon`, `cleanup` and `doctor`;
-`status` arrives in a later release. `/sdlc:init` scaffolds a commented `docs_repo:` block when
-`.gitmodules` exists, and `/sdlc:doctor` runs the doctor verb. The minimum git version is
+`tools/land` implements `setup`, `mark`, `land`, `abandon`, `cleanup`, `doctor` and `status`.
+`/sdlc:init` scaffolds a commented `docs_repo:` block when `.gitmodules` exists, and
+`/sdlc:doctor` runs the doctor verb. The minimum git version is
 2.33.0, the lowest version the probe tests were run on; doctor flags anything older.
 
 Doctor finding ids: `git-version`, `worktrees-ignored`, `plans-not-ignored`, `gitmodules-without-config`,
