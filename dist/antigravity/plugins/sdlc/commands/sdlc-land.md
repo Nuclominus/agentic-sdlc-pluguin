@@ -66,7 +66,7 @@ names it.
 `migrate-runs` moves run records kept inside the docs repo behind a committed `docs/plans` symlink
 into the run archive (ADR-0044 D36). Without `--apply` it is a dry run that lists every move and
 changes nothing: always run it first and show its output as-is. Then ask for confirmation, naming
-the three changes `--apply` makes: one pushed commit on the docs main branch (copies plus removals),
+the three changes `--apply` makes: one pushed commit on the docs main branch (each run directory moved whole, plus its `run.md`),
 a local unpushed commit on the main checkout's current branch removing the `docs/plans` symlink, and
 a submodule checkout in place of each symlinked submodule in clean worktrees. Run `--apply` only on
 a yes; add `--apply` yourself only then, and pass `--from` only when the user typed it.

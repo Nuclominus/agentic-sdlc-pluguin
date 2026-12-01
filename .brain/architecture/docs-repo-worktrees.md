@@ -455,31 +455,46 @@ kept inside the docs repo behind a committed `docs/plans` symlink into the archi
 
 - **Source.** The main checkout's `docs/plans` symlink, resolved; it must land inside
   `<docs_repo.path>`, else refused. `--from` names the directory instead. A source that is or sits
-  inside `runs_archive`, or has `..` or a segment starting with `-`, is refused. No symlink and no
-  `--from` is a no-op, so a second run after a migration does nothing.
+  inside `runs_archive`, equals its parent (which holds the Dataview `_journal.md`), points at the
+  docs repo root, or has `..` or a segment starting with `-`, is refused. No symlink and no
+  `--from` is a no-op, so a second run after a migration does nothing. An untracked `docs/plans`
+  symlink is reported for removal by hand; migrate-runs never deletes it.
 - **Dry run (default).** Reads `<remote>/<main_branch>` of the main checkout's docs submodule
   after a non-interactive fetch (`ls-tree`/`show`/`log`, no checkout) and lists every move, the
   journal action, the code-repo commit and each worktree to replace or skip. It also warns about
   run dirs present in the main checkout but never committed to docs main: they are not migrated.
 - **Docs side (`--apply`).** Under the merge lock, in the `_integration` docs checkout on detached
   `<remote>/<main_branch>`, through archive's `commitAndPush` (fence, one retry, unattended git
-  env). Each SLUG_SAFE run directory with top-level `*.md`/`*.json` files goes to
-  `<runs_archive>/<date>-<slug>[.n]/` with a generated `run.md` (status `sealed`, no branch); the
-  date comes from `_telemetry.json`'s `started_at`, else the oldest commit date of the directory.
+  env). Each SLUG_SAFE run directory with top-level `*.md`/`*.json` files is moved whole with
+  `git mv` (every tracked file: `report.html`, `.checkpoint/`, subdirectories, symlink blobs) to
+  `<runs_archive>/<date>-<slug>[.n]/` and gets a generated `run.md` (status `sealed`, no branch;
+  an existing `run.md` is unlinked first, never written through). The R75 allowlist does not apply:
+  it guards publishing new local files, and these are already on the docs remote. The date comes
+  from `_telemetry.json`'s `started_at`, else the oldest commit date of the directory.
   `_journal.md` entries (`## <date> · <slug>` through `---`) are folded into the matching
   `run.md` under `## Journal <date>`; the legacy journal is removed only when every entry found a
-  run. Copies and removals are one commit, so a source is never deleted before its copy is
-  committed. Paths are containment-checked before any write or remove.
-- **Code side (`--apply`).** When `docs/plans` is tracked as a symlink, a dirty main checkout
-  (tracked changes, submodules ignored) or a detached HEAD refuses the whole run before anything
-  changes. After the docs push, `git rm --cached docs/plans`, the symlink is removed,
-  `/docs/plans/` is added to `.gitignore` if needed, and one local commit lands on the main
-  checkout's current branch. It is never pushed; other branches keep their symlink until they
-  merge it.
+  run and nothing else after its header failed to parse (a deviating `## ` heading or stray text
+  keeps it). The moves are one commit. Paths are containment-checked before any write or remove.
+- **Code side (`--apply`).** When `docs/plans` is tracked as a symlink, any staged change
+  (gitlinks included), unstaged tracked changes (submodule drift ignored) or a detached HEAD in the
+  main checkout refuses the whole run before anything changes. After the docs push,
+  `git rm --cached docs/plans`, the symlink is removed, `/docs/plans/` is added to `.gitignore` if
+  needed, and one local commit with the pathspec `-- docs/plans [.gitignore]` (unattended git env,
+  300 s timeout) lands on the main checkout's current branch, so nothing else staged is swept in.
+  It is never pushed; other branches keep their symlink until they merge it. A failed commit
+  restores the index, `.gitignore` and the symlink; re-running `--apply` then finds the docs side
+  done and only commits. **Crash recovery:** if the process dies between unlinking the symlink and
+  the commit, the index holds a staged deletion of `docs/plans` and the symlink is gone, so
+  detection finds nothing and `--apply` refuses on staged changes. Run
+  `git restore --staged --worktree -- docs/plans` (or `git checkout HEAD -- docs/plans`) in the main
+  checkout, then `migrate-runs --apply` again.
 - **Worktrees (`--apply`).** In every linked worktree except `_integration`, a `.gitmodules` path
   that is a symlink (a symlinked docs submodule or vault) is replaced by `git submodule update
-  --init` when the worktree has no tracked changes outside it; a failed update restores the
-  symlink. Dirty worktrees are reported with the manual command.
+  --init` when the worktree has no tracked changes outside it and no in-flight run directories
+  that exist only behind the symlink (not on docs main) would be stranded; a failed update
+  restores the symlink. Skipped and failed worktrees are reported with the manual command and the
+  `migrate-runs --from <source> --apply` retry. Dry-run `git status` calls use
+  `--no-optional-locks`.
 - **Doctor.** `land doctor` adds `legacy-run-layout` (error) with the dry-run summary and the
   `migrate-runs --apply` fix; `/sdlc:doctor` shows the dry run and applies only after an explicit
   yes. The resolver's existing D31 halt names `/sdlc:doctor` and `migrate-runs`; there is no

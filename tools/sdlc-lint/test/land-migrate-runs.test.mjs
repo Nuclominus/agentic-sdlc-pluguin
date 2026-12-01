@@ -1,6 +1,6 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { makeFixture } from "./helpers/git-fixture.mjs";
 import { seedLegacyLayout, publishLegacyRuns } from "./helpers/legacy-layout.mjs";
@@ -92,6 +92,7 @@ test("--dry-run changes nothing and lists every move", async () => {
     assert.match(r.text, /move pipeline\/fix-crash -> sdlc\/runs\/2026-09-12-fix-crash/);
     assert.match(r.text, /docs\/plans symlink/);
     assert.match(r.text, /--apply/);
+    assert.doesNotMatch(r.text, /not archived/);
   }
   assert.deepEqual(snapshot(), before);
   assert.ok(isLink(join(fx.clone, "docs", "plans")));
@@ -125,7 +126,10 @@ test("runs moved to sdlc/runs/<date>-<slug> with run.md", async () => {
   assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/01-analysis.md"), "facts of add-billing");
   assert.ok(hasOnMain("sdlc/runs/2026-10-05-add-billing/_telemetry.json"));
   assert.ok(hasOnMain("sdlc/runs/2026-09-12-fix-crash/02-dev.md"));
-  assert.equal(hasOnMain("sdlc/runs/2026-10-05-add-billing/.checkpoint/_sealed"), false);
+  for (const p of [".checkpoint/_sealed", "report.html", "assets/flow.txt"]) {
+    assert.ok(hasOnMain(`sdlc/runs/2026-10-05-add-billing/${p}`), `${p} moves with the run`);
+    assert.equal(hasOnMain(`pipeline/add-billing/${p}`), false);
+  }
   assert.equal(hasOnMain("pipeline/add-billing"), false);
   assert.equal(hasOnMain("pipeline/fix-crash"), false);
   assert.match(docsR("log", "-1", "--format=%s", "main"), /^docs\(runs\): migrate 2 legacy runs from pipeline$/);
@@ -168,6 +172,7 @@ test("symlink docs/plans removed from code repo", async () => {
   fx.git(fx.clone, "check-ignore", "-q", "docs/plans/");
   assert.equal(fx.git(fx.clone, "status", "--porcelain", "--untracked-files=no"), "");
   assert.match(r.text, /not pushed/);
+  assert.equal(fx.git(fx.clone, "show", "--name-only", "--format=", "HEAD"), "docs/plans", "the commit carries only the symlink");
 });
 
 test("--apply refuses a dirty main checkout before any change", async () => {
@@ -198,6 +203,8 @@ test("worktree symlinked submodule replaced by a real checkout", async () => {
   assert.deepEqual(r.result.worktrees.skipped.map((w) => [w.worktree, w.reason]), [[L.wtDirty, "uncommitted changes"]]);
   assert.equal(readFileSync(join(L.wtDirty, "app.txt"), "utf8"), "uncommitted change\n");
   assert.match(r.text, /skipped .*feat-dirty.*uncommitted changes/);
+  assert.match(r.text, /submodule update --init -- \.obsidian-vault/);
+  assert.match(r.text, /migrate-runs --from pipeline --apply/);
 });
 
 test("idempotent second run", async () => {
@@ -232,7 +239,7 @@ test("--from overrides detection", async () => {
 
 test("--from must stay inside the docs repo and outside the run archive", async () => {
   seedLegacyLayout(fx, VAULT, { worktrees: false });
-  for (const bad of ["../x", "/abs", "a/../../x", "sdlc/runs", "sdlc/runs/x", "-x", "."]) {
+  for (const bad of ["../x", "/abs", "a/../../x", "sdlc/runs", "sdlc/runs/x", "-x", ".", "sdlc"]) {
     const r = await migrate([`--from=${bad}`]);
     assert.equal(r.code, 1, `--from ${bad}`);
   }
@@ -276,4 +283,108 @@ test("--apply with the merge lock held exits 3 and changes nothing", async () =>
     lock.release();
   }
   assert.deepEqual(snapshot(), before);
+});
+
+const journalOnMain = (body) => publishLegacyRuns(fx, { "pipeline/_journal.md": body });
+
+test("a journal heading that does not parse keeps the legacy journal", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  journalOnMain([
+    "# SDLC Run Journal", "",
+    "## 2026-10-05 · add-billing", "Added billing.", "", "---", "",
+    "## 2026-09-12 – fix-crash", "Heading with an en dash.", "", "---", "",
+  ].join("\n"));
+  const dry = await migrate([]);
+  assert.equal(dry.result.journal.action, "keep");
+  assert.equal(dry.result.journal.unparsed, 2, "the deviating heading and its body line");
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(hasOnMain("pipeline/_journal.md"));
+});
+
+test("a journal without parsed entries but with a body is kept", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  journalOnMain("# SDLC Run Journal\n\nIntro.\n\n---\n\nsome hand-written note about fix-crash\n");
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.journal.action, "keep");
+  assert.ok(hasOnMain("pipeline/_journal.md"));
+});
+
+test("a staged submodule change in the main checkout is refused", async () => {
+  L = seedLegacyLayout(fx, VAULT, { worktrees: false });
+  writeFileSync(join(L.mainDocs, "extra.md"), "x\n");
+  fx.git(L.mainDocs, "add", "extra.md");
+  fx.git(L.mainDocs, "commit", "-q", "-m", "docs: local");
+  fx.git(fx.clone, "add", VAULT);
+  const before = snapshot();
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /staged changes/);
+  assert.deepEqual(snapshot(), before);
+  assert.equal((await migrate([])).result.code_repo.action, "blocked");
+});
+
+test("re-run after the docs push and a failed code commit finishes the code side", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  const hook = join(fx.clone, ".git", "hooks", "pre-commit");
+  mkdirSync(join(hook, ".."), { recursive: true });
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const head = fx.git(fx.clone, "rev-parse", "HEAD");
+  const first = await migrate(["--apply"]);
+  assert.equal(first.code, 1, first.text);
+  assert.equal(first.result.pushed, true);
+  assert.match(first.result.errors.join("\n"), /docs\/plans symlink/);
+  assert.equal(fx.git(fx.clone, "rev-parse", "HEAD"), head);
+  assert.ok(isLink(join(fx.clone, "docs", "plans")), "the symlink is restored");
+  assert.equal(fx.git(fx.clone, "status", "--porcelain", "--untracked-files=no"), "");
+  rmSync(hook);
+  const docsTip = docsR("rev-parse", "main");
+  const again = await migrate(["--apply"]);
+  assert.equal(again.code, 0, again.text);
+  assert.deepEqual(again.result.moves, []);
+  assert.equal(docsR("rev-parse", "main"), docsTip);
+  assert.equal(fx.git(fx.clone, "rev-parse", "HEAD^"), head);
+  assert.equal(fx.git(fx.clone, "ls-files", "--", "docs/plans"), "");
+});
+
+test("an absolute docs/plans symlink is detected", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false, linkTarget: join(fx.clone, VAULT, "pipeline") });
+  const r = await migrate([]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.source, "pipeline");
+  assert.equal(r.result.moves.length, 2);
+});
+
+test("a docs/plans symlink to the docs repo root is refused with a --from hint", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false, linkTarget: `../${VAULT}` });
+  const r = await migrate([]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /docs repo root/);
+  assert.match(r.result.error, /--from/);
+});
+
+test("an untracked docs/plans symlink is left for removal by hand", async () => {
+  seedLegacyLayout(fx, VAULT, { symlink: false, worktrees: false });
+  mkdirSync(join(fx.clone, "docs"), { recursive: true });
+  symlinkSync(`../${VAULT}/pipeline`, join(fx.clone, "docs", "plans"));
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.code_repo.action, "untracked-symlink");
+  assert.match(r.text, /remove the docs\/plans symlink by hand/);
+  assert.ok(isLink(join(fx.clone, "docs", "plans")));
+});
+
+test("a worktree with in-flight run files is skipped", async () => {
+  L = seedLegacyLayout(fx, VAULT);
+  mkdirSync(join(L.mainDocs, "pipeline", "wip-run"), { recursive: true });
+  writeFileSync(join(L.mainDocs, "pipeline", "wip-run", "01-analysis.md"), "in flight\n");
+  const dry = await migrate([]);
+  assert.deepEqual(dry.result.unpublished, ["pipeline/wip-run"]);
+  assert.deepEqual(dry.result.worktrees.replace, []);
+  const skip = dry.result.worktrees.skipped.find((w) => w.worktree === L.wtLegacy);
+  assert.match(skip.reason, /in-flight run files.*pipeline\/wip-run/);
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(isLink(join(L.wtLegacy, VAULT)));
 });

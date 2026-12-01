@@ -1,11 +1,11 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runGit, isDirIgnored, NON_INTERACTIVE, NON_INTERACTIVE_CLONE } from "./git.mjs";
 import { acquireLock } from "./lock.mjs";
 import { Refusal, LockBusy } from "./errors.mjs";
-import { integrationOf, prepareIntegration } from "./landing-steps.mjs";
+import { StepFailed, integrationOf, prepareIntegration } from "./landing-steps.mjs";
 import { ARCHIVE_WAIT_SEC, ARTIFACT, ISO_DATE, SLUG_SAFE, commitAndPush, ensureJournal, load, renderRunMd, safeReset } from "./archive.mjs";
 
 const JOURNAL = "_journal.md";
@@ -50,6 +50,7 @@ function docsDir(raw, cfg, label) {
   }
   const archive = cfg.runsArchive;
   if (n === archive || n.startsWith(`${archive}/`)) throw bad(`is the run archive (${archive}) or inside it`);
+  if (n === posix.dirname(archive)) throw bad(`is the run archive's parent, which holds the archive's ${JOURNAL} note`);
   return n;
 }
 
@@ -64,6 +65,9 @@ function detect(ctx, cfg) {
     target = realpathSync(link);
   } catch {
     target = resolve(dirname(link), readlinkSync(link));
+  }
+  if (resolve(target) === resolve(docsRoot)) {
+    throw refuse(`docs/plans points at the docs repo root (${cfg.path}), not at a directory of runs; pass --from <dir in the docs repo>`);
   }
   if (!inside(docsRoot, target)) {
     throw refuse(`docs/plans resolves to ${target}, outside the docs repo at ${cfg.path}; pass --from <dir in the docs repo>`);
@@ -93,25 +97,36 @@ function treeReader(repo, ref) {
   return { list, read, date };
 }
 
+// Anything outside a parsed entry after the header counts as unparsed, so the journal is kept.
 function parseJournal(text) {
-  const out = new Map();
+  const bySlug = new Map();
   let cur = null;
+  let header = true;
+  let unparsed = 0;
   const close = () => {
     if (!cur) return;
-    if (!out.has(cur.slug)) out.set(cur.slug, []);
-    out.get(cur.slug).push({ date: cur.date, body: cur.lines.join("\n").trim() });
+    if (!bySlug.has(cur.slug)) bySlug.set(cur.slug, []);
+    bySlug.get(cur.slug).push({ date: cur.date, body: cur.lines.join("\n").trim() });
     cur = null;
   };
   for (const line of String(text ?? "").split("\n")) {
     const m = ENTRY.exec(line);
     if (m) {
       close();
+      header = false;
       cur = { date: m[1], slug: m[2], lines: [] };
-    } else if (cur && (line.trim() === "---" || /^#{1,2} /.test(line))) close();
-    else if (cur) cur.lines.push(line);
+    } else if (line.trim() === "---") {
+      close();
+      header = false;
+    } else if (/^## /.test(line) || (!header && /^# /.test(line))) {
+      close();
+      header = false;
+      unparsed += 1;
+    } else if (cur) cur.lines.push(line);
+    else if (!header && line.trim()) unparsed += 1;
   }
   close();
-  return out;
+  return { bySlug, unparsed };
 }
 
 const foldNote = (note, entries) =>
@@ -124,7 +139,7 @@ function planMoves(reader, cfg, source) {
   const entries = reader.list(source);
   const taken = new Set(reader.list(archive).map((e) => e.name));
   const jText = entries.some((e) => e.type === "blob" && e.name === JOURNAL) ? reader.read(`${source}/${JOURNAL}`) : null;
-  const journal = parseJournal(jText);
+  const { bySlug: journal, unparsed } = parseJournal(jText);
   const moves = [];
   const skipped = [];
   const leftovers = [];
@@ -168,21 +183,20 @@ function planMoves(reader, cfg, source) {
     const note = artifacts.includes("_note.md") ? reader.read(`${rel}/_note.md`) : null;
     moves.push({
       from: rel, to: posix.join(archive, name), slug: e.name, date, date_source: dateSource,
-      journal_entries: found.length, artifacts, dropped: files.filter((f) => !isArtifact(f)).map((f) => f.name),
+      journal_entries: found.length, entries: files.map((f) => f.name),
       telemetry, note: foldNote(note, found),
     });
   }
   const unmatched = [...journal.keys()].filter((s) => !moves.some((m) => m.slug === s));
   return {
     moves, skipped, leftovers,
-    journal: jText === null ? null : { path: `${source}/${JOURNAL}`, action: unmatched.length ? "keep" : "remove", unmatched },
+    journal: jText === null ? null : { path: `${source}/${JOURNAL}`, action: unmatched.length || unparsed ? "keep" : "remove", unmatched, unparsed },
   };
 }
 
 const publicMove = ({ telemetry, note, ...m }) => m;
 
-function unpublished(ctx, cfg, source, reader) {
-  const docsRoot = join(ctx.mainRoot, cfg.path);
+function unpublished(docsRoot, source, reader) {
   const dir = join(docsRoot, source);
   if (!inside(docsRoot, dir)) return [];
   let names;
@@ -201,10 +215,12 @@ const currentBranch = (cwd) => {
 };
 
 function codeRepoPlan(ctx, tracked) {
-  if (!tracked) return { action: "none" };
+  if (!tracked) return { action: isLink(join(ctx.mainRoot, "docs", "plans")) ? "untracked-symlink" : "none" };
   const branch = currentBranch(ctx.mainRoot);
   if (!branch) return { action: "blocked", branch: null, reason: "the main checkout has a detached HEAD" };
-  const dirty = runGit(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"], { cwd: ctx.mainRoot });
+  const staged = runGit(["--no-optional-locks", "diff", "--cached", "--quiet", "--ignore-submodules=none"], { cwd: ctx.mainRoot });
+  if (staged.code !== 0) return { action: "blocked", branch, reason: "the main checkout has staged changes" };
+  const dirty = runGit(["--no-optional-locks", "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"], { cwd: ctx.mainRoot });
   if (dirty.code !== 0 || dirty.stdout) return { action: "blocked", branch, reason: "the main checkout has uncommitted changes" };
   return { action: "remove-symlink", branch };
 }
@@ -222,20 +238,22 @@ function removeSymlink(ctx) {
     if (target !== null && !existsSync(link) && !isLink(link)) symlinkSync(target, link);
   };
   const step = (args) => {
-    const r = runGit(args, { cwd: root });
+    const r = runGit(args, { cwd: root, ...NON_INTERACTIVE_CLONE });
     if (r.code !== 0) {
       undo();
       throw refuse(`removing the committed docs/plans symlink failed: ${r.stderr || r.stdout}`);
     }
     return r.stdout;
   };
+  const paths = ["docs/plans"];
   step(["rm", "--cached", "-q", "--", "docs/plans"]);
   if (target !== null) unlinkSync(link);
   if (!isDirIgnored(root, "docs/plans")) {
     writeFileSync(gi, `${prior ?? ""}${prior && !prior.endsWith("\n") ? "\n" : ""}/docs/plans/\n`);
     step(["add", "--", ".gitignore"]);
+    paths.push(".gitignore");
   }
-  step(["commit", "-q", "-m", SYMLINK_MESSAGE]);
+  step(["commit", "-q", "-m", SYMLINK_MESSAGE, "--", ...paths]);
   return step(["rev-parse", "HEAD"]);
 }
 
@@ -251,7 +269,7 @@ function submodulePaths(mainRoot) {
   return out;
 }
 
-function worktreePlan(ctx, cfg) {
+function worktreePlan(ctx, cfg, source, reader) {
   const subs = submodulePaths(ctx.mainRoot);
   const replace = [];
   const skipped = [];
@@ -266,8 +284,10 @@ function worktreePlan(ctx, cfg) {
     if (!existsSync(wt) || real(wt) === main || real(wt) === integ) continue;
     const paths = subs.filter((p) => isLink(join(wt, p)));
     if (!paths.length) continue;
-    const dirty = runGit(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all", "--", ".", ...paths.map((p) => `:(exclude)${p}`)], { cwd: wt });
+    const dirty = runGit(["--no-optional-locks", "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all", "--", ".", ...paths.map((p) => `:(exclude)${p}`)], { cwd: wt });
+    const stranded = paths.includes(cfg.path) ? unpublished(real(join(wt, cfg.path)), source, reader) : [];
     if (dirty.code !== 0 || dirty.stdout) skipped.push({ worktree: wt, paths, reason: "uncommitted changes" });
+    else if (stranded.length) skipped.push({ worktree: wt, paths, reason: `in-flight run files not on the docs main branch: ${stranded.join(", ")}` });
     else replace.push({ worktree: wt, paths });
   }
   return { replace, skipped };
@@ -313,10 +333,10 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
   };
   if (source === null) return result;
   result.code_repo = codeRepoPlan(ctx, trackedLink(ctx));
-  Object.assign(result.worktrees, worktreePlan(ctx, cfg));
   const take = (plan, reader) => {
     Object.assign(result, { moves: plan.moves.map(publicMove), skipped: plan.skipped, leftovers: plan.leftovers, journal: plan.journal });
-    result.unpublished = unpublished(ctx, cfg, source, reader);
+    result.unpublished = unpublished(join(ctx.mainRoot, cfg.path), source, reader);
+    Object.assign(result.worktrees, worktreePlan(ctx, cfg, source, reader));
   };
   if (!apply) {
     const { docs, ref } = dryRef(ctx, cfg, warnings);
@@ -340,17 +360,16 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
       const archiveRoot = join(I.docs, cfg.runsArchive);
       const paths = [];
       for (const m of plan.moves) {
-        const src = contained(I.docs, m.from);
+        contained(I.docs, m.from);
         const dest = contained(archiveRoot, posix.basename(m.to));
-        rmSync(dest, { recursive: true, force: true });
-        mkdirSync(dest, { recursive: true });
-        for (const name of m.artifacts) {
-          const f = join(src, name);
-          if (lstatSync(f).isFile()) copyFileSync(f, join(dest, name));
-        }
-        writeFileSync(join(dest, "run.md"), renderRunMd(m.telemetry, { branch: null }, m.note, { slug: m.slug, date: m.date, status: "sealed", docsPath: cfg.path }));
-        rmSync(src, { recursive: true, force: true });
-        paths.push(m.from, m.to);
+        if (existsSync(dest) || isLink(dest)) throw new StepFailed("migrate-move", `${m.to} already exists`);
+        mkdirSync(dirname(dest), { recursive: true });
+        const mv = runGit(["mv", "--", m.from, m.to], { cwd: I.docs });
+        if (mv.code !== 0) throw new StepFailed("migrate-move", mv.stderr || mv.stdout || `git mv ${m.from} failed`);
+        const runMd = contained(dest, "run.md");
+        rmSync(runMd, { force: true });
+        writeFileSync(runMd, renderRunMd(m.telemetry, { branch: null }, m.note, { slug: m.slug, date: m.date, status: "sealed", docsPath: cfg.path }));
+        paths.push(m.to);
       }
       if (plan.journal?.action === "remove") {
         rmSync(contained(I.docs, plan.journal.path), { force: true });
@@ -404,16 +423,21 @@ export function describe(r) {
   for (const m of r.moves) {
     const extra = [`date from ${m.date_source}`];
     if (m.journal_entries) extra.push(`${entries(m.journal_entries)} folded`);
-    if (m.dropped.length) extra.push(`not archived: ${m.dropped.join(", ")}`);
+    extra.push(`whole directory: ${m.entries.join(", ")}`);
     lines.push(`move ${m.from} -> ${m.to} (${extra.join("; ")})`);
   }
   for (const s of r.skipped) lines.push(`skip ${s.path}: ${s.reason}`);
   if (r.journal?.action === "remove") lines.push(`remove ${r.journal.path} (every entry folded into a run.md)`);
-  if (r.journal?.action === "keep") lines.push(`keep ${r.journal.path} (entries without a run dir: ${r.journal.unmatched.join(", ")})`);
+  if (r.journal?.action === "keep") {
+    const why = [];
+    if (r.journal.unmatched.length) why.push(`entries without a run dir: ${r.journal.unmatched.join(", ")}`);
+    if (r.journal.unparsed) why.push(`${r.journal.unparsed} line(s) outside a parsed '## <date> · <slug>' entry`);
+    lines.push(`keep ${r.journal.path} (${why.join("; ")}); fold or delete those by hand`);
+  }
   for (const p of r.leftovers) lines.push(`leave ${p} in place`);
   for (const p of r.unpublished) lines.push(`warning: ${r.docs_path}/${p} is in the main checkout but not on the docs main branch; commit and push it there, then re-run, or it is not migrated`);
   if (r.apply) lines.push(r.pushed ? `pushed ${r.commit.slice(0, 12)} to the docs main branch` : "run archive unchanged");
-  else if (n || r.journal?.action === "remove") lines.push("one commit on the docs main branch adds the copies and removes the sources together, then pushes");
+  else if (n || r.journal?.action === "remove") lines.push("one commit on the docs main branch moves each run directory (git mv) and adds its run.md, then pushes");
   const c = r.code_repo;
   if (c.action === "remove-symlink") {
     lines.push(r.apply
@@ -421,19 +445,22 @@ export function describe(r) {
       : `commit on ${c.branch} of the main checkout (local, not pushed): remove the committed docs/plans symlink`);
     lines.push("other branches keep their committed docs/plans symlink until they merge that commit");
   } else if (c.action === "blocked") lines.push(`cannot remove the committed docs/plans symlink: ${c.reason}; --apply refuses until it is clean`);
+  else if (c.action === "untracked-symlink") lines.push("docs/plans in the main checkout is an untracked symlink: remove the docs/plans symlink by hand (rm docs/plans); migrate-runs never deletes it");
   const wts = r.worktrees;
   if (r.apply) for (const w of wts.replaced) lines.push(`replaced symlinked ${w.paths.join(", ")} in ${w.worktree} with a submodule checkout`);
   else for (const w of wts.replace) lines.push(`replace symlinked ${w.paths.join(", ")} in ${w.worktree} with a submodule checkout`);
-  for (const w of wts.skipped) {
-    const fix = w.paths.map((p) => `rm "${join(w.worktree, p)}" && git -C "${w.worktree}" submodule update --init -- ${p}`).join("; ");
-    lines.push(`skipped ${w.worktree}: ${w.reason} (symlinked ${w.paths.join(", ")} left in place; once it is clean: ${fix})`);
-  }
+  const manual = (wt, paths) => {
+    const cmds = paths.map((p) => `rm "${join(wt, p)}" && git -C "${wt}" submodule update --init -- ${p}`).join("; ");
+    return `by hand: ${cmds}; or re-run: migrate-runs --from ${r.source} --apply`;
+  };
+  for (const w of wts.skipped) lines.push(`skipped ${w.worktree}: ${w.reason} (symlinked ${w.paths.join(", ")} left in place; once resolved, ${manual(w.worktree, w.paths)})`);
+  for (const w of wts.failed) lines.push(`failed ${w.worktree}: ${w.path} could not be checked out, symlink restored (${manual(w.worktree, [w.path])})`);
   for (const e of r.errors) lines.push(`error: ${e}`);
   if (!r.apply) lines.push("run migrate-runs --apply to make these changes");
   return lines;
 }
 
-// Read-only, for doctor: null unless docs/plans in the main checkout is a symlink into the docs repo.
+// For doctor: a dry run, which may fetch the docs main ref and changes nothing else; null without a docs/plans symlink.
 export function legacyRunLayout(cwd) {
   let r;
   try {

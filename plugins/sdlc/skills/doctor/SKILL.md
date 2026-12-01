@@ -194,8 +194,8 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
    - `legacy-run-layout` (ADR-0044 D36: run records inside the docs repo behind a committed
      `docs/plans` symlink; pipeline runs halt until it is migrated). First show the full dry run:
      `node {SDLC_PLUGIN_ROOT}/tools/land/cli.mjs migrate-runs` (text mode, changes nothing; show
-     its output as-is). Say what `--apply` does: one commit on the docs main branch that copies
-     each run into the run archive with a `run.md` and removes the sources, pushed; a local,
+     its output as-is). Say what `--apply` does: one commit on the docs main branch that moves
+     each run directory whole into the run archive and adds its `run.md`, pushed; a local,
      unpushed commit on the main checkout's current branch that removes the `docs/plans` symlink
      (the user pushes it or opens a PR); and a real submodule checkout in place of each symlinked
      submodule in clean worktrees. Only after an explicit yes run

@@ -35,7 +35,10 @@ function writeRun(dir, { telemetry = null, files = {} } = {}) {
   mkdirSync(join(dir, ".checkpoint"), { recursive: true });
   writeFileSync(join(dir, ".checkpoint", "_sealed"), "{}\n");
   if (telemetry) writeFileSync(join(dir, "_telemetry.json"), `${JSON.stringify(telemetry, null, 2)}\n`);
-  for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body);
+  for (const [name, body] of Object.entries(files)) {
+    mkdirSync(join(dir, name, ".."), { recursive: true });
+    writeFileSync(join(dir, name), body);
+  }
 }
 
 // Commits run dirs onto the docs remote's main branch with a fixed commit date.
@@ -63,7 +66,7 @@ export const LEGACY_RUNS = (src = "pipeline") => ({
       task_slug: "add-billing", workflow: "feature", stack: "generic", started_at: "2026-10-05T09:00:00Z",
       wall_clock_seconds: 187, total_cost_usd: 0.2, phases: [{ phase: "a" }, { phase: "b" }],
     },
-    files: { "01-analysis.md": "facts of add-billing\n" },
+    files: { "01-analysis.md": "facts of add-billing\n", "report.html": "<html>report</html>\n", "assets/flow.txt": "flow\n" },
   },
   [`${src}/fix-crash`]: { files: { "01-analysis.md": "facts of fix-crash\n", "02-dev.md": "dev of fix-crash\n" } },
   [`${src}/_journal.md`]: JOURNAL,
@@ -71,7 +74,7 @@ export const LEGACY_RUNS = (src = "pipeline") => ({
 
 // The legacy layout: runs live in the docs repo, the code repo commits docs/plans -> ../<docs>/<src>,
 // and older worktrees symlink the docs submodule to the main checkout's copy.
-export function seedLegacyLayout(fx, docsPath, { src = "pipeline", symlink = true, worktrees = true } = {}) {
+export function seedLegacyLayout(fx, docsPath, { src = "pipeline", symlink = true, worktrees = true, linkTarget = null } = {}) {
   const docsTip = publishLegacyRuns(fx, LEGACY_RUNS(src));
   const mainDocs = join(fx.clone, docsPath);
   gitAt(fx, mainDocs, null, "fetch", "-q", "origin");
@@ -79,7 +82,7 @@ export function seedLegacyLayout(fx, docsPath, { src = "pipeline", symlink = tru
   gitAt(fx, fx.clone, null, "add", docsPath);
   if (symlink) {
     mkdirSync(join(fx.clone, "docs"), { recursive: true });
-    symlinkSync(`../${docsPath}/${src}`, join(fx.clone, "docs", "plans"));
+    symlinkSync(linkTarget ?? `../${docsPath}/${src}`, join(fx.clone, "docs", "plans"));
     gitAt(fx, fx.clone, null, "add", "docs/plans");
   }
   gitAt(fx, fx.clone, null, "commit", "-q", "-m", "legacy: run plans in the docs repo");
