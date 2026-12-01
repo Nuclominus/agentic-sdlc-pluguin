@@ -35,7 +35,6 @@ import { readState, canStartRun } from "../land/state.mjs";
 
 const realOr = (p) => { try { return realpathSync(p); } catch { return p; } };
 
-/** The real path of a docs/plans that is a symlink or resolves outside the worktree (D31), else null. */
 function plansOutside(worktree) {
   const plans = join(worktree, "docs", "plans");
   let st;
@@ -46,7 +45,6 @@ function plansOutside(worktree) {
   return p === w || p.startsWith(w + sep) ? null : r;
 }
 
-/** Read-only, offline docs_repo facts for this cwd; never throws. */
 function probeDocsRepo(cwd) {
   const warnings = [];
   try {
@@ -68,11 +66,14 @@ function probeDocsRepo(cwd) {
     const canStart = unreadable ? { ok: false, reason: `land state unreadable: ${unreadable}` } : live ? canStartRun(state) : { ok: true };
     if (unreadable) warnings.push(`WARN: docs_repo: land state unreadable (${unreadable})`);
     const p = cfg.path;
+    const outside = plansOutside(worktree);
+    const plansTracked = Boolean(outside && runGit(["ls-files", "--", "docs/plans"], { cwd: worktree }).stdout);
     return {
+      plansTracked,
       docsRepo: {
         enabled: true, path: p, branch, stage: state?.stage ?? null, worktree, worktrees_dir: cfg.worktreesDir, managed,
         in_main_checkout: cmp(worktree) === cmp(realOr(ctx.mainRoot)), can_start_run: canStart,
-        plans_outside: plansOutside(worktree),
+        plans_outside: outside,
         rules: `Docs repo: commit documentation only in ${worktree}/${p} on branch ${branch ?? "(detached)"} as 'docs: <slug>' commits (docs main branch: ${cfg.remote}/${cfg.mainBranch}); never push the docs branch. Stage code with git -C "${worktree}" add -A -- . ':(exclude)${p}'; never commit the ${p} gitlink.`,
       },
       warnings,
@@ -83,8 +84,7 @@ function probeDocsRepo(cwd) {
   }
 }
 
-/** The run-start HALT for docs_repo mode (ADR-0044), or null; reads plan facts only. */
-function docsRepoStartHalt(docsRepo, guard, slug) {
+function docsRepoStartHalt(docsRepo, guard, slug, { plansTracked = false } = {}) {
   if (!docsRepo) return null;
   if (docsRepo.in_main_checkout) {
     const branch = `feat/${slug || "<task-slug>"}`;
@@ -100,12 +100,14 @@ function docsRepoStartHalt(docsRepo, guard, slug) {
   }
   const outside = docsRepo.plans_outside ?? (guard?.active ? guard.plans_real : null);
   if (outside) {
-    return `⛔ docs_repo: docs/plans must be a plain git-ignored directory in the task worktree (D31); here it resolves to ${outside}.\n   Replace the docs/plans link with a plain directory, then re-run.`;
+    const head = "⛔ docs_repo: docs/plans must be a plain git-ignored directory in the task worktree (D31)";
+    return plansTracked
+      ? `${head}; here it is tracked by git and resolves to ${outside} (the legacy committed layout).\n   Run /sdlc:doctor to migrate it, then re-run.`
+      : `${head}; here it resolves to ${outside}.\n   Replace the docs/plans link with a plain directory, then re-run.`;
   }
   return null;
 }
 
-/** The task slug Step 2 will derive, for the main-checkout HALT's suggested branch. */
 function startSlug(brief, args) {
   if (brief.requested) return brief.slug;
   const m = /(^|\s)--resume=(\S+)/.exec(String(args));
@@ -737,7 +739,7 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   const worktreeGuard = detectWorktreeGuard(cwd);
   // A blocking dependency keeps its machine-readable halt, reported by the final return.
   if (!flag(args, "--dry-run") && !deps.abort) {
-    const docsHalt = docsRepoStartHalt(docsRepo, worktreeGuard, startSlug(brief, rawArgs));
+    const docsHalt = docsRepoStartHalt(docsRepo, worktreeGuard, startSlug(brief, rawArgs), { plansTracked: probe.plansTracked });
     if (docsHalt) return { plan: null, prints, warnings, halt: docsHalt };
   }
   const guardPrint = renderWorktreeGuardPrint(worktreeGuard);

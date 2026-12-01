@@ -246,3 +246,20 @@ test("document-writer pushes the code branch and edits only an OPEN PR in docs-r
   assert.match(text, /git -C "<worktree>" add -A -- \. ':\(exclude\)<path>'/);
   assert.match(text, /git -C "<worktree>" push/);
 });
+
+test("the R70 review fixes are in the orchestrator and document-writer prose", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  const dw = readFileSync(join(REPO, "plugins/sdlc/agents/document-writer.md"), "utf8");
+  const s2c = text.slice(text.indexOf("2c. **Docs repo mode**"), text.indexOf("3. Do NOT recreate `_brief.md`"));
+  assert.match(text, /set `CONTEXT\.docs_repo\.stage = "setup"`/, "I1: a successful adopt sets the stage");
+  assert.match(s2c, /`null`, `setup`, `in-progress` or `failed`/, "I1: 2c marks a freshly adopted or local-failed branch");
+  assert.match(text, /echo "clock: started"/, "M3: the docs-mode clock says whether this run started it");
+  assert.match(text, /only when item 1 printed `clock: started`/, "M3: never remove an earlier run's clock");
+  const marks = text.slice(text.indexOf("**After the documentation phase returns, in docs repo mode**"), text.indexOf("## Hard rules for the orchestrator"));
+  assert.match(marks, /`PR_URL` together with `FAILURE_REASON`[^]*no `awaiting-decision` mark/, "M1");
+  assert.match(marks, /PR_STATE: MERGED/, "M2: a merged PR is recorded, not reopened");
+  const s6b = text.slice(text.indexOf("### Step 6b"), text.indexOf("## Base prompts per phase"));
+  assert.match(s6b, /rejected code push/, "M1: 6b skips the auto-mark and prints the reason");
+  assert.match(s6b, /--docs-only/, "M2: Land now follows the handoff's next step");
+  assert.match(dw, /`MERGED`[^]*PR_STATE: MERGED/, "M2: document-writer never opens a second PR for a merged branch");
+});

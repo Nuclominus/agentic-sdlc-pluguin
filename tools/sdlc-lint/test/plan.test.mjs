@@ -1128,6 +1128,8 @@ test("docs_repo halts on a symlinked docs/plans in any task worktree, not only a
     assert.equal(plan, null);
     assert.match(halt, /^⛔ docs_repo: docs\/plans must be a plain git-ignored directory in the task worktree \(D31\)/);
     assert.ok(halt.includes(realpathSync(join(d.fx.clone, "docs", "plans"))), halt);
+    assert.match(halt, /Replace the docs\/plans link with a plain directory/);
+    assert.doesNotMatch(halt, /sdlc:doctor/);
     const dry = d.plan(d.wt, "--dry-run");
     assert.equal(dry.halt, null);
     assert.equal(dry.plan.worktree_guard.active, false, "the harness guard is untouched outside .claude/worktrees/");
@@ -1141,6 +1143,23 @@ test("docs_repo halts on a symlinked docs/plans in any task worktree, not only a
     const plain = d.plan(d.wt, "Add dark mode");
     assert.equal(plain.halt, null);
     assert.equal(plain.plan.docs_repo.plans_outside, null);
+  } finally { d.done(); }
+});
+
+test("a git-tracked docs/plans (the legacy committed symlink, D36) halts pointing to /sdlc:doctor", () => {
+  const d = docsFixture();
+  try {
+    d.state();
+    mkdirSync(join(d.fx.clone, "docs", "plans"), { recursive: true });
+    mkdirSync(join(d.wt, "docs"), { recursive: true });
+    symlinkSync(join(d.fx.clone, "docs", "plans"), join(d.wt, "docs", "plans"));
+    d.fx.git(d.wt, "add", "docs/plans");
+    d.fx.git(d.wt, "commit", "-q", "-m", "legacy: committed docs/plans symlink");
+    const { plan, halt } = d.plan(d.wt, "Add dark mode");
+    assert.equal(plan, null);
+    assert.match(halt, /\(D31\)/);
+    assert.match(halt, /tracked by git/);
+    assert.match(halt, /\/sdlc:doctor/);
   } finally { d.done(); }
 });
 

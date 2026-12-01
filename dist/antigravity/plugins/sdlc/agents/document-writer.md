@@ -99,7 +99,11 @@ Only when your per-call context carries `docs_repo_rules` (with `docs_repo_branc
      then `(cd "<worktree>" && gh pr comment <docs_repo_branch> --body-file "<worktree>/docs/plans/{task_slug}/05-comment.md")`.
   4. Return that PR's `url` as `PR_URL`.
 
-  Otherwise (no PR, or one that is closed or merged) create the PR as in step 3, from the worktree.
+  When `state` is `MERGED`: the branch's code already reached the base branch, and `land` finishes
+  the docs side. Do not push, edit, comment or open a new PR; return that PR's `url` as `PR_URL`
+  and add the line `PR_STATE: MERGED`.
+
+  Otherwise (no PR, or one that is closed) create the PR as in step 3, from the worktree.
 
 ## PR description template
 
@@ -157,6 +161,7 @@ RELEASE_NOTES_BLURB: {1 paragraph suitable for changelog}
 
 In docs repo mode, also return `DOCS_COMMIT: <sha|none>`, whether or not the PR step succeeded.
 A rejected code-branch push returns the open PR's `PR_URL` together with its `FAILURE_REASON`.
+A branch whose PR is already merged returns that PR's `PR_URL` and `PR_STATE: MERGED`.
 
 If PR creation failed:
 

@@ -343,6 +343,9 @@ since: 2026-07-06
    refuses item 4's compound command, so run it as three simple calls instead:
    `mkdir -p docs/plans/{task_slug}/.checkpoint`, `test -f docs/plans/{task_slug}/.checkpoint/_started_at`,
    and — only when that test fails — `date -u +%s > docs/plans/{task_slug}/.checkpoint/_started_at`.
+   **When `CONTEXT.docs_repo` is set**, end item 4's second line with
+   `|| { date -u +%s > docs/plans/{task_slug}/.checkpoint/_started_at; echo "clock: started"; }`
+   instead, so item 2b knows whether this run started the clock.
 2. Create directory `docs/plans/{task_slug}/` if it does not exist (item 1 already did).
 2a. **The harness worktree guard.** `CONTEXT.worktree_guard` comes from `plan.worktree_guard.active`
    — the resolve command already ran the check (real cwd under `/.claude/worktrees/` AND real
@@ -372,7 +375,8 @@ since: 2026-07-06
    refuses a run, a symlinked `docs/plans` or one outside the task worktree — D31) already happened in Step 0's
    resolve, which exits non-zero with the reason in `halt`; nothing here re-checks them. After
    item 1's clock:
-   - When `managed` is `false`, adopt this worktree; on success set `CONTEXT.docs_repo.managed = true`:
+   - When `managed` is `false`, adopt this worktree; on success set `CONTEXT.docs_repo.managed = true`
+     and set `CONTEXT.docs_repo.stage = "setup"` (the stage `setup --adopt` leaves):
      ```bash
      node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" setup --adopt "{CONTEXT.docs_repo.worktree}" --json
      ```
@@ -381,9 +385,11 @@ since: 2026-07-06
      ```bash
      node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> in-progress --run {task_slug} --json
      ```
-   - **Either command exits non-zero:** first remove the run directory item 1 created — it holds
-     only the clock, and `land` refuses a branch with an unsealed run — unless this Step 2 was
-     reached from Resume mode's "start fresh" (that directory holds the real brief). Three simple
+   - **Either command exits non-zero:** remove the clock this run started, and the run directory
+     with it, because `land` refuses a branch with an unsealed run. Do this
+     only when item 1 printed `clock: started` (or, in the split form, when its `test -f` failed):
+     an existing clock belongs to an earlier run with the same slug, or to Resume mode's "start
+     fresh", and stays. Three simple
      commands; ignore an `rmdir` failure (it fails only when the directory holds something else):
      ```bash
      rm -f "{CONTEXT.docs_repo.worktree}/docs/plans/{task_slug}/.checkpoint/_started_at"
@@ -465,10 +471,12 @@ since: 2026-07-06
         `WARN: stale run "{task_slug}" (age {ageHours}h) — starting fresh`.
 2c. **Docs repo mode** — only when `CONTEXT.docs_repo` is set; otherwise continue to item 3. The
     resolver already applied the run-start HALTs. When `managed` is `false`, adopt exactly as in the
-    fresh-run item 2b; a refusal HALTs with its `error` and removes nothing (this directory is a
-    real run). Never mark a stage backwards: run its `mark <branch> in-progress --run {task_slug}`
-    only when `CONTEXT.docs_repo.stage` is `setup` or `in-progress`. Otherwise take `CONTEXT.docs_repo.runs`
-    from `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" status <branch> --json` → `rows[0].runs`.
+    fresh-run item 2b (which sets `CONTEXT.docs_repo.stage` to `setup`); a refusal HALTs with its
+    `error` and removes nothing (this directory is a real run). Never mark a stage backwards: run
+    its `mark <branch> in-progress --run {task_slug}` only when `CONTEXT.docs_repo.stage` is
+    `null`, `setup`, `in-progress` or `failed` (the resolver lets only a local landing failure
+    through, and `mark` routes it via `awaiting-decision`); a refusal HALTs with its `error` and
+    `   Check: /sdlc:land status <branch>`. Otherwise take `CONTEXT.docs_repo.runs` from `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" status <branch> --json` → `rows[0].runs`.
 3. Do NOT recreate `_brief.md`. Read the existing one (it is the SSOT description for agents). If a
    non-empty description was passed AND it differs from `_brief.md`, print
    `⚠️ --resume: description differs from saved _brief.md; using saved brief` and continue with the saved brief.
@@ -1963,7 +1971,10 @@ cleanup removes this worktree. Skipped under `--dry-run`.
 
 1. **Close the stage.** When the run completed (not aborted or halted) and no `awaiting-decision`
    mark succeeded this run (a recipe with no documentation phase, a resume, an interruption between
-   marks), run the mark below. A refusal is a `WARN: docs_repo mark refused: {error}` line.
+   marks), run the mark below. A refusal is a `WARN: docs_repo mark refused: {error}` line. Skip
+   it after a rejected code push (the documentation phase's `FAILURE_REASON`), and print
+   `⚠️ docs_repo: rejected code push — {FAILURE_REASON}; push the branch, then /sdlc:land <branch>`
+   before the handoff.
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> awaiting-decision --json
    ```
@@ -1982,6 +1993,8 @@ cleanup removes this worktree. Skipped under `--dry-run`.
    ```bash
    (cd "<main root>" && node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" land <branch> --json); (cd "<main root>" && node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" status <branch> --handoff)
    ```
+   Follow the handoff's `## Next step` exactly as `/sdlc:land` does: when it names
+   `/sdlc:land <branch> --docs-only` (the code PR is already merged), run `land <branch> --docs-only --json`.
    `land`'s result is the first output line that starts with `{`; everything after it is the
    handoff. With `error`, show it, and when `holder` is present (lock busy) show `holder.branch`,
    `holder.pid`, `holder.host`, `holder.started_at` and suggest `/sdlc:land <branch> --wait <sec>`;
@@ -2287,9 +2300,13 @@ still records `--run` / `--pr`. In this order (`--json` on each):
 
 1. Only when `DOCS_COMMIT` is a sha:
    `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> docs-committed --json`
-2. Only when a PR URL came back:
+2. Only when a PR URL came back (also with `PR_STATE: MERGED`, which records the merged PR):
    `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> pr-open --pr <url> --json`
 3. `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> awaiting-decision --json`
+
+When the document-writer returns `PR_URL` together with `FAILURE_REASON` (a rejected code push),
+run marks 1 and 2 but no `awaiting-decision` mark this run: the PR does not carry this run's code.
+Record the reason for Step 6b.
 
 A mark that exits non-zero is a `WARN: docs_repo mark refused: {error}` line, never a phase or
 pipeline failure; stop marking (Step 6b still shows the handoff but asks no land question). Record
