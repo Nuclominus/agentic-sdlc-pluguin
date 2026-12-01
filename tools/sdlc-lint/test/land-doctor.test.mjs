@@ -454,6 +454,8 @@ test("archive-pending: interim runs are counted with the oldest and the last rec
   assert.match(f.message, /feat\/a\/r1, 2026-11-01/);
   assert.match(f.message, /merge lock held by pid 1/);
   assert.match(f.fix, /cli\.mjs" archive$/);
+  rmSync(join(root, encodeURIComponent("feat/a"), "r2"), { recursive: true });
+  assert.match(find(doctorChecks(fx.clone), "archive-pending")[0].message, /^1 run waits /);
 });
 
 test("plans-not-ignored is not reported while legacy-run-layout is (migrate-runs adds the rule)", () => {

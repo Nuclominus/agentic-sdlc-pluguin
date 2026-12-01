@@ -127,6 +127,6 @@ export function materializeArchivedRun(entry, destDir) {
   const blobs = catBatch(entry.docs, paths.map((p) => `${entry.ref}:${p}`));
   for (const [i, p] of paths.entries()) {
     const file = join(destDir, posix.basename(p));
-    if (blobs[i] !== null && inside(file)) writeFileSync(file, blobs[i]);
+    if (blobs[i] !== null && inside(file)) writeFileSync(file, blobs[i], { flag: "wx" });
   }
 }

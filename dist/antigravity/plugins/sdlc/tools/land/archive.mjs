@@ -147,7 +147,11 @@ function journalNote(runsArchive) {
 }
 
 const startedOf = (v) => (typeof v === "string" && v ? v : null);
-const sourceId = (dir) => startedOf(readJson(join(dir, "_telemetry.json"))?.started_at);
+const anchorIso = (dir) => {
+  const n = Number(readText(join(dir, ".checkpoint", "_started_at"))?.trim());
+  return Number.isFinite(n) && n > 0 ? new Date(n * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : null;
+};
+const sourceId = (dir) => startedOf(readJson(join(dir, "_telemetry.json"))?.started_at) ?? anchorIso(dir);
 const archivedId = (dir) => frontmatterOf(readText(join(dir, "run.md")))?.started_at ?? sourceId(dir);
 
 // An archived copy is the same run only when both carry the same started_at.
@@ -294,6 +298,8 @@ function unlinkIfLink(p) {
   if (isLink(p)) unlinkSync(p);
 }
 
+export const hasInterimRuns = (commonDir) => interimItems(commonDir).length > 0;
+
 function placeRun(I, cfg, item, warnings) {
   const tel = readJson(join(item.src, "_telemetry.json")) ?? {};
   const date = runDate(item.src, tel);
@@ -324,8 +330,9 @@ function placeRun(I, cfg, item, warnings) {
   }
   const note = readText(join(item.src, "_note.md")) ?? (isLink(join(dest, "_note.md")) ? null : readText(join(dest, "_note.md"))) ?? "";
   const shown = reconcileOnly ? (readJson(join(dest, "_telemetry.json")) ?? tel) : tel;
+  const id = startedOf(shown.started_at) ?? sourceId(item.src);
   const state = { ...(item.state ?? {}), branch: item.branch };
-  const fresh = renderRunMd(shown, state, note, { slug: item.slug, date, status, docsPath: cfg.path });
+  const fresh = renderRunMd({ ...shown, started_at: id }, state, note, { slug: item.slug, date, status, docsPath: cfg.path });
   writeFileSync(join(dest, "run.md"), mergeRunMd(readText(join(dest, "run.md")), fresh));
   return { rel, status, files: placed.map((n) => posix.join(rel, n)) };
 }
@@ -354,8 +361,7 @@ function rewriteStatus(file, md, fm, status) {
 function localIds(ctx, branch, state, slug) {
   const ids = new Set();
   const add = (dir) => {
-    const t = readJson(join(dir, "_telemetry.json"));
-    if (t && typeof t === "object") ids.add(startedOf(t.started_at));
+    if (existsSync(join(dir, "_telemetry.json"))) ids.add(sourceId(dir));
   };
   if (typeof state?.worktree === "string") add(join(state.worktree, "docs", "plans", slug));
   const store = join(ctx.commonDir, "sdlc", "runs", stateKey(branch));
@@ -461,7 +467,7 @@ export function readLastError(commonDir) {
 }
 
 // quick: finish, the Stop hook and the session-recorder run under ~120 s tool limits.
-export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick = false }, seams = {}) {
+export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick = false, lock: held = null }, seams = {}) {
   const { ctx, cfg } = load(cwd);
   const warnings = [...cfg.warnings];
   let own = null;
@@ -491,7 +497,7 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick
     return result;
   };
   const I = integrationOf(ctx, cfg, own?.branch ?? "archive");
-  const lock = acquireLock(ctx.commonDir, { branch: own?.branch ?? "archive", waitSec: quick ? 0 : waitSec });
+  const lock = held ?? acquireLock(ctx.commonDir, { branch: own?.branch ?? "archive", waitSec: quick ? 0 : waitSec });
   if (!lock.ok) return defer(new LockBusy(lock.holder).message);
   try {
     prepareDocsIntegration(I, NON_INTERACTIVE_CLONE, { create: !quick });
@@ -545,7 +551,7 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick
     }
     return defer(e?.message ?? String(e));
   } finally {
-    lock.release();
+    if (!held) lock.release();
   }
 }
 

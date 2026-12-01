@@ -5,11 +5,20 @@ import { isAbsolute, join, resolve } from "node:path";
 const BATCH = " -o BatchMode=yes";
 
 // The user's own ssh command (multi-identity setups) is kept and only made non-interactive.
+// plink rejects OpenSSH's -o, so a plink-style command is left exactly as the user set it.
+function plinkStyle(cmd, cwd, env) {
+  const exe = String(cmd).trim().split(/\s+/)[0].split(/[\\/]/).pop().replace(/\.exe$/i, "");
+  if (/^(tortoise)?plink$/i.test(exe)) return true;
+  return /^(tortoise)?plink$/i.test(env.GIT_SSH_VARIANT || runGit(["config", "--get", "ssh.variant"], { cwd }).stdout);
+}
+
 export function unattendedEnv(cwd, env = process.env) {
   const out = { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" };
-  if (env.GIT_SSH_COMMAND) return { ...out, GIT_SSH_COMMAND: `${env.GIT_SSH_COMMAND}${BATCH}` };
+  if (env.GIT_SSH_COMMAND) {
+    return { ...out, GIT_SSH_COMMAND: plinkStyle(env.GIT_SSH_COMMAND, cwd, env) ? env.GIT_SSH_COMMAND : `${env.GIT_SSH_COMMAND}${BATCH}` };
+  }
   const own = runGit(["config", "--get", "core.sshCommand"], { cwd });
-  if (own.code === 0 && own.stdout) return { ...out, GIT_SSH_COMMAND: `${own.stdout}${BATCH}` };
+  if (own.code === 0 && own.stdout) return plinkStyle(own.stdout, cwd, env) ? out : { ...out, GIT_SSH_COMMAND: `${own.stdout}${BATCH}` };
   if (env.GIT_SSH) return out;
   return { ...out, GIT_SSH_COMMAND: `ssh${BATCH}` };
 }

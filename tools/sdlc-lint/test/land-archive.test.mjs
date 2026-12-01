@@ -12,6 +12,7 @@ import { readState, writeState, stateKey } from "../../../plugins/sdlc/tools/lan
 import { acquireLock, LOCK_NAME } from "../../../plugins/sdlc/tools/land/lock.mjs";
 import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
 import { finishRun } from "../../../plugins/sdlc/tools/run/finish.mjs";
+import { doctorChecks } from "../../../plugins/sdlc/tools/land/doctor.mjs";
 
 const { fx, common, wtOf, docsR, commitFile, setup, prepared, land, abandon, mark, pushUnrelated } = landHarness();
 
@@ -223,14 +224,12 @@ test("abandoned run is archived with status abandoned", async () => {
 test("preserved runs under .git/sdlc/runs are archived and removed", async () => {
   await setup(["feat/pv"]);
   sealedRun("feat/pv", "pv");
-  assert.equal((await abandon(["feat/pv"])).code, 0);
-  assert.ok(existsSync(interim("feat/pv", "pv")));
+  stashRun(common(), "feat/pv", "pv", join(wtOf("feat/pv"), "docs", "plans", "pv"));
+  writeState(common(), "feat/pv", { ...readState(common(), "feat/pv"), stage: "abandoned" });
   const p = await prepared("feat/pl");
   sealedRun("feat/pl", "pl", { started: "2026-11-29T23:00:00Z" });
-  const landed = await land(["feat/pl"]);
-  assert.equal(landed.code, 0, landed.text);
-  assert.equal(existsSync(p.wt), false);
-  assert.ok(existsSync(interim("feat/pl", "pl")));
+  stashRun(common(), "feat/pl", "pl", join(p.wt, "docs", "plans", "pl"));
+  writeState(common(), "feat/pl", { ...readState(common(), "feat/pl"), stage: "landed" });
   const r = await archive([], fx.clone);
   assert.equal(r.code, 0, r.text);
   assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-pv/run.md")).status, "abandoned");
@@ -699,4 +698,56 @@ test("a symlink in the archived run dir is replaced, never written through", asy
   assert.equal(r.code, 0, r.text);
   assert.equal(readFileSync(outside, "utf8"), "keep me\n");
   assert.equal(onMain("sdlc/runs/2026-11-30-sl/01-analysis.md"), "fresh");
+});
+
+test("land and abandon drain the interim store: no archive-pending afterwards", async () => {
+  const b = "feat/dr";
+  await prepared(b);
+  writeState(common(), b, { ...readState(common(), b), runs: ["dr"] });
+  sealedRun(b, "dr");
+  assert.equal((await archive(["dr"], wtOf(b))).code, 0);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(existsSync(interim(b, "dr")), false);
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-dr/run.md")).status, "landed");
+  const ab = "feat/dra";
+  await setup([ab]);
+  assert.equal((await mark([ab, "in-progress", "--run", "dra"])).code, 0);
+  sealedRun(ab, "dra");
+  assert.equal((await archive(["dra"], wtOf(ab))).code, 0);
+  assert.equal((await abandon([ab])).code, 0);
+  assert.equal(existsSync(interim(ab, "dra")), false);
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-dra/run.md")).status, "abandoned");
+  assert.deepEqual(doctorChecks(fx.clone).filter((f) => f.id === "archive-pending"), []);
+});
+
+test("a project's first run, deferred at seal because _integration did not exist, is published by its first land", async () => {
+  const b = "feat/first";
+  await prepared(b);
+  writeState(common(), b, { ...readState(common(), b), runs: ["first"] });
+  const dir = sealedRun(b, "first", { sealed: false });
+  const f = finishRun(dir, { enrich: () => ({}), renderReport: () => ({ htmlPath: "x.html" }), skillScope: () => null });
+  assert.equal(f.archive.deferred, true);
+  assert.equal(existsSync(join(fx.clone, ".worktrees", "_integration")), false);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-first/run.md")).status, "landed");
+  assert.equal(existsSync(interim(b, "first")), false);
+  assert.deepEqual(doctorChecks(fx.clone).filter((f) => f.id === "archive-pending"), []);
+});
+
+test("a run whose telemetry lacks started_at is identified by its .checkpoint/_started_at anchor", async () => {
+  const b = "feat/an";
+  await setup([b]);
+  const dir = sealedRun(b, "an", { started: null });
+  writeFileSync(join(dir, ".checkpoint", "_started_at"), "1764496800\n");
+  const day = new Date(1764496800 * 1000).toISOString().slice(0, 10);
+  assert.equal((await archive(["an"], wtOf(b))).code, 0);
+  writeFileSync(join(dir, "_note.md"), "Second pass.\n");
+  const r = await archive(["an"], wtOf(b));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.path, `sdlc/runs/${day}-an`);
+  const fm = frontmatter(onMain(`sdlc/runs/${day}-an/run.md`));
+  assert.equal(fm.started_at, new Date(1764496800 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"));
+  assert.equal(hasOnMain(`sdlc/runs/${day}-an.2/run.md`), false);
 });

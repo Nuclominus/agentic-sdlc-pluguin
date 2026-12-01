@@ -190,13 +190,17 @@ function archivePending(commonDir) {
     try {
       names = readdirSync(join(root, k.name), { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".")).map((d) => d.name);
     } catch {}
-    for (const n of names) runs.push({ name: `${branch}/${n}`, mtime: statSync(join(root, k.name, n)).mtimeMs });
+    for (const n of names) {
+      try {
+        runs.push({ name: `${branch}/${n}`, mtime: statSync(join(root, k.name, n)).mtimeMs });
+      } catch {}
+    }
   }
   if (!runs.length) return null;
   const oldest = runs.reduce((a, b) => (b.mtime < a.mtime ? b : a));
   const err = readLastError(commonDir);
   const last = err && typeof err.error === "string" ? `; last archive error (${err.at ?? "unknown time"}): ${err.error}` : "";
-  return `${runs.length} run${runs.length === 1 ? "" : "s"} wait in ${root} for the run archive (oldest: ${oldest.name}, ${new Date(oldest.mtime).toISOString().slice(0, 10)})${last}`;
+  return `${runs.length === 1 ? "1 run waits" : `${runs.length} runs wait`} in ${root} for the run archive (oldest: ${oldest.name}, ${new Date(oldest.mtime).toISOString().slice(0, 10)})${last}`;
 }
 
 function docsOnMainLocally(ctx, cfg, state) {

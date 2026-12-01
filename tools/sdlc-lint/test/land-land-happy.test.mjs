@@ -103,7 +103,7 @@ test("the main checkout is byte-identical before and after", async () => {
   assert.deepEqual(snap(), before);
 });
 
-test("cleanup after land preserves a sealed run record under the common dir", async () => {
+test("cleanup after land preserves a sealed run record, and land publishes it to the run archive", async () => {
   const p = await prepared("pr");
   const run = join(p.wt, "docs", "plans", "r1");
   mkdirSync(join(run, ".checkpoint"), { recursive: true });
@@ -113,9 +113,10 @@ test("cleanup after land preserves a sealed run record under the common dir", as
   assert.equal(r.code, 0, r.text);
   assert.equal(existsSync(p.wt), false);
   const target = join(common(), "sdlc", "runs", stateKey("pr"), "r1");
-  assert.equal(readFileSync(join(target, "01-analysis.md"), "utf8"), "facts\n");
-  assert.equal(existsSync(join(target, ".checkpoint", "_sealed")), true);
   assert.ok(r.result.warnings.some((w) => w.includes(target)));
+  const day = new Date().toISOString().slice(0, 10);
+  assert.equal(fx.git(fx.root, "--git-dir", fx.docsRemote, "show", `main:sdlc/runs/${day}-r1/01-analysis.md`), "facts");
+  assert.equal(existsSync(target), false);
 });
 
 test("--docs-only after an external merge lands docs and a bump, no second code merge", async () => {

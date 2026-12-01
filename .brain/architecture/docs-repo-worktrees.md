@@ -405,7 +405,11 @@ commits straight onto the docs main branch in the integration worktree and pushe
 with one retry. `run.md` carries the flat Dataview frontmatter and the session-recorder note. No
 shared append-only files remain; `_journal.md` and `_index.md` become Dataview queries.
 `/sdlc:report` and `/sdlc:aar` read the archive after a `fetch` (one `git cat-file --batch` for
-every run's `_telemetry.json` and `run.md`), deduplicated by slug + `started_at`.
+every run's `_telemetry.json` and `run.md`), deduplicated by slug + `started_at`. To render an
+archived run, `report` materialises it under `<tmpdir>/sdlc-archived-run/<hash>/` only when that
+base is a real directory owned by the current user with no group/other access (a `0755` base of
+ours is tightened to `0700`; a writable or foreign one is never used); otherwise it uses a fresh
+`mkdtemp` dir, and files are written with `wx` (R85).
 
 The D33 frontmatter keys are `slug, branch, date, status, stack, workflow, phases, cost_usd,
 wall_clock_seconds, pr_url, change_note`, plus `started_at` (R83), the run's identity for
@@ -433,7 +437,10 @@ legacy run moved by `migrate-runs`, D36).
   non-interactive without replacing the user's own command, built per call in the repo it runs in:
   an existing `GIT_SSH_COMMAND` gets ` -o BatchMode=yes` appended; else `core.sshCommand` (a
   multi-identity setup) becomes `GIT_SSH_COMMAND` with the same suffix; else a set `GIT_SSH` is left
-  alone (prompt off and the timeout still apply); else `ssh -o BatchMode=yes`.
+  alone (prompt off and the timeout still apply); else `ssh -o BatchMode=yes`. A plink-style command
+  (`plink`/`tortoiseplink` basename, or `ssh.variant=plink`) is left exactly as set, since plink
+  rejects `-o`. `core.sshCommand` is read in the repo the call runs in, so for docs calls it must be
+  set globally or in the docs submodule's own config (R86).
 - **Where.** Under the merge lock (30 s wait, none in quick mode), `prepareDocsIntegration` resets
   only the `_integration` docs checkout to detached `<remote>/<main_branch>`; the code side is
   land's (no code fetch or reset, unless `_integration` must be created and the base ref is
@@ -457,7 +464,8 @@ legacy run moved by `migrate-runs`, D36).
   of a run that is already archived only reconciles its status and note (`_note.md`); its phase
   files are not copied over teammates' edits. An unchanged run commits nothing. A copy at the
   target is used only when it is provably the same run: `run.md`'s `started_at` (else the archived
-  telemetry's) equals the source telemetry's `started_at`; a different or unknown start goes to
+  telemetry's) equals the source telemetry's `started_at` (else its `.checkpoint/_started_at`
+  anchor as ISO, which is then written to `run.md`); a different or unknown start goes to
   `<date>-<slug>.<n>`. A re-archive never moves a `landed`/`abandoned`/`migrated` status back to
   `sealed`.
 - **Status.** `run.md` starts `sealed`. `land` (after cleanup) and `abandon` call `setRunStatus`
@@ -469,6 +477,11 @@ legacy run moved by `migrate-runs`, D36).
   reused branch name is never flipped. Every later archive call
   retries a missed flip: an archived run still `sealed` whose branch state is past landing and
   lists it in `runs` gets its status in the same commit.
+- **Drain at land and abandon (R86).** Removing a worktree stashes its runs, so `land` (after
+  cleanup) and `abandon` run the status flip first (identity from the stashed copies) and then an
+  archive drain (`archiveRun` with no slug) under the lock they already hold; `_integration` is
+  prepared by it. Failure is a warning, never a blocked land. This also publishes a project's first
+  run, which seal and recorder deferred because `_integration` did not exist yet, at its first land.
 - **Drain.** Every archive call (also `archive` with no slug) archives each run under
   `<git-common-dir>/sdlc/runs/<branch-key>/` with the status from that branch's state
   (`landed`/`cleaned` → `landed`, `abandoned` → `abandoned`, else `sealed`), and deletes a copy only

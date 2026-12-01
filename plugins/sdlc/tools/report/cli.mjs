@@ -7,7 +7,7 @@
 // the sibling renderer only — no ajv/yaml, so no node_modules on a consumer install.
 import { resolve, join, sep } from "node:path";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { listArchivedRuns, materializeArchivedRun } from "../land/archive-read.mjs";
 import { renderReportFile } from "./report.mjs";
@@ -20,6 +20,22 @@ const root = process.cwd();
 function usage() {
   console.error("usage: report <slug-or-dir> [--json]");
   return 2;
+}
+
+// /tmp is shared: a base another user created or can write into could redirect the rmSync below.
+function privateBase(base) {
+  const fresh = () => mkdtempSync(join(tmpdir(), "sdlc-archived-run-"));
+  try {
+    mkdirSync(base, { recursive: true, mode: 0o700 });
+    const st = lstatSync(base);
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    if (st.isSymbolicLink() || !st.isDirectory() || (uid !== null && st.uid !== uid)) return fresh();
+    if (uid === null) return base;
+    if ((st.mode & 0o022) === 0 && (st.mode & 0o077) !== 0) chmodSync(base, 0o700);
+    return (lstatSync(base).mode & 0o077) === 0 ? base : fresh();
+  } catch {
+    return fresh();
+  }
 }
 
 let code = 0;
@@ -36,11 +52,7 @@ if (cmd !== "report") {
       if (!existsSync(join(dir, "_telemetry.json"))) {
         const archived = listArchivedRuns(root).filter((a) => a.slug === target).at(-1);
         if (archived) {
-          const base = resolve(tmpdir(), "sdlc-archived-run");
-          // A shared temp dir: someone else's symlink there would redirect the rmSync below.
-          mkdirSync(base, { recursive: true, mode: 0o700 });
-          const st = lstatSync(base);
-          if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`refusing ${base}: it is a symlink or not a directory`);
+          const base = privateBase(resolve(tmpdir(), "sdlc-archived-run"));
           dir = join(base, createHash("sha256").update(archived.name).digest("hex").slice(0, 16));
           if (!resolve(dir).startsWith(base + sep)) throw new Error("refusing to render outside the archived-run temp dir");
           rmSync(dir, { recursive: true, force: true });

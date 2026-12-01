@@ -6,7 +6,7 @@ import { loadDocsRepoConfig } from "./config.mjs";
 import { readState, writeState, transition, stateKey, IllegalTransition } from "./state.mjs";
 import { acquireLock } from "./lock.mjs";
 import { Refusal, LockBusy, gitFail } from "./errors.mjs";
-import { stashRun, setRunStatus } from "./archive.mjs";
+import { stashRun, setRunStatus, archiveRun, hasInterimRuns } from "./archive.mjs";
 import {
   isRepo, docsLosses, unpushedDocsBranch, otherDocsRefs, codeLosses, docsRepoFor, refuseIfDocsOnMain,
 } from "./guards.mjs";
@@ -62,6 +62,19 @@ export function markRuns(ctx, state, status, lock, warnings) {
     return setRunStatus({ cwd: ctx.mainRoot, slugs: runs, status, branch: state.branch, lock: lock ?? null, waitSec: 0 });
   } catch (e) {
     warnings.push(`run archive status not set to ${status} for ${runs.join(", ")}: ${e.message}`);
+    return null;
+  }
+}
+
+// Removing a worktree stashes its runs; publishing them here keeps the interim store empty.
+export function drainRuns(ctx, lock, warnings) {
+  if (!hasInterimRuns(ctx.commonDir)) return null;
+  try {
+    const r = archiveRun({ cwd: ctx.mainRoot, lock: lock ?? null, waitSec: 0 });
+    for (const w of r.warnings) if (!warnings.includes(w)) warnings.push(w);
+    return r.deferred ? null : r;
+  } catch (e) {
+    warnings.push(`run archive not drained: ${e.message}`);
     return null;
   }
 }
@@ -187,6 +200,7 @@ export async function abandonBranch({ cwd, branch, keepWorktree = false, discard
     deleteLandRef(ctx, cfg, state, branch, warnings);
     state = writeState(ctx.commonDir, branch, transition(state, "abandoned"));
     markRuns(ctx, state, "abandoned", lock, warnings);
+    drainRuns(ctx, lock, warnings);
     Object.assign(out, report(state, { worktreeRemoved, warnings }));
     return state;
   });

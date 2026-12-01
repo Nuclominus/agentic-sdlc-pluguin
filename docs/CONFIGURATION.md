@@ -205,6 +205,12 @@ Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
   a Dataview query over the archive. In docs_repo mode it replaces `docs/plans/_journal.md`; the
   session-recorder writes its note to `docs/plans/<slug>/_note.md` and re-archives the run.
 - Re-archiving an unchanged run commits nothing.
+- Archive, `/sdlc:report` and `/sdlc:aar` reach the docs remote without prompting: your
+  `GIT_SSH_COMMAND` or `core.sshCommand` is kept and only gets `-o BatchMode=yes` (left as-is for
+  plink). Set `core.sshCommand` where the docs submodule reads it: your global config or the
+  submodule's own (`git -C <docs_repo.path> config core.sshCommand …`), not only the code repo's.
+- `land` (after cleanup) and `abandon` publish every run waiting in the interim store, after the
+  status flip, under the lock they hold; a failure there is a warning and never blocks them.
 - `finish` (and the Stop hook that seals a forgotten run) and the session-recorder archive with
   `--quick`: when the `_integration` checkout does not exist yet or the merge lock is busy, they do
   not set it up or wait. The run is copied to the interim store

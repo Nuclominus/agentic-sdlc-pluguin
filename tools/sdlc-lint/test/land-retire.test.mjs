@@ -399,15 +399,19 @@ function sealedRun(b, slug, body) {
   writeFileSync(join(dir, "01-analysis.md"), body);
 }
 
-test("abandon preserves run records before removing the worktree", async () => {
+const day = () => new Date().toISOString().slice(0, 10);
+const onDocsMain = (p) => fx.git(fx.root, "--git-dir", fx.docsRemote, "show", `main:${p}`);
+
+test("abandon preserves run records before removing the worktree, then publishes them", async () => {
   await setup(["rr"]);
   sealedRun("rr", "r1", "facts\n");
   const r = await abandon(["rr"]);
   assert.equal(r.code, 0, r.text);
   assert.equal(existsSync(wtOf("rr")), false);
   const target = join(common(), "sdlc", "runs", stateKey("rr"), "r1");
-  assert.equal(readFileSync(join(target, "01-analysis.md"), "utf8"), "facts\n");
   assert.ok(r.result.warnings.some((w) => w.includes(target)));
+  assert.equal(onDocsMain(`sdlc/runs/${day()}-r1/01-analysis.md`), "facts");
+  assert.equal(existsSync(target), false);
 });
 
 test("an already preserved run record is not overwritten, and the newer one is kept beside it", async () => {
@@ -462,9 +466,8 @@ test("run records of two branches with the same slug are both preserved", async 
   await setup(["feat/b"]);
   sealedRun("feat/b", "same", "b\n");
   assert.equal((await abandon(["feat/b"])).code, 0);
-  for (const [b, body] of [["feat/a", "a\n"], ["feat/b", "b\n"]]) {
-    assert.equal(readFileSync(join(common(), "sdlc", "runs", stateKey(b), "same", "01-analysis.md"), "utf8"), body);
-  }
+  assert.equal(onDocsMain(`sdlc/runs/${day()}-same/01-analysis.md`), "a");
+  assert.equal(onDocsMain(`sdlc/runs/${day()}-same.2/01-analysis.md`), "b");
 });
 
 test("cleanup refuses a detached code HEAD commit outside the base and the branch", async () => {

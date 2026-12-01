@@ -389,6 +389,13 @@ describe("archived runs from the docs repo", () => {
     assert.equal(unattendedEnv(docs, {}).GIT_SSH_COMMAND, "ssh -i ~/.ssh/work -o BatchMode=yes");
     assert.equal(unattendedEnv(docs, { GIT_SSH: "/usr/bin/plink" }).GIT_SSH_COMMAND, "ssh -i ~/.ssh/work -o BatchMode=yes");
     assert.equal(unattendedEnv(fx.clone, {}).GIT_SSH_COMMAND, "ssh -o BatchMode=yes");
+    assert.equal(unattendedEnv(fx.clone, { GIT_SSH_COMMAND: "C:/tools/plink.exe -batch" }).GIT_SSH_COMMAND, "C:/tools/plink.exe -batch");
+    assert.equal(unattendedEnv(fx.clone, { GIT_SSH_COMMAND: "tortoiseplink" }).GIT_SSH_COMMAND, "tortoiseplink");
+    fx.git(docs, "config", "core.sshCommand", "/opt/bin/plink -batch");
+    assert.equal("GIT_SSH_COMMAND" in unattendedEnv(docs, {}), false);
+    fx.git(docs, "config", "core.sshCommand", "my-ssh-wrapper");
+    fx.git(docs, "config", "ssh.variant", "plink");
+    assert.equal("GIT_SSH_COMMAND" in unattendedEnv(docs, {}), false);
   });
 
   test("archive fetch and push are non-interactive", async () => {

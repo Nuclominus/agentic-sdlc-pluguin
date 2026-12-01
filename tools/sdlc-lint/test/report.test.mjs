@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync, symlinkSync, readdirSync } from "node:fs";
+import { mkdirSync, realpathSync, readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync, symlinkSync, readdirSync, chmodSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -434,20 +434,32 @@ describe("archived runs", () => {
     });
   }
 
-  test("a symlinked archived-run temp base is refused, and its target is untouched", async () => {
+  const shared = (setupBase) => async () => {
     await setup(["feat/a"]);
     publishArchiveDirs(fx, { "2026-11-30-ln": { slug: "ln", started: "2026-11-30T10:00:00Z" } });
-    const tmp = join(fx.root, "link-tmp");
-    const elsewhere = join(fx.root, "elsewhere");
+    const tmp = join(fx.root, "shared-tmp");
     mkdirSync(tmp, { recursive: true });
-    mkdirSync(elsewhere, { recursive: true });
-    symlinkSync(elsewhere, join(tmp, "sdlc-archived-run"));
+    const base = join(tmp, "sdlc-archived-run");
+    const watched = setupBase(base);
     const r = spawnSync("node", [CLI, "report", "ln", "--json"], { cwd: fx.clone, encoding: "utf8", env: { ...process.env, TMPDIR: tmp } });
     const out = JSON.parse(r.stdout);
-    assert.equal(out.ok, false, r.stdout);
-    assert.match(out.error, /symlink|not a directory/);
-    assert.deepEqual(readdirSync(elsewhere), []);
-  });
+    assert.equal(out.ok, true, r.stdout + r.stderr);
+    assert.ok(out.html_path.startsWith(join(realpathSync(tmp), "sdlc-archived-run-")), out.html_path);
+    assert.deepEqual(readdirSync(watched), []);
+  };
+
+  test("a symlinked archived-run temp base is never used; a private per-call dir is", shared((base) => {
+    const elsewhere = join(fx.root, "elsewhere");
+    mkdirSync(elsewhere, { recursive: true });
+    symlinkSync(elsewhere, base);
+    return elsewhere;
+  }));
+
+  test("a world-writable archived-run temp base is never used; a private per-call dir is", { skip: typeof process.getuid !== "function" }, shared((base) => {
+    mkdirSync(base);
+    chmodSync(base, 0o777);
+    return base;
+  }));
 
   test("an unknown slug still fails with the usual error", async () => {
     await setup(["feat/a"]);
