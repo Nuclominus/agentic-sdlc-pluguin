@@ -47,11 +47,15 @@ export const stateKey = (branch) => encodeURIComponent(branch);
 const stateFile = (commonDir, branch) => join(landDir(commonDir), `${stateKey(branch)}.json`);
 
 function parse(file) {
+  let s;
   try {
-    return JSON.parse(readFileSync(file, "utf8"));
+    s = JSON.parse(readFileSync(file, "utf8"));
   } catch (e) {
     throw new Error(`cannot read land state ${file}: ${e.message}`);
   }
+  const why = shapeError(s);
+  if (why) throw new Error(`${file} is not a land state: ${why}`);
+  return s;
 }
 
 export function readState(commonDir, branch) {
@@ -88,6 +92,14 @@ export function listStates(commonDir) {
         return { file: join(dir, f), corrupt: true, error: e.message };
       }
     });
+}
+
+function shapeError(s) {
+  if (!s || typeof s !== "object" || Array.isArray(s)) return "not a JSON object";
+  if (typeof s.branch !== "string" || !s.branch) return "branch is missing";
+  if (!STAGES.includes(s.stage)) return `unknown stage ${JSON.stringify(s.stage)}`;
+  for (const k of ["runs", "history"]) if (s[k] != null && !Array.isArray(s[k])) return `${k} is not a list`;
+  return null;
 }
 
 function canLeaveFailed(state, to) {

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runGit } from "./git.mjs";
 import { Refusal, gitFail } from "./errors.mjs";
@@ -15,6 +15,15 @@ export const stageLabel = (s) => `${s.stage}${s.stage === "failed" ? `@${s.faile
 export const docsPushedStage = (s) => resumeStage(s) === "docs-pushed";
 export const codeNotPushed = (s) => !["code-pushed", "landed", "cleaned", "abandoned"].includes(resumeStage(s));
 export const docsShas = (s) => [...new Set([s.docs_published, s.docs_commit].filter(Boolean))];
+export function unsealedRuns(wt) {
+  const plans = join(wt, "docs", "plans");
+  if (!existsSync(plans)) return [];
+  return readdirSync(plans, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && existsSync(join(plans, d.name, ".checkpoint")) && !existsSync(join(plans, d.name, ".checkpoint", "_sealed")))
+    .map((d) => d.name)
+    .sort();
+}
+
 export const PLANS_HINT = "ignore docs/plans (D31): add /docs/plans/ to .gitignore; run records are never committed";
 
 const statusPath = (line) => line.slice(3).replace(/^"(.*)"$/, "$1");

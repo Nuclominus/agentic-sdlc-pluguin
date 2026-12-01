@@ -340,6 +340,60 @@ Both live in the git common dir, so they survive worktree removal and `status --
 history. The handoff is shown at the end of a run (before the land question), after every `land` and
 `abandon`, and on demand. PR state comes from `gh pr view`; no `gh` or no network yields `UNKNOWN`.
 
+### Status and handoff
+
+`status` renders the state and never fetches. It never writes the state file; `--handoff` writes
+only the handoff markdown (`sdlc/land/<key>.md`).
+
+- **Next action by stage.** `setup` and `in-progress`: run the pipeline in the worktree.
+  `docs-committed`, `pr-open`, `awaiting-decision` and the landing stages: `/sdlc:land <b>`.
+  `landed`: `/sdlc:land cleanup <b>`. `cleaned` and `abandoned`: none. `failed`: its `next_action`.
+  Land stores the CLI form (`land <b>`, or prose ending `then land <b>`); the render rewrites only
+  that command (at the start or after `then `) to `/sdlc:land <b>`.
+- **Open runs.** An unsealed run (`docs/plans/*/.checkpoint` without `_sealed`) in an existing
+  worktree, before `code-pushed`, overrides the next action with `finish or seal run(s) <slugs> in
+  <worktree>`. Land refuses it, so the command offers no landing and never runs `mark`.
+- **Current `last_error`.** It is current at `failed`, and at `awaiting-decision` when no history
+  entry is newer than `last_error.at`; then its `next_action` wins. An older one (a re-run
+  happened since) is shown as "Earlier land attempt failed …", and its next step is not used.
+- **Mark, then land.** `land` accepts only `awaiting-decision` and the landing stages. At
+  `docs-committed` or `pr-open` the `/sdlc:land` command, after the user's yes, runs
+  `mark <b> awaiting-decision` and then `land`. It does not offer landing at `setup`,
+  `in-progress`, `landed`, `cleaned` or `abandoned`, or while a run is open.
+- **Derived `pr-merged-externally`.** A merged PR at `docs-committed` through `docs-pushed`
+  (for `failed`, its `failed_at`) makes the next action `/sdlc:land <b> --docs-only`, but only
+  when `refs/heads/<b>` is already an ancestor of `<remote>/<base_branch>` (offline). That is
+  land's own `--docs-only` precondition, so a squash or rebase merge, an old PR found under a
+  reused branch name, or a base not fetched since the merge keeps the plain `/sdlc:land <b>`.
+  `code-pushed` is excluded because land's own push merges the PR. A `gh` PR that is not the
+  stored one is ignored. PRs are matched by number when both numbers are known, otherwise by URL,
+  ignoring case and a trailing slash.
+- **Blocking branch.** A row at `docs-pushed` carries "docs already on main, code not landed —
+  blocks other lands; abandon is closed". Every other row whose next action is a land gets
+  `finish /sdlc:land <b> first`, a likely blocker included: land's overlap check refuses any branch
+  while another sits at `docs-pushed`. A row with code not pushed and `docs_published` set is only a
+  likely blocker, because `docs_published` is set before the push. Its note says the docs *may*
+  be on main and abandon *may* be refused. The other rows get `likely blocked: finish /sdlc:land
+  <b> first` plus an `If you insist:` land command. Both are offline guesses; land's overlap check
+  verifies the sha against docs main.
+- **`gh`.** Each call has a 10 s timeout and a 16 MB output buffer, and any spawn error gives
+  `UNKNOWN`. After a missing `gh` (ENOENT) or a timeout, no other row in the same `status` calls
+  `gh`. A branch named like a PR number (`123`, `#12`) is not queried, since `gh pr view` would read
+  it as one; its PR state is `UNKNOWN` with that reason. The stored `pr` ref is kept as `pr_ref`, and its URL is shown even when no live status
+  was queried.
+- **Corrupt state.** A state file that is not JSON, not an object, has no `branch`, an unknown
+  `stage`, or non-list `runs`/`history` is listed as corrupt (with a `/sdlc:doctor` hint), never
+  thrown. `status <b>` names a corrupt file for `<b>` instead of reporting no state. Every verb
+  reads state through the same check, so `land`, `mark`, `abandon` and `setup` refuse such a file
+  (naming it) rather than treating it as absent or overwriting it.
+- **Handoff.** It shows `last_error` (step, reason, next step) whenever present. The reason is
+  left out when a `failed` stage already shows the same one. It also shows open runs, the lock
+  line (with `stale`, or "lock file unreadable" for a corrupt lock file), and `(removed)` after a
+  worktree path that no longer exists. `docs↑` counts `refs/heads/<b>` against
+  `<remote>/<main_branch>` in the task's docs checkout and is blank from `docs-pushed` on.
+  Text-mode `status <b> --handoff` ends with a `handoff: <absolute path>` line, which is not
+  written to the file.
+
 ## Run records and the archive (D30-D35)
 
 Living docs ride the docs branch and land with the code. Run records do not: on seal,

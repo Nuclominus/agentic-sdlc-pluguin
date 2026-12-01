@@ -20,18 +20,16 @@ test("missing verb exits 2", () => {
   assert.equal(run("--json").status, 2);
 });
 
-test("stub verb --json prints exactly one JSON object and exits 1", () => {
-  for (const v of ["status"]) {
-    const r = run(v, "--json");
-    assert.equal(r.status, 1, v);
-    assert.deepEqual(JSON.parse(r.stdout), { error: "not implemented" }, v);
-  }
+test("a verb usage error with --json prints exactly one JSON object and exits 2", () => {
+  const r = run("status", "--bogus", "--json");
+  assert.equal(r.status, 2);
+  assert.match(JSON.parse(r.stdout).error, /bogus/);
 });
 
-test("stub verb without --json prints the text", () => {
-  const r = run("status");
-  assert.equal(r.status, 1);
-  assert.match(r.stdout + r.stderr, /not implemented/);
+test("a verb usage error without --json prints the text", () => {
+  const r = run("status", "--bogus");
+  assert.equal(r.status, 2);
+  assert.match(r.stdout + r.stderr, /bogus/);
 });
 
 test("usage error with --json prints one JSON object on stdout and usage on stderr", () => {
@@ -77,7 +75,7 @@ test("land without a branch is a usage error with one JSON object", () => {
 });
 
 test("--json may precede the verb", () => {
-  const r = run("--json", "status");
-  assert.equal(r.status, 1);
-  assert.deepEqual(JSON.parse(r.stdout), { error: "not implemented" });
+  const r = run("--json", "status", "--bogus");
+  assert.equal(r.status, 2);
+  assert.match(JSON.parse(r.stdout).error, /bogus/);
 });
