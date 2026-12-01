@@ -189,7 +189,7 @@ test("every-dispatch is rejected on a requires it cannot evaluate", () => {
 test("the orchestrator drives the docs-repo land CLI at each stage it owns (ADR-0044)", () => {
   const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
   for (const re of [
-    /land\/cli\.mjs"?\s+setup --adopt/,
+    /land\/cli\.mjs"?\s+setup --adopt "\{CONTEXT\.docs_repo\.worktree\}"/,
     /land\/cli\.mjs"?\s+mark <branch> in-progress --run/,
     /mark <branch> docs-committed/,
     /mark <branch> pr-open --pr/,
@@ -212,9 +212,32 @@ test("Step 6b shows the handoff on every managed run and asks to land only at aw
   const s6b = text.slice(text.indexOf("### Step 6b"), text.indexOf("## Base prompts per phase"));
   assert.match(s6b, /whenever `CONTEXT\.docs_repo\.managed`/);
   assert.match(s6b, /git worktree list --porcelain/);
-  assert.match(s6b, /land\/cli\.mjs"?\s+land <branch> --json; node "\$\{CLAUDE_PLUGIN_ROOT\}\/tools\/land\/cli\.mjs"\s+status <branch> --handoff/);
-  assert.match(text, /\{CONTEXT\.docs_repo\.worktree\}\/\{CONTEXT\.docs_repo\.worktrees_dir\}\//);
-  assert.match(text, /set\s+`CONTEXT\.worktree_guard`\s+to\s+`null`/);
+  assert.match(s6b, /\(cd "<main root>" && node "\$\{CLAUDE_PLUGIN_ROOT\}\/tools\/land\/cli\.mjs" land <branch> --json\); \(cd "<main root>" && node "\$\{CLAUDE_PLUGIN_ROOT\}\/tools\/land\/cli\.mjs" status <branch> --handoff\)/);
+});
+
+test("the final-wave fixes are in the orchestrator prose (R69)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  const s6b = text.slice(text.indexOf("### Step 6b"), text.indexOf("## Base prompts per phase"));
+  assert.doesNotMatch(text, /set\s+`CONTEXT\.worktree_guard`\s+to\s+`null`/, "I2: no post-adopt guard nulling");
+  assert.doesNotMatch(text, /`plan\.worktree_guard` is `null` in a managed/, "I2: the guard is never null");
+  assert.doesNotMatch(text, /⛔ docs_repo: runs happen in a task worktree/, "M2: the start HALTs live in the resolver");
+  assert.doesNotMatch(s6b, /cd "\$\(git worktree list/, "M5: no cd-and-chain");
+  assert.match(s6b, /worktree is gone/, "M5: say the cwd is gone after cleanup");
+  assert.match(s6b, /\*\*Later\*\* first/, "M6: Later first when checks failed");
+  assert.match(text, /only when `CONTEXT\.docs_repo` is set; otherwise continue to item 3/, "M7");
+  assert.match(text, /rmdir "\{CONTEXT\.docs_repo\.worktree\}\/docs\/plans\/\{task_slug\}"/, "M1: drop the clock-only run dir");
+  const docsMarks = text.slice(text.indexOf("**After the documentation phase returns, in docs repo mode**"));
+  assert.match(docsMarks.slice(0, 400), /3d-3/, "I1: docs marks run after the 3d-3 checkpoint");
+});
+
+test("document-writer's docs-repo flow survives re-runs and rejected pushes (R69)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/agents/document-writer.md"), "utf8");
+  assert.match(text, /git -C "<worktree>\/<path>" log --grep='\^docs: <slug>\$' --format=%H -1 HEAD --not <remote>\/<main_branch>/, "N1");
+  assert.doesNotMatch(text, /log -F --grep/, "N1: no fixed-string grep");
+  assert.match(text, /Run <slug>/, "I1: per-run comment heading");
+  assert.match(text, /--body-file "<worktree>\/docs\/plans\//, "M4: absolute body file");
+  assert.match(text, /gh pr view <docs_repo_branch> --repo|gh -C|from the worktree/, "M4: gh runs with repo context");
+  assert.match(text, /push is rejected/, "N2");
 });
 
 test("document-writer pushes the code branch and edits only an OPEN PR in docs-repo mode (R68)", () => {

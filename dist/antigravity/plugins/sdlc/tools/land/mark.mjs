@@ -5,6 +5,14 @@ import { loadDocsRepoConfig } from "./config.mjs";
 import { docsRepoFor, refuseIfDocsOnMain } from "./guards.mjs";
 
 const MARKABLE = ["in-progress", "docs-committed", "pr-open", "awaiting-decision"];
+const PRE_LANDING = ["docs-committed", "pr-open", "awaiting-decision"];
+
+// A re-run documentation phase re-marks stages the branch has already passed.
+function alreadyPassed(current, stage) {
+  if (stage !== "docs-committed" && stage !== "pr-open") return false;
+  const at = PRE_LANDING.indexOf(current);
+  return at >= 0 && at >= PRE_LANDING.indexOf(stage);
+}
 
 function parsePr(url) {
   const m = /\/pull\/(\d+)\/?$/.exec(url);
@@ -29,7 +37,7 @@ export async function markStage({ cwd, branch, stage, run = null, pr = null }) {
   const extra = {};
   if (run) extra.run = run;
   if (pr) extra.pr = parsePr(pr);
-  if (state.stage === stage && stage !== "in-progress") {
+  if ((state.stage === stage && stage !== "in-progress") || alreadyPassed(state.stage, stage)) {
     if (!pr && !run) return state;
     const runs = run && !(state.runs ?? []).includes(run) ? [...(state.runs ?? []), run] : state.runs;
     return writeState(ctx.commonDir, branch, { ...state, ...(pr ? { pr: extra.pr } : {}), ...(runs ? { runs } : {}) });

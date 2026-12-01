@@ -28,7 +28,7 @@ import { parseYaml } from "./yaml.mjs";
 import { scanLegacyLocation } from "../migrate/migrate.mjs";
 import { slugify, briefOf, SLUG_RE } from "./slug.mjs";
 import { readBrief, briefArgs } from "./brief.mjs";
-import { detectWorktreeGuard, renderWorktreeGuardPrint } from "./guard.mjs";
+import { detectWorktreeGuard, renderWorktreeGuardPrint, cmp } from "./guard.mjs";
 import { loadDocsRepoConfig } from "../land/config.mjs";
 import { projectContext, runGit } from "../land/git.mjs";
 import { readState, canStartRun } from "../land/state.mjs";
@@ -53,15 +53,15 @@ function probeDocsRepo(cwd) {
       try { state = readState(ctx.commonDir, branch); } catch (e) { unreadable = e.message; }
     }
     const live = state && !["cleaned", "abandoned"].includes(state.stage);
-    const managed = Boolean(live && state.worktree && realOr(state.worktree) === worktree);
+    const managed = Boolean(live && state.worktree && cmp(realOr(state.worktree)) === cmp(worktree));
     const canStart = unreadable ? { ok: false, reason: `land state unreadable: ${unreadable}` } : live ? canStartRun(state) : { ok: true };
     if (unreadable) warnings.push(`WARN: docs_repo: land state unreadable (${unreadable})`);
     const p = cfg.path;
     return {
       docsRepo: {
         enabled: true, path: p, branch, stage: state?.stage ?? null, worktree, worktrees_dir: cfg.worktreesDir, managed,
-        in_main_checkout: worktree === realOr(ctx.mainRoot), can_start_run: canStart,
-        rules: `Docs repo: commit documentation only in ${worktree}/${p} on branch ${branch ?? "(detached)"} as 'docs: <slug>' commits; stage code with git add -A -- . ':(exclude)${p}'; never commit the ${p} gitlink.`,
+        in_main_checkout: cmp(worktree) === cmp(realOr(ctx.mainRoot)), can_start_run: canStart,
+        rules: `Docs repo: commit documentation only in ${worktree}/${p} on branch ${branch ?? "(detached)"} as 'docs: <slug>' commits (docs main branch: ${cfg.remote}/${cfg.mainBranch}); never push the docs branch. Stage code with git -C "${worktree}" add -A -- . ':(exclude)${p}'; never commit the ${p} gitlink.`,
       },
       warnings,
     };
@@ -69,6 +69,35 @@ function probeDocsRepo(cwd) {
     warnings.push(`WARN: docs_repo: probe failed (${e.message})`);
     return { docsRepo: null, warnings };
   }
+}
+
+/** The run-start HALT for docs_repo mode (ADR-0044), or null; reads plan facts only. */
+function docsRepoStartHalt(docsRepo, guard, slug) {
+  if (!docsRepo) return null;
+  if (docsRepo.in_main_checkout) {
+    const branch = `feat/${slug || "<task-slug>"}`;
+    return [
+      "⛔ docs_repo: runs happen in a task worktree, not the main checkout.",
+      `   Create one:   /sdlc:land setup ${branch}`,
+      `   Continue in:  ${resolve(docsRepo.worktree, docsRepo.worktrees_dir, branch.replaceAll("/", "-"))}`,
+    ].join("\n");
+  }
+  if (!docsRepo.branch) return "⛔ docs_repo: detached HEAD — check out a branch, then re-run.";
+  if (!docsRepo.can_start_run.ok) {
+    return `⛔ docs_repo: cannot start a run on ${docsRepo.branch}: ${docsRepo.can_start_run.reason}\n   Check: /sdlc:land status ${docsRepo.branch}`;
+  }
+  if (guard?.active) {
+    return `⛔ docs_repo: docs/plans must be a plain git-ignored directory in the task worktree (D31); here it resolves to ${guard.plans_real}.\n   Replace the docs/plans link with a plain directory, then re-run.`;
+  }
+  return null;
+}
+
+/** The task slug Step 2 will derive, for the main-checkout HALT's suggested branch. */
+function startSlug(brief, args) {
+  if (brief.requested) return brief.slug;
+  const m = /(^|\s)--resume=(\S+)/.exec(String(args));
+  if (m && SLUG_RE.test(m[2])) return m[2];
+  return slugify(briefOf(args));
 }
 
 /**
@@ -692,7 +721,11 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
     const where = docsRepo.in_main_checkout ? "main checkout" : "worktree";
     prints.push(`📚 Docs repo: ${docsRepo.path} · branch ${docsRepo.branch ?? "detached"} · stage ${docsRepo.stage ?? "none"} · ${docsRepo.managed ? "managed" : "unmanaged"} ${where}`);
   }
-  const worktreeGuard = detectWorktreeGuard(cwd, { docsRepo });
+  const worktreeGuard = detectWorktreeGuard(cwd);
+  if (!flag(args, "--dry-run")) {
+    const docsHalt = docsRepoStartHalt(docsRepo, worktreeGuard, startSlug(brief, rawArgs));
+    if (docsHalt) return { plan: null, prints, warnings, halt: docsHalt };
+  }
   const guardPrint = renderWorktreeGuardPrint(worktreeGuard);
   if (guardPrint) warn(guardPrint);
 
