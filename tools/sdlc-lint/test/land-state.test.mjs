@@ -67,6 +67,16 @@ test("readState: missing is null, corrupt throws naming the file", () => {
   assert.throws(() => readState(dir, "bad"), (e) => e.message.includes(f));
 });
 
+test("readState: valid JSON that is not a land state throws naming the file, never reads as missing", () => {
+  const dir = tmp();
+  mkdirSync(join(dir, "sdlc", "land"), { recursive: true });
+  for (const body of ["null", "[]", "{}", '{"branch":"b","stage":"bogus"}', '{"branch":"b","stage":"setup","runs":"r"}']) {
+    const f = join(dir, "sdlc", "land", "b.json");
+    writeFileSync(f, body);
+    assert.throws(() => readState(dir, "b"), (e) => e.message.includes(f) && /not a land state/.test(e.message), body);
+  }
+});
+
 test("writeState leaves no temp files", () => {
   const dir = tmp();
   writeState(dir, "a", mk("setup", { branch: "a" }));

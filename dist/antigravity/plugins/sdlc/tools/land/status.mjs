@@ -172,7 +172,7 @@ function prLines(row) {
   const { pr, pr_ref: ref } = row;
   const url = pr?.url ?? ref?.url;
   const lines = [];
-  if (pr) lines.push(`State: ${pr.state}${pr.state === "UNKNOWN" ? ` (${UNKNOWN_HINT})` : ""}`);
+  if (pr) lines.push(`State: ${pr.state}${pr.state === "UNKNOWN" ? ` (${pr.reason ?? UNKNOWN_HINT})` : ""}`);
   else if (row.pr_mismatch) lines.push(`gh returned a different pull request for this branch (${row.pr_mismatch}); ignored.`);
   else if (ref) lines.push("Live status not queried at this stage.");
   else return ["No pull request queried at this stage."];

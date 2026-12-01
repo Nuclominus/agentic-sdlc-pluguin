@@ -379,11 +379,13 @@ only the handoff markdown (`sdlc/land/<key>.md`).
 - **`gh`.** Each call has a 10 s timeout and a 16 MB output buffer, and any spawn error gives
   `UNKNOWN`. After a missing `gh` (ENOENT) or a timeout, no other row in the same `status` calls
   `gh`. A branch named like a PR number (`123`, `#12`) is not queried, since `gh pr view` would read
-  it as one. The stored `pr` ref is kept as `pr_ref`, and its URL is shown even when no live status
+  it as one; its PR state is `UNKNOWN` with that reason. The stored `pr` ref is kept as `pr_ref`, and its URL is shown even when no live status
   was queried.
 - **Corrupt state.** A state file that is not JSON, not an object, has no `branch`, an unknown
   `stage`, or non-list `runs`/`history` is listed as corrupt (with a `/sdlc:doctor` hint), never
-  thrown. `status <b>` names a corrupt file for `<b>` instead of reporting no state.
+  thrown. `status <b>` names a corrupt file for `<b>` instead of reporting no state. Every verb
+  reads state through the same check, so `land`, `mark`, `abandon` and `setup` refuse such a file
+  (naming it) rather than treating it as absent or overwriting it.
 - **Handoff.** It shows `last_error` (step, reason, next step) whenever present. The reason is
   left out when a `failed` stage already shows the same one. It also shows open runs, the lock
   line (with `stale`, or "lock file unreadable" for a corrupt lock file), and `(removed)` after a

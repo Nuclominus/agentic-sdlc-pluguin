@@ -39,7 +39,7 @@ function tally(rollup) {
 }
 
 export function prStatus(branch, { cwd, exec = defaultExec } = {}) {
-  if (/^#?\d+$/.test(branch)) return { state: "UNKNOWN" };
+  if (/^#?\d+$/.test(branch)) return { state: "UNKNOWN", reason: "the branch name reads as a PR number; not queried" };
   let r;
   try {
     r = exec("gh", ["pr", "view", branch, "--json", "number,state,reviewDecision,statusCheckRollup,url"], { cwd });

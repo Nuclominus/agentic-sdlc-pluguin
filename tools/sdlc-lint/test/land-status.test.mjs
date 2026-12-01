@@ -87,8 +87,15 @@ test("prStatus: runs gh in the given cwd", () => {
 test("prStatus: a branch name gh would read as a PR number is not queried", () => {
   let calls = 0;
   const exec = () => { calls += 1; return noPr(); };
-  for (const b of ["123", "#12"]) assert.deepEqual(prStatus(b, { cwd: fx.clone, exec }), { state: "UNKNOWN" });
+  for (const b of ["123", "#12"]) {
+    assert.deepEqual(prStatus(b, { cwd: fx.clone, exec }), { state: "UNKNOWN", reason: "the branch name reads as a PR number; not queried" });
+  }
   assert.equal(calls, 0);
+  seed("123");
+  const [row] = collectStatus({ cwd: fx.clone, exec });
+  const md = renderHandoff(row);
+  assert.match(md, /State: UNKNOWN \(the branch name reads as a PR number; not queried\)/);
+  assert.doesNotMatch(md, /gh unavailable/);
 });
 
 test("collectStatus: a merged PR derives only when the branch tip is already in the remote base", () => {

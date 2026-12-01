@@ -47,11 +47,15 @@ export const stateKey = (branch) => encodeURIComponent(branch);
 const stateFile = (commonDir, branch) => join(landDir(commonDir), `${stateKey(branch)}.json`);
 
 function parse(file) {
+  let s;
   try {
-    return JSON.parse(readFileSync(file, "utf8"));
+    s = JSON.parse(readFileSync(file, "utf8"));
   } catch (e) {
     throw new Error(`cannot read land state ${file}: ${e.message}`);
   }
+  const why = shapeError(s);
+  if (why) throw new Error(`${file} is not a land state: ${why}`);
+  return s;
 }
 
 export function readState(commonDir, branch) {
@@ -82,13 +86,10 @@ export function listStates(commonDir) {
     .filter((f) => f.endsWith(".json"))
     .sort()
     .map((f) => {
-      const file = join(dir, f);
       try {
-        const s = parse(file);
-        const why = shapeError(s);
-        return why ? { file, corrupt: true, error: `${file} is not a land state: ${why}` } : s;
+        return parse(join(dir, f));
       } catch (e) {
-        return { file, corrupt: true, error: e.message };
+        return { file: join(dir, f), corrupt: true, error: e.message };
       }
     });
 }
