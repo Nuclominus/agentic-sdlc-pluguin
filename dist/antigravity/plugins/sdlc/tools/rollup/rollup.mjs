@@ -300,9 +300,10 @@ export function rollupWorkspace(root) {
       warnings.push(`skipped ${e.name}: unparseable _telemetry.json (${err.message})`);
     }
   }
-  const local = new Set(entries.filter((e) => existsSync(join(plansDir, e.name, "_telemetry.json"))).map((e) => e.name));
+  const runKey = (slug, started) => `${slug}\0${started ?? ""}`;
+  const local = new Set(runs.map((r) => runKey(r.slug, r.telemetry.started_at)));
   for (const a of listArchivedRuns(root, { warn: (w) => warnings.push(w) })) {
-    if (!local.has(a.slug)) runs.push({ slug: a.slug, telemetry: a.telemetry });
+    if (!local.has(runKey(a.slug, a.started_at))) runs.push({ slug: a.slug, telemetry: a.telemetry });
   }
   const agg = computeRollup(runs);
   const text = renderRollupText(agg);

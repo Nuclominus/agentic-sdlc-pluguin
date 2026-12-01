@@ -2,8 +2,13 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
-export function runGit(args, { cwd, env } = {}) {
-  const r = spawnSync("git", args, { cwd, env: env ? { ...process.env, ...env } : process.env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+export const NON_INTERACTIVE = {
+  env: { GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes", GIT_ASKPASS: "" },
+  timeout: 20000,
+};
+
+export function runGit(args, { cwd, env, timeout } = {}) {
+  const r = spawnSync("git", args, { cwd, env: env ? { ...process.env, ...env } : process.env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...(timeout ? { timeout, killSignal: "SIGKILL" } : {}) });
   if (r.error) return { code: -1, stdout: "", stderr: String(r.error.message) };
   return { code: r.status ?? -1, stdout: (r.stdout ?? "").trim(), stderr: (r.stderr ?? "").trim() };
 }

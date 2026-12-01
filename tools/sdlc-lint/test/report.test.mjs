@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { realpathSync, readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -403,6 +403,17 @@ describe("archived runs", () => {
     assert.equal(out.ok, true, r.stdout + r.stderr);
     assert.ok(existsSync(out.html_path));
     assert.equal(existsSync(join(fx.clone, "docs", "plans", "arch-1")), false);
+  });
+
+  test("an archived run renders to the same per-slug path every time", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "arch-2");
+    assert.equal((await archiveVerb(["arch-2"], { cwd: wtOf("feat/a"), json: false, verb: "archive" })).code, 0);
+    const go = () => JSON.parse(spawnSync("node", [CLI, "report", "arch-2", "--json"], { cwd: fx.clone, encoding: "utf8" }).stdout).html_path;
+    const a = go();
+    const b = go();
+    assert.equal(a, b);
+    assert.ok(a.startsWith(tmpdir()) || a.startsWith(realpathSync(tmpdir())));
   });
 
   test("an unknown slug still fails with the usual error", async () => {

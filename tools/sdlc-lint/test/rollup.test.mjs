@@ -4,10 +4,12 @@ import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { landHarness, DOCS } from "./helpers/land-harness.mjs";
-import { writeSealedRun } from "./helpers/archived-runs.mjs";
+import { writeSealedRun, spyGit, publishArchiveDirs } from "./helpers/archived-runs.mjs";
 import { run as archiveVerb } from "../../../plugins/sdlc/tools/land/archive.mjs";
+import { listArchivedRuns } from "../../../plugins/sdlc/tools/land/archive-read.mjs";
+import { runGit } from "../../../plugins/sdlc/tools/land/git.mjs";
 import { computeRollup, renderRollupText, renderRollupHtml, rollupWorkspace } from "../lib/rollup.mjs";
 
 const FIXROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "rollup-multi", "docs", "plans");
@@ -268,10 +270,10 @@ test("each run row exposes its own heal_attempts", () => {
 describe("archived runs from the docs repo", () => {
   const { fx, wtOf, setup } = landHarness();
   const archive = (slug, b) => archiveVerb([slug], { cwd: wtOf(b), json: false, verb: "archive" });
-  const localRun = (slug, cost) => {
+  const localRun = (slug, cost, started = "2026-11-29T10:00:00Z") => {
     const dir = join(fx.clone, "docs", "plans", slug);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "_telemetry.json"), JSON.stringify({ task_slug: slug, started_at: "2026-11-29T10:00:00Z", total_cost_usd: cost, phases: [{ phase: "a" }] }));
+    writeFileSync(join(dir, "_telemetry.json"), JSON.stringify({ task_slug: slug, started_at: started, total_cost_usd: cost, phases: [{ phase: "a" }] }));
   };
 
   test("rollup merges local and archived runs, dedup by slug", async () => {
@@ -280,7 +282,7 @@ describe("archived runs from the docs repo", () => {
     writeSealedRun(wtOf("feat/a"), "r2", { cost: 0.4 });
     assert.equal((await archive("r1", "feat/a")).code, 0);
     assert.equal((await archive("r2", "feat/a")).code, 0);
-    localRun("r2", 9);
+    localRun("r2", 9, "2026-11-30T10:00:00Z");
     localRun("r3", 1);
     const { agg, warnings } = rollupWorkspace(fx.clone);
     assert.deepEqual(warnings, []);
@@ -297,6 +299,55 @@ describe("archived runs from the docs repo", () => {
     assert.ok(agg.runs.some((r) => r.slug === "r1"));
   });
 
+  test("reruns are distinct runs: every .n counts, numeric order, local wins only for the same run", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, {
+      "2026-11-30-rr": { slug: "rr", started: "2026-11-30T10:00:00Z" },
+      "2026-11-30-rr.2": { slug: "rr", started: "2026-11-30T11:00:00Z" },
+      "2026-11-30-rr.10": { slug: "rr", started: "2026-11-30T12:00:00Z" },
+    });
+    assert.deepEqual(listArchivedRuns(fx.clone).map((a) => a.name), ["2026-11-30-rr", "2026-11-30-rr.2", "2026-11-30-rr.10"]);
+    localRun("rr", 5, "2026-11-30T11:00:00Z");
+    const { agg } = rollupWorkspace(fx.clone);
+    assert.equal(agg.run_count, 3);
+    assert.equal(agg.runs.find((r) => r.started_at === "2026-11-30T11:00:00Z").cost_usd, 5);
+  });
+
+  test("the fetch is non-interactive; a failed fetch falls back to the existing ref with one stale note", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, { "2026-11-30-rr": { slug: "rr", started: "2026-11-30T10:00:00Z" } });
+    const spy = spyGit(fx.root);
+    try {
+      assert.equal(listArchivedRuns(fx.clone).length, 1);
+      const fetch = spy.calls().find((c) => /\|fetch /.test(c));
+      assert.match(fetch, /^0\|ssh -o BatchMode=yes\|/);
+      fx.git(join(fx.clone, DOCS), "remote", "set-url", "origin", join(fx.root, "no-such-remote.git"));
+      const notes = [];
+      assert.equal(listArchivedRuns(fx.clone, { warn: (w) => notes.push(w) }).length, 1);
+      assert.equal(notes.length, 1);
+      assert.match(notes[0], /stale archive/);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  test("archive fetch and push are non-interactive", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "r1");
+    const spy = spyGit(fx.root);
+    try {
+      assert.equal((await archive("r1", "feat/a")).code, 0);
+      const calls = spy.calls();
+      for (const verb of ["|fetch ", "|push "]) {
+        const hits = calls.filter((c) => c.includes(verb));
+        assert.ok(hits.length > 0, verb);
+        for (const h of hits) assert.match(h, /^0\|ssh -o BatchMode=yes\|/, h);
+      }
+    } finally {
+      spy.restore();
+    }
+  });
+
   test("missing archive is not an error", async () => {
     localRun("only-local", 1);
     const { agg, warnings } = rollupWorkspace(fx.clone);
@@ -308,6 +359,7 @@ describe("archived runs from the docs repo", () => {
     await setup(["feat/a"]);
     localRun("only-local", 1);
     fx.git(join(fx.clone, DOCS), "remote", "set-url", "origin", join(fx.root, "no-such-remote.git"));
+    spawnSync("git", ["update-ref", "-d", "refs/remotes/origin/main"], { cwd: join(fx.clone, DOCS) });
     const { agg, warnings } = rollupWorkspace(fx.clone);
     assert.equal(agg.run_count, 1);
     assert.equal(warnings.length, 1);
@@ -324,5 +376,52 @@ test("a project without docs_repo rolls up exactly its local runs", () => {
     assert.deepEqual(warnings, []);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runGit kills a git call that outlives its timeout", () => {
+  const root = mkdtempSync(join(tmpdir(), "sdlc-hang-"));
+  const saved = process.env.PATH;
+  try {
+    mkdirSync(join(root, "bin"));
+    writeFileSync(join(root, "bin", "git"), "#!/bin/sh\nsleep 5\n", { mode: 0o755 });
+    process.env.PATH = `${join(root, "bin")}:${saved}`;
+    const t0 = Date.now();
+    const r = runGit(["fetch"], { cwd: root, timeout: 300 });
+    assert.notEqual(r.code, 0);
+    assert.ok(Date.now() - t0 < 3000);
+  } finally {
+    process.env.PATH = saved;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+describe("no git spawn without a docs_repo declaration", () => {
+  const sh = (cwd, ...a) => execFileSync("git", a, { cwd, stdio: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e" } });
+  function project(yaml) {
+    const root = mkdtempSync(join(tmpdir(), "sdlc-nodocs-"));
+    const main = join(root, "main");
+    mkdirSync(main);
+    sh(main, "init", "-q", "-b", "main");
+    sh(main, "commit", "-q", "--allow-empty", "-m", "i");
+    mkdirSync(join(main, ".sdlc"));
+    if (yaml !== null) writeFileSync(join(main, ".sdlc", "sdlc.local.yaml"), yaml);
+    const wt = join(root, "wt");
+    sh(main, "worktree", "add", "-q", wt, "-b", "feat/x");
+    return { root, main, wt };
+  }
+  for (const [name, yaml] of [["no yaml", null], ["yaml without docs_repo", "base_branch: main\n"], ["docs_repo only in a comment", "# docs_repo:\n  # path: x\nbase_branch: main\n"]]) {
+    test(`${name}: main checkout and linked worktree spawn nothing`, () => {
+      const p = project(yaml);
+      const spy = spyGit(p.root);
+      try {
+        assert.deepEqual(listArchivedRuns(p.main), []);
+        assert.deepEqual(listArchivedRuns(p.wt), []);
+        assert.deepEqual(spy.calls(), []);
+      } finally {
+        spy.restore();
+        rmSync(p.root, { recursive: true, force: true });
+      }
+    });
   }
 });

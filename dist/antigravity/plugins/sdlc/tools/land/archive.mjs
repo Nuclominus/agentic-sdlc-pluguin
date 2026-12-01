@@ -1,7 +1,7 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { runGit, projectContext } from "./git.mjs";
+import { runGit, projectContext, NON_INTERACTIVE } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { readState, stateKey } from "./state.mjs";
 import { acquireLock, stillHeld } from "./lock.mjs";
@@ -293,10 +293,10 @@ function commitAndPush(ctx, cfg, I, lockRaw, write, message, seams) {
     git("archive-commit", ["commit", "-q", "-m", message()], I.docs);
     seams.beforeDocsPush?.();
     if (!stillHeld(ctx.commonDir, lockRaw)) throw new StepFailed("docs-push", LOCK_LOST);
-    const r = runGit(["push", "--no-recurse-submodules", cfg.remote, `HEAD:refs/heads/${cfg.mainBranch}`], { cwd: I.docs });
+    const r = runGit(["push", "--no-recurse-submodules", cfg.remote, `HEAD:refs/heads/${cfg.mainBranch}`], { cwd: I.docs, ...NON_INTERACTIVE });
     if (r.code === 0) return { changed: true, commit: git("archive-commit", ["rev-parse", "HEAD"], I.docs) };
     if (attempt === 2) throw new StepFailed("docs-push", `docs push failed twice: ${r.stderr || r.stdout}`);
-    fetchDocs(I);
+    fetchDocs(I, NON_INTERACTIVE);
     resetDocs(I);
   }
 }
@@ -356,7 +356,7 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC }, sea
   if (!lock.ok) return defer(new LockBusy(lock.holder).message);
   const I = integrationOf(ctx, cfg, own?.branch ?? "archive");
   try {
-    prepareIntegration(I);
+    prepareIntegration(I, NON_INTERACTIVE);
     const items = [...interimItems(ctx.commonDir), ...(own ? [own] : [])];
     let placed = [];
     let flips = [];
@@ -444,7 +444,7 @@ export function setRunStatus({ cwd, slug, slugs, status, branch = null, lock = n
   if (!held.ok) throw new LockBusy(held.holder);
   const I = integrationOf(ctx, cfg, branch ?? "archive");
   try {
-    prepareIntegration(I);
+    prepareIntegration(I, NON_INTERACTIVE);
     let marked = [];
     const write = () => {
       marked = [];

@@ -33,8 +33,8 @@ export function isOurDetachedWorktree(I) {
 }
 const ok = (args, cwd) => runGit(args, { cwd }).code === 0;
 
-function git(step, args, cwd) {
-  const r = runGit(args, { cwd });
+function git(step, args, cwd, opts = {}) {
+  const r = runGit(args, { cwd, ...opts });
   if (r.code !== 0) throw new StepFailed(step, r.stderr || r.stdout || `git ${args[0]} failed`);
   return r.stdout;
 }
@@ -58,8 +58,8 @@ export function isAncestor(cwd, a, b) {
 
 export const hasCommit = (cwd, sha) => ok(["cat-file", "-e", `${sha}^{commit}`], cwd);
 
-export function fetchCode(I) {
-  git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.ctx.mainRoot);
+export function fetchCode(I, opts) {
+  git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.ctx.mainRoot, opts);
 }
 
 export function resetCode(I) {
@@ -68,8 +68,8 @@ export function resetCode(I) {
   git("integration", ["clean", "-fdx"], I.int);
 }
 
-export function fetchDocs(I) {
-  git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.docs);
+export function fetchDocs(I, opts) {
+  git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.docs, opts);
 }
 
 export function resetDocs(I) {
@@ -78,8 +78,8 @@ export function resetDocs(I) {
   git("integration", ["clean", "-fdx"], I.docs);
 }
 
-export function prepareIntegration(I) {
-  fetchCode(I);
+export function prepareIntegration(I, opts) {
+  fetchCode(I, opts);
   if (!existsSync(I.int)) {
     git("integration", ["-c", "submodule.recurse=false", "worktree", "add", "--force", "--detach", I.int, I.base], I.ctx.mainRoot);
   } else if (!isOurDetachedWorktree(I)) {
@@ -87,8 +87,8 @@ export function prepareIntegration(I) {
   }
   if (isRepo(I.docs)) runGit(["merge", "--abort"], { cwd: I.docs });
   resetCode(I);
-  if (!isRepo(I.docs)) git("integration", ["submodule", "update", "--init", "--", I.cfg.path], I.int);
-  fetchDocs(I);
+  if (!isRepo(I.docs)) git("integration", ["submodule", "update", "--init", "--", I.cfg.path], I.int, opts);
+  fetchDocs(I, opts);
   resetDocs(I);
 }
 

@@ -139,7 +139,7 @@ export function computeMetricsFile(dirOrSlug, root = process.cwd()) {
   const dir = existsSync(join(direct, "_telemetry.json")) ? direct : join(root, "docs", "plans", dirOrSlug);
   const telPath = join(dir, "_telemetry.json");
   if (!existsSync(telPath)) {
-    const archived = listArchivedRuns(root).find((a) => a.slug === dirOrSlug);
+    const archived = listArchivedRuns(root).filter((a) => a.slug === dirOrSlug).at(-1);
     if (archived) return computeMetrics(archived.telemetry);
     throw new Error(`_telemetry.json not found under ${dir}`);
   }

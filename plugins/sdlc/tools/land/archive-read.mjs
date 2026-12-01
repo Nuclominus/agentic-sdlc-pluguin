@@ -1,21 +1,41 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { loadDocsRepoConfig } from "./config.mjs";
-import { projectContext, runGit } from "./git.mjs";
+import { NON_INTERACTIVE, runGit } from "./git.mjs";
 
 const DATED = /^\d{4}-\d{2}-\d{2}-(.+)$/;
 
-function mainRootFor(cwd) {
-  const own = join(cwd, ".sdlc", "sdlc.local.yaml");
-  if (existsSync(own)) {
-    try {
-      if (!/docs_repo/.test(readFileSync(own, "utf8"))) return null;
-    } catch {
-      return null;
-    }
-    return projectContext(cwd).mainRoot || null;
+function readText(p) {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return null;
   }
-  return existsSync(join(cwd, ".git", "HEAD")) ? null : projectContext(cwd).mainRoot || null;
+}
+
+// Main checkout by file reads only: a linked worktree's .git file points at <common>/worktrees/<name>.
+function mainCheckout(cwd) {
+  const dotgit = join(cwd, ".git");
+  let st;
+  try {
+    st = statSync(dotgit);
+  } catch {
+    return null;
+  }
+  if (st.isDirectory()) return cwd;
+  const gitdir = /^gitdir:\s*(.+)$/m.exec(readText(dotgit) ?? "")?.[1]?.trim();
+  if (!gitdir) return null;
+  const wtDir = resolve(cwd, gitdir);
+  const common = readText(join(wtDir, "commondir"))?.trim();
+  if (!common) return null;
+  const commonDir = resolve(wtDir, common);
+  return basename(commonDir) === ".git" ? dirname(commonDir) : null;
+}
+
+function mainRootFor(cwd) {
+  const main = mainCheckout(cwd);
+  if (!main || !/^docs_repo\s*:/m.test(readText(join(main, ".sdlc", "sdlc.local.yaml")) ?? "")) return null;
+  return main;
 }
 
 function fmSlug(md) {
@@ -39,10 +59,13 @@ export function listArchivedRuns(cwd, { warn = () => {} } = {}) {
     const docs = join(mainRoot, cfg.path);
     if (!existsSync(join(docs, ".git"))) return [];
     const ref = `refs/remotes/${cfg.remote}/${cfg.mainBranch}`;
-    const f = runGit(["fetch", "-q", cfg.remote, `+refs/heads/${cfg.mainBranch}:${ref}`], { cwd: docs });
+    const f = runGit(["fetch", "-q", cfg.remote, `+refs/heads/${cfg.mainBranch}:${ref}`], { cwd: docs, ...NON_INTERACTIVE });
     if (f.code !== 0) {
-      warn(`archived runs unavailable: fetch of ${cfg.remote}/${cfg.mainBranch} failed`);
-      return [];
+      if (runGit(["rev-parse", "--verify", "-q", `${ref}^{commit}`], { cwd: docs }).code !== 0) {
+        warn(`archived runs unavailable: fetch of ${cfg.remote}/${cfg.mainBranch} failed`);
+        return [];
+      }
+      warn(`stale archive: fetch of ${cfg.remote}/${cfg.mainBranch} failed, using the last fetched copy`);
     }
     const ls = runGit(["ls-tree", "--name-only", ref, `${cfg.runsArchive}/`], { cwd: docs });
     if (ls.code !== 0 || !ls.stdout) return [];
@@ -50,8 +73,8 @@ export function listArchivedRuns(cwd, { warn = () => {} } = {}) {
       const r = runGit(["show", `${ref}:${path}`], { cwd: docs });
       return r.code === 0 ? r.stdout : null;
     };
-    const bySlug = new Map();
-    for (const p of ls.stdout.split("\n").sort()) {
+    const out = [];
+    for (const p of ls.stdout.split("\n").sort((x, y) => x.localeCompare(y, "en", { numeric: true }))) {
       const name = posix.basename(p);
       const dated = DATED.exec(name);
       if (!dated) continue;
@@ -63,9 +86,9 @@ export function listArchivedRuns(cwd, { warn = () => {} } = {}) {
       }
       if (!telemetry || typeof telemetry !== "object" || Array.isArray(telemetry)) continue;
       const slug = fmSlug(show(`${p}/run.md`)) ?? telemetry.task_slug ?? dated[1].replace(/\.\d+$/, "");
-      bySlug.set(slug, { slug, name, telemetry, dir: p, docs, ref });
+      out.push({ slug, name, telemetry, started_at: telemetry.started_at ?? null, dir: p, docs, ref });
     }
-    return [...bySlug.values()];
+    return out;
   } catch {
     return [];
   }
