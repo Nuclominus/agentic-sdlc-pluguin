@@ -8,8 +8,8 @@
 //
 // Every step's own module does its own reading. This function owns the order and the assembly.
 
-import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { resolveRoots, pathLoadedRoots, selfPluginRoot, registryListsSdlc, PROJECT_DIR } from "./roots.mjs";
 import { readInstalledPlugins, readEnabledPlugins, loadInstalledManifests, loadManifestsFromTree, mergePathLoaded, withPathLoadedEnabled } from "./manifests.mjs";
 import { resolveStack } from "./detect.mjs";
@@ -34,6 +34,17 @@ import { projectContext, runGit } from "../land/git.mjs";
 import { readState, canStartRun } from "../land/state.mjs";
 
 const realOr = (p) => { try { return realpathSync(p); } catch { return p; } };
+
+/** The real path of a docs/plans that is a symlink or resolves outside the worktree (D31), else null. */
+function plansOutside(worktree) {
+  const plans = join(worktree, "docs", "plans");
+  let st;
+  try { st = lstatSync(plans); } catch { return null; }
+  const r = realOr(plans);
+  if (st.isSymbolicLink()) return r;
+  const [w, p] = [cmp(worktree), cmp(r)];
+  return p === w || p.startsWith(w + sep) ? null : r;
+}
 
 /** Read-only, offline docs_repo facts for this cwd; never throws. */
 function probeDocsRepo(cwd) {
@@ -61,6 +72,7 @@ function probeDocsRepo(cwd) {
       docsRepo: {
         enabled: true, path: p, branch, stage: state?.stage ?? null, worktree, worktrees_dir: cfg.worktreesDir, managed,
         in_main_checkout: cmp(worktree) === cmp(realOr(ctx.mainRoot)), can_start_run: canStart,
+        plans_outside: plansOutside(worktree),
         rules: `Docs repo: commit documentation only in ${worktree}/${p} on branch ${branch ?? "(detached)"} as 'docs: <slug>' commits (docs main branch: ${cfg.remote}/${cfg.mainBranch}); never push the docs branch. Stage code with git -C "${worktree}" add -A -- . ':(exclude)${p}'; never commit the ${p} gitlink.`,
       },
       warnings,
@@ -86,8 +98,9 @@ function docsRepoStartHalt(docsRepo, guard, slug) {
   if (!docsRepo.can_start_run.ok) {
     return `⛔ docs_repo: cannot start a run on ${docsRepo.branch}: ${docsRepo.can_start_run.reason}\n   Check: /sdlc:land status ${docsRepo.branch}`;
   }
-  if (guard?.active) {
-    return `⛔ docs_repo: docs/plans must be a plain git-ignored directory in the task worktree (D31); here it resolves to ${guard.plans_real}.\n   Replace the docs/plans link with a plain directory, then re-run.`;
+  const outside = docsRepo.plans_outside ?? (guard?.active ? guard.plans_real : null);
+  if (outside) {
+    return `⛔ docs_repo: docs/plans must be a plain git-ignored directory in the task worktree (D31); here it resolves to ${outside}.\n   Replace the docs/plans link with a plain directory, then re-run.`;
   }
   return null;
 }
@@ -722,7 +735,8 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
     prints.push(`📚 Docs repo: ${docsRepo.path} · branch ${docsRepo.branch ?? "detached"} · stage ${docsRepo.stage ?? "none"} · ${docsRepo.managed ? "managed" : "unmanaged"} ${where}`);
   }
   const worktreeGuard = detectWorktreeGuard(cwd);
-  if (!flag(args, "--dry-run")) {
+  // A blocking dependency keeps its machine-readable halt, reported by the final return.
+  if (!flag(args, "--dry-run") && !deps.abort) {
     const docsHalt = docsRepoStartHalt(docsRepo, worktreeGuard, startSlug(brief, rawArgs));
     if (docsHalt) return { plan: null, prints, warnings, halt: docsHalt };
   }

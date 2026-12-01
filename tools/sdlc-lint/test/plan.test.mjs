@@ -953,7 +953,7 @@ function docsFixture() {
   const state = (over = {}) => writeState(common, "feat-x", { branch: "feat-x", stage: "in-progress", worktree: wt, docs_path: "docs-site", runs: [], history: [], ...over });
   const plan = (cwd, args = "") => resolvePlan({ cwd, args, env: w.env });
   const done = () => { fx.cleanup(); rmSync(w.dir, { recursive: true, force: true }); };
-  return { fx, wt, state, plan, done };
+  return { fx, wt, w, state, plan, done };
 }
 
 test("a managed worktree reports docs_repo.managed and keeps the guard (inactive with a plain docs/plans)", () => {
@@ -1114,6 +1114,45 @@ test("docs_repo halts on an active worktree guard (D31) and never hands the guar
     assert.equal(dry.halt, null);
     assert.equal(dry.plan.worktree_guard.active, true);
     assert.equal(dry.plan.docs_repo.managed, true);
+  } finally { d.done(); }
+});
+
+test("docs_repo halts on a symlinked docs/plans in any task worktree, not only a harness one (D31)", () => {
+  const d = docsFixture();
+  try {
+    d.state();
+    mkdirSync(join(d.fx.clone, "docs", "plans"), { recursive: true });
+    mkdirSync(join(d.wt, "docs"), { recursive: true });
+    symlinkSync(join(d.fx.clone, "docs", "plans"), join(d.wt, "docs", "plans"));
+    const { plan, halt } = d.plan(d.wt, "Add dark mode");
+    assert.equal(plan, null);
+    assert.match(halt, /^⛔ docs_repo: docs\/plans must be a plain git-ignored directory in the task worktree \(D31\)/);
+    assert.ok(halt.includes(realpathSync(join(d.fx.clone, "docs", "plans"))), halt);
+    const dry = d.plan(d.wt, "--dry-run");
+    assert.equal(dry.halt, null);
+    assert.equal(dry.plan.worktree_guard.active, false, "the harness guard is untouched outside .claude/worktrees/");
+    assert.equal(dry.plan.docs_repo.plans_outside, realpathSync(join(d.fx.clone, "docs", "plans")));
+    rmSync(join(d.wt, "docs", "plans"));
+    symlinkSync(join(d.wt, "plans-real"), join(d.wt, "docs", "plans"));
+    mkdirSync(join(d.wt, "plans-real"));
+    assert.match(d.plan(d.wt, "Add dark mode").halt ?? "", /\(D31\)/, "a symlink is refused even when it points inside the worktree");
+    rmSync(join(d.wt, "docs", "plans"));
+    mkdirSync(join(d.wt, "docs", "plans"));
+    const plain = d.plan(d.wt, "Add dark mode");
+    assert.equal(plain.halt, null);
+    assert.equal(plain.plan.docs_repo.plans_outside, null);
+  } finally { d.done(); }
+});
+
+test("a block-policy dependency is reported before a docs_repo start halt", () => {
+  const d = docsFixture();
+  try {
+    write(join(d.w.plug, "runtime-dependencies.json"), { dependencies: [
+      { name: "missing-plugin", policy: "block", skills_used: ["missing-plugin:skill"], install_command: ["/plugin install missing-plugin"] },
+    ] });
+    const r = d.plan(d.fx.clone, "Add dark mode");
+    assert.equal(r.deps_abort, true);
+    assert.ok(r.halt && !r.halt.includes("⛔ docs_repo"), r.halt);
   } finally { d.done(); }
 });
 

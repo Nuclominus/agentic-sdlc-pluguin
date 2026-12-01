@@ -145,8 +145,8 @@ Then do exactly three things:
    not proceed with defaults. A halt here means an ambiguous or missing workflow recipe, a recipe
    that fails schema validation, a `--stack=NAME` no installed foundation declares, a
    `block`-policy dependency, or a docs-repo run started where it cannot run (the main checkout, a
-   detached HEAD, a land state that refuses a run, a `docs/plans` that resolves outside the task
-   worktree; ADR-0044, skipped under `--dry-run`) — all of which are the user's to fix. This is
+   detached HEAD, a land state that refuses a run, a `docs/plans` that is a symlink or resolves
+   outside the task worktree; ADR-0044, skipped under `--dry-run`) — all of which are the user's to fix. This is
    the whole degraded path; there is deliberately no fallback procedure, because a second
    implementation of resolution is exactly what
    [ADR-0019](../../../../.brain/decisions/ADR-0019-the-run-start-is-one-command.md) removed.
@@ -261,7 +261,7 @@ that status is available to a wrapper script, but it is not the hosting session'
 | `headless` | `CONTEXT.headless_mode` | every headless rule |
 | `worktree_guard.active` | `CONTEXT.worktree_guard` *(**Step 2a**)* | Step 2a rules, 3b-1 trailer, Step 5, Step 6 |
 | `brief` | `CONTEXT.brief` — `null`, or `{path, title, slug, narrative_language}` | Output language policy, Step 2 items 1 and 3 |
-| `docs_repo` | `CONTEXT.docs_repo` — `null` (off), or `{enabled, path, branch, stage, worktree, worktrees_dir, managed, in_main_checkout, can_start_run, rules}` *(**ADR-0044**)* | Step 2 item 2b, 3b-1 trailer, documentation phase, Step 5, Step 6b |
+| `docs_repo` | `CONTEXT.docs_repo` — `null` (off), or `{enabled, path, branch, stage, worktree, worktrees_dir, managed, in_main_checkout, can_start_run, plans_outside, rules}` *(**ADR-0044**)* | Step 2 item 2b, 3b-1 trailer, documentation phase, Step 5, Step 6b |
 
 In docs repo mode an active worktree guard halts the resolve (ADR-0044 D31), so a docs-repo run
 never carries one.
@@ -309,8 +309,8 @@ with a new number is the defect.
 
 With `plan.docs_repo` set, a dry run runs no land command and the resolver skips its docs-repo
 HALTs. After the preview, say in one line what a real run would do, read from the plan values
-alone: halt (`in_main_checkout`, a `null` `branch`, `can_start_run.ok` false, or an active
-`worktree_guard`), else adopt (`managed` false) and mark `in-progress`.
+alone: halt (`in_main_checkout`, a `null` `branch`, `can_start_run.ok` false, a non-null
+`plans_outside`, or an active `worktree_guard`), else adopt (`managed` false) and mark `in-progress`.
 
 `cap_estimate` (`within` | `exceeds`) is a verdict on the *pre-run estimate*. It is deliberately not
 `cap_status`, which Step 5 records for what enforcement actually did.
@@ -369,7 +369,7 @@ since: 2026-07-06
    already in the resolver's print; do not repeat it.
 2b. **Docs repo mode** (ADR-0044) — only when `CONTEXT.docs_repo` is set. `<branch>` below is
    `CONTEXT.docs_repo.branch`. The run-start HALTs (main checkout, detached HEAD, a land state that
-   refuses a run, a `docs/plans` outside the task worktree — D31) already happened in Step 0's
+   refuses a run, a symlinked `docs/plans` or one outside the task worktree — D31) already happened in Step 0's
    resolve, which exits non-zero with the reason in `halt`; nothing here re-checks them. After
    item 1's clock:
    - When `managed` is `false`, adopt this worktree; on success set `CONTEXT.docs_repo.managed = true`:

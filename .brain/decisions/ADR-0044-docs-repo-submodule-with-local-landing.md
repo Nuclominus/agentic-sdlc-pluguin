@@ -56,8 +56,8 @@ numbered D1-D36 and are condensed below.
   ignored, `/sdlc:doctor` reports it.
 - **D13** In `docs_repo` mode inside a managed worktree the old worktree guard is off and the
   orchestrator prints the docs-repo rules instead. Without `docs_repo` the guard is unchanged.
-  The guard is still computed: one that would be active (a `docs/plans` resolving outside the
-  worktree) is a resolver HALT under D31, never a reason to turn the guard off.
+  The guard is still computed, and the resolver HALTs under D31 in any docs_repo worktree whose
+  `docs/plans` is a symlink or resolves outside it, never turning the guard off.
 
 ### Gitlink and delivery
 
