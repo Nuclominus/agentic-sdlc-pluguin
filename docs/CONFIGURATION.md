@@ -87,7 +87,7 @@ recipe's own `loop` and `gate` fields in `workflow.resolved_phases`, so the dry 
 
 **Enforced today:** `review.max_rounds`, `security.min_severity` and `global.cost_cap_multiplier`.
 Every other knob resolves into `plan.policy` but the orchestrator does not act on it yet; the
-resolver warns when a policy sets one. A knob aimed at a phase this run does not include (absent
+resolver warns when a policy sets one to anything but its default. A knob aimed at a phase this run does not include (absent
 from the recipe, removed by `skip_phases` or by a skip rule) is warned about and ignored.
 
 ## Project Extension Manifest (`extensions:`)

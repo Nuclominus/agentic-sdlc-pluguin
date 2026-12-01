@@ -338,7 +338,31 @@ test("unenforcedKnobs lists every set knob the orchestrator does not act on yet"
   assert.deepEqual(unenforcedKnobs({ name: "standard" }), []);
   assert.deepEqual(unenforcedKnobs({ name: "x-y", review: { max_rounds: 4 }, security: { min_severity: "low" }, global: { cost_cap_multiplier: 2 } }), []);
   assert.deepEqual(unenforcedKnobs(GOAL), [
-    "review.min_severity", "test.max_rounds", "test.require", "test.allow_waived",
-    "security.mode", "security.max_rounds", "qa.on_findings", "global.on_cap", "global.stall_detection",
+    "review.min_severity", "test.require", "security.mode", "qa.on_findings", "global.stall_detection",
   ]);
+});
+
+test("unenforcedKnobs stays quiet about a knob spelled out at its default", () => {
+  assert.deepEqual(unenforcedKnobs({ name: "x-y", security: { mode: "gate" }, qa: { on_findings: "record" }, global: { on_cap: "ask" } }), []);
+  assert.deepEqual(unenforcedKnobs({ name: "x-y", test: { require: { failing: 0 } } }), ["test.require"], "require has no non-null default");
+});
+
+test("requires_phases with one phase skipped and another absent names both and the way out", () => {
+  const recipes = [{ name: "w", doc: { phases: ["development", { name: "review" }] } }, { name: "full", doc: { phases: ["review", "test"] } }];
+  const halt = checkRequiredPhases({
+    policyName: "goal", required: ["review", "test"], phases: [{ name: "development" }], workflowName: "w", recipes,
+    skipped: new Map([["review", "skip_phases"]]),
+  });
+  assert.match(halt, /Skipped this run: review \(skip_phases\)/);
+  assert.match(halt, /Not in the workflow: test/);
+  assert.match(halt, /Workflows that run them: full$/m);
+  assert.match(halt, /Remove the skip and pass --workflow=NAME/);
+});
+
+test("a resumed run whose policy is gone halts with a resume-specific way out", () => {
+  const r = locatePolicy("goal", [{ name: "standard", origin: "plugin", file: "/s.yaml" }], { resumed: true });
+  assert.equal(r.policy, null);
+  assert.match(r.halt, /This run started with policy 'goal' \(\.checkpoint\/_run\.json\)/);
+  assert.match(r.halt, /Restore <project>\/\.sdlc\/sdlc-policies\/goal\.yaml/);
+  assert.doesNotMatch(r.halt, /Omit --policy/);
 });

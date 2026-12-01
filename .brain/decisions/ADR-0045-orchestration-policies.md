@@ -104,8 +104,10 @@ hand-off rules are what actually differ, and today they are scattered and mostly
   project's `cost_caps` override. `goal`'s ×2 is an estimate until measured `goal` runs re-derive
   it, the same p90 × 1.2 discipline the recipe caps follow.
 - **Roll-out in three PRs.**
-  - PR-1 adds resolution only (schema, `policy.mjs`, `--policy`, `active_policy`, the plan
-    block). Runtime behaviour is unchanged.
+  - PR-1 adds resolution (schema, `policy.mjs`, `--policy`, `active_policy`, the plan block).
+    Without a policy, runtime behaviour is unchanged. With one, the orchestrator already honours
+    `review.max_rounds`, `security.min_severity` and `cost_cap_multiplier`, through the
+    `loop`/`gate`/cap fields it reads, and records the policy in `_run.json` so `--resume` keeps it.
   - PR-2 teaches the orchestrator to act on the policy: counters, stall detection, `on_cap`, the
     QA ask gate, delta review and `WONT_FIX`.
   - PR-3 ships `goal.yaml`, telemetry by policy, evals and docs.

@@ -729,7 +729,7 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   const savedPolicy = resumeSlug ? readRunPolicy(join(cwd, "docs", "plans", resumeSlug, ".checkpoint")) : null;
   const policyName = resolvePolicyName({ args, activePolicy: typeof activePolicy === "string" ? activePolicy : null, savedPolicy });
   if (policyName.halt) return { plan: null, prints, warnings, halt: policyName.halt };
-  const locatedPolicy = locatePolicy(policyName.name, policies);
+  const locatedPolicy = locatePolicy(policyName.name, policies, { resumed: policyName.tier === "resume" });
   if (!locatedPolicy.policy) return { plan: null, prints, warnings, halt: locatedPolicy.halt };
   if (locatedPolicy.policy.error) {
     return { plan: null, prints, warnings, halt: `❌ Policy '${policyName.name}' could not be parsed.\n   ${locatedPolicy.policy.error}\n   File: ${locatedPolicy.policy.file}` };

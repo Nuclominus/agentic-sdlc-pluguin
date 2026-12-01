@@ -143,7 +143,7 @@ export function checkPolicyName(policy) {
 }
 
 // `standard` resolves without a file so a tree with no `policies/` directory does not halt every run.
-export function locatePolicy(name, policies) {
+export function locatePolicy(name, policies, { resumed = false } = {}) {
   const byName = policies.filter((p) => p.name === name);
   const project = byName.find((p) => p.origin === "project");
   if (project) return { policy: project, shadowed: byName.filter((p) => p !== project).map((p) => p.file) };
@@ -160,6 +160,14 @@ export function locatePolicy(name, policies) {
   }
   if (name === DEFAULT_POLICY) return { policy: { file: null, origin: "builtin", key: null, name, doc: { name } }, shadowed: [] };
   const available = [...new Set(policies.map((p) => `${p.name}${p.origin === "project" ? " (project)" : ""}`))].sort();
+  if (resumed) {
+    return {
+      policy: null,
+      halt: [`❌ This run started with policy '${name}' (.checkpoint/_run.json), and no policy of that name is installed now.`,
+        `   Available: ${available.join(", ") || DEFAULT_POLICY}`,
+        `   Restore <project>/${PROJECT_DIR}/sdlc-policies/${name}.yaml (or the plugin that shipped it), or start a new run.`].join("\n"),
+    };
+  }
   return {
     policy: null,
     halt: [`❌ Policy '${name}' not found.`,
@@ -178,21 +186,26 @@ export function checkRequiredPhases({ policyName, required = [], phases, workflo
   const missing = required.filter((p) => !present.has(p));
   if (missing.length === 0) return null;
   const removed = missing.filter((p) => skipped.has(p));
-  if (removed.length) {
-    return [`❌ Policy '${policyName}' requires phase(s) ${missing.join(", ")}, which this run of workflow '${workflowName}' does not include.`,
-      `   Skipped this run: ${removed.map((p) => `${p} (${skipped.get(p)})`).join(", ")}`,
-      "   Remove the skip, or choose another --policy."].join("\n");
+  const absent = missing.filter((p) => !skipped.has(p));
+  const lines = [removed.length
+    ? `❌ Policy '${policyName}' requires phase(s) ${missing.join(", ")}, which this run of workflow '${workflowName}' does not include.`
+    : `❌ Policy '${policyName}' requires phase(s) ${missing.join(", ")}, which workflow '${workflowName}' does not run.`];
+  if (removed.length) lines.push(`   Skipped this run: ${removed.map((p) => `${p} (${skipped.get(p)})`).join(", ")}`);
+  if (absent.length) {
+    const qualifying = recipes
+      .filter((r) => r.name !== workflowName && Array.isArray(r.doc?.phases))
+      .filter((r) => {
+        const names = new Set(phaseNames(r.doc.phases));
+        return required.every((n) => names.has(n));
+      })
+      .map((r) => r.name);
+    if (removed.length) lines.push(`   Not in the workflow: ${absent.join(", ")}`);
+    lines.push(`   Workflows that run them: ${[...new Set(qualifying)].sort().join(", ") || "(none installed)"}`);
   }
-  const qualifying = recipes
-    .filter((r) => r.name !== workflowName && Array.isArray(r.doc?.phases))
-    .filter((r) => {
-      const names = new Set(phaseNames(r.doc.phases).filter((n) => !skipped.has(n)));
-      return required.every((n) => names.has(n));
-    })
-    .map((r) => r.name);
-  return [`❌ Policy '${policyName}' requires phase(s) ${missing.join(", ")}, which workflow '${workflowName}' does not run.`,
-    `   Workflows that run them: ${[...new Set(qualifying)].sort().join(", ") || "(none installed)"}`,
-    "   Pass --workflow=NAME to pick one, or choose another --policy."].join("\n");
+  lines.push(removed.length && absent.length ? "   Remove the skip and pass --workflow=NAME to pick one, or choose another --policy."
+    : removed.length ? "   Remove the skip, or choose another --policy."
+      : "   Pass --workflow=NAME to pick one, or choose another --policy.");
+  return lines.join("\n");
 }
 
 export function mergePolicy({ doc = {}, phases = [] } = {}) {
@@ -254,7 +267,10 @@ export function unenforcedKnobs(doc = {}) {
   const set = [];
   for (const section of Object.keys(BUILTIN_DEFAULTS)) {
     if (!isPlainObject(doc[section])) continue;
-    for (const knob of Object.keys(doc[section])) if (!ENFORCED.has(`${section}.${knob}`)) set.push(`${section}.${knob}`);
+    for (const [knob, value] of Object.entries(doc[section])) {
+      if (ENFORCED.has(`${section}.${knob}`) || JSON.stringify(value) === JSON.stringify(BUILTIN_DEFAULTS[section][knob])) continue;
+      set.push(`${section}.${knob}`);
+    }
   }
   return set;
 }

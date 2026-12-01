@@ -20,7 +20,7 @@ consumer is `goal`, a strict policy:
 
 | PR | Scope | Status |
 |----|-------|--------|
-| PR-1 | `schemas/policy.schema.json`, `resolve/policy.mjs`, `--policy` / `active_policy`, the `policy` block in `plan --json` and the dry run, `cost_cap_multiplier`, `standard.yaml`. No runtime behaviour change. | open |
+| PR-1 | `schemas/policy.schema.json`, `resolve/policy.mjs`, `--policy` / `active_policy`, the `policy` block in `plan --json` and the dry run, `cost_cap_multiplier`, `standard.yaml`, `_run.json.policy` for `--resume`. No runtime change without a policy; with one, only `review.max_rounds`, `security.min_severity` and the cap multiplier take effect. | open |
 | PR-2 | The orchestrator acts on the policy:<br>• counters instead of prose<br>• review/test/security loops with resolved limits<br>• stall detection and `on_cap`<br>• QA `on_findings` gate<br>• delta review and `WONT_FIX`<br>• hard-coded caps removed from agents | planned |
 | PR-3 | `goal.yaml`, telemetry and `/sdlc:report` by policy, evals, docs | planned |
 

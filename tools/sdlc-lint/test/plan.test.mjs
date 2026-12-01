@@ -1557,6 +1557,10 @@ test("policy: --resume restores the policy the run started with, and refuses a d
     assert.equal(resumed.plan.policy.tier, "resume");
     assert.equal(resumed.plan.cost_cap, 40, "the cap keeps the multiplier the run started with");
     assert.match(resolvePlan({ cwd: w.proj, args: "--resume=add-billing --policy=standard", env: w.env }).halt, /started with policy 'goal'/);
+    rmSync(join(w.proj, ".sdlc", "sdlc-policies", "goal.yaml"));
+    const gone = resolvePlan({ cwd: w.proj, args: "--resume=add-billing", env: w.env }).halt;
+    assert.match(gone, /This run started with policy 'goal'/);
+    assert.doesNotMatch(gone, /Omit --policy/);
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
 
