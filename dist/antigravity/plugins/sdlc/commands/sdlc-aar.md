@@ -7,7 +7,7 @@ argument-hint: "[slug]"
 
 Retrospective for a completed pipeline run. Invoke the **`sdlc:aar`** skill.
 
-- `[slug]` (optional) — the run under `docs/plans/{slug}/` to review. Omitted →
+- `[slug]` (optional) — the run under `docs/plans/{slug}/` to review (docs-repo projects: a run archived on the docs repo is metrified too). Omitted →
   the most recently modified `docs/plans/*/` run.
 
 The skill: resolves the run + session transcript, computes the deterministic

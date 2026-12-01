@@ -7,6 +7,6 @@
     "android-foundation",
     "sdlc"
   ],
-  "files": 275,
+  "files": 276,
   "regenerate": "node tools/sdlc-lint/cli.mjs emit --host antigravity"
 }

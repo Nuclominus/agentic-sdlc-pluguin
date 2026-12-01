@@ -1,9 +1,13 @@
-import { test } from "node:test";
+import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { landHarness } from "./helpers/land-harness.mjs";
+import { writeSealedRun } from "./helpers/archived-runs.mjs";
+import { run as archiveVerb } from "../../../plugins/sdlc/tools/land/archive.mjs";
 import { renderReport, renderReportFile } from "../lib/report.mjs";
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "report-basic");
@@ -384,4 +388,26 @@ test("an overhead priced without a run window is flagged; an anchored one is not
   assert.match(withOverhead({ source: "open-ended" }), /not run-windowed/);
   assert.doesNotMatch(withOverhead({ source: "anchor" }), /not run-windowed/);
   assert.doesNotMatch(withOverhead(null), /not run-windowed/, "pre-#240 telemetry carries no window");
+});
+
+describe("archived runs", () => {
+  const { fx, wtOf, setup } = landHarness();
+  const CLI = fileURLToPath(new URL("../../../plugins/sdlc/tools/report/cli.mjs", import.meta.url));
+
+  test("report <slug> renders an archived run when it is not under docs/plans", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "arch-1");
+    assert.equal((await archiveVerb(["arch-1"], { cwd: wtOf("feat/a"), json: false, verb: "archive" })).code, 0);
+    const r = spawnSync("node", [CLI, "report", "arch-1", "--json"], { cwd: fx.clone, encoding: "utf8" });
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.ok, true, r.stdout + r.stderr);
+    assert.ok(existsSync(out.html_path));
+    assert.equal(existsSync(join(fx.clone, "docs", "plans", "arch-1")), false);
+  });
+
+  test("an unknown slug still fails with the usual error", async () => {
+    await setup(["feat/a"]);
+    const r = spawnSync("node", [CLI, "report", "nope", "--json"], { cwd: fx.clone, encoding: "utf8" });
+    assert.equal(JSON.parse(r.stdout).ok, false);
+  });
 });

@@ -1,9 +1,12 @@
-import { test } from "node:test";
+import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
+import { landHarness } from "./helpers/land-harness.mjs";
+import { writeSealedRun } from "./helpers/archived-runs.mjs";
+import { run as archiveVerb } from "../../../plugins/sdlc/tools/land/archive.mjs";
 import { computeMetrics, computeMetricsFile } from "../lib/aar-metrics.mjs";
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "report-basic");
@@ -160,5 +163,23 @@ test("skill_scope surfaces the seal's off-matrix audit, sorted; absent is null, 
       { agent: "security-analyst", skill: "styles", allowed_roles: ["developer"] },
     ],
     unassigned: [{ agent: "developer", skill: "glimmer" }],
+  });
+});
+
+describe("archived runs", () => {
+  const { fx, wtOf, setup } = landHarness();
+
+  test("computeMetricsFile falls back to an archived run by slug", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "arch-1", { cost: 0.7 });
+    assert.equal((await archiveVerb(["arch-1"], { cwd: wtOf("feat/a"), json: false, verb: "archive" })).code, 0);
+    const d = computeMetricsFile("arch-1", fx.clone);
+    assert.equal(d.task_slug, "arch-1");
+    assert.equal(d.totals.cost_usd, 0.7);
+  });
+
+  test("a slug missing locally and from the archive still throws", async () => {
+    await setup(["feat/a"]);
+    assert.throws(() => computeMetricsFile("nope", fx.clone), /_telemetry\.json/);
   });
 });

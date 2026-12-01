@@ -6,7 +6,9 @@
 // only the script itself is loaded from the plugin root. Imports node builtins +
 // the sibling renderer only — no ajv/yaml, so no node_modules on a consumer install.
 import { resolve, join } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { listArchivedRuns, materializeArchivedRun } from "../land/archive-read.mjs";
 import { renderReportFile } from "./report.mjs";
 
 const args = process.argv.slice(2);
@@ -28,7 +30,14 @@ if (cmd !== "report") {
     code = usage();
   } else {
     const direct = resolve(root, target);
-    const dir = existsSync(join(direct, "_telemetry.json")) ? direct : join(root, "docs", "plans", target);
+    let dir = existsSync(join(direct, "_telemetry.json")) ? direct : join(root, "docs", "plans", target);
+    if (!existsSync(join(dir, "_telemetry.json"))) {
+      const archived = listArchivedRuns(root).find((a) => a.slug === target);
+      if (archived) {
+        dir = mkdtempSync(join(tmpdir(), "sdlc-archived-run-"));
+        materializeArchivedRun(archived, dir);
+      }
+    }
     try {
       const { htmlPath, cap_unverified } = renderReportFile(dir);
       if (jsonOut) console.log(JSON.stringify({ command: "report", ok: true, html_path: htmlPath, cap_unverified }));

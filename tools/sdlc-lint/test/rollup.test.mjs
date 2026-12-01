@@ -1,10 +1,13 @@
-import { test } from "node:test";
+import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, cpSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { landHarness, DOCS } from "./helpers/land-harness.mjs";
+import { writeSealedRun } from "./helpers/archived-runs.mjs";
+import { run as archiveVerb } from "../../../plugins/sdlc/tools/land/archive.mjs";
 import { computeRollup, renderRollupText, renderRollupHtml, rollupWorkspace } from "../lib/rollup.mjs";
 
 const FIXROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "rollup-multi", "docs", "plans");
@@ -260,4 +263,66 @@ test("heal_distribution counts runs by their heal-attempt total", () => {
 test("each run row exposes its own heal_attempts", () => {
   const r = computeRollup([runWith("a", [2])]);
   assert.equal(r.runs[0].heal_attempts, 2);
+});
+
+describe("archived runs from the docs repo", () => {
+  const { fx, wtOf, setup } = landHarness();
+  const archive = (slug, b) => archiveVerb([slug], { cwd: wtOf(b), json: false, verb: "archive" });
+  const localRun = (slug, cost) => {
+    const dir = join(fx.clone, "docs", "plans", slug);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "_telemetry.json"), JSON.stringify({ task_slug: slug, started_at: "2026-11-29T10:00:00Z", total_cost_usd: cost, phases: [{ phase: "a" }] }));
+  };
+
+  test("rollup merges local and archived runs, dedup by slug", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "r1", { cost: 0.2 });
+    writeSealedRun(wtOf("feat/a"), "r2", { cost: 0.4 });
+    assert.equal((await archive("r1", "feat/a")).code, 0);
+    assert.equal((await archive("r2", "feat/a")).code, 0);
+    localRun("r2", 9);
+    localRun("r3", 1);
+    const { agg, warnings } = rollupWorkspace(fx.clone);
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(agg.runs.map((r) => r.slug).sort(), ["r1", "r2", "r3"]);
+    assert.equal(agg.runs.find((r) => r.slug === "r2").cost_usd, 9);
+    close(agg.totals.cost_usd, 10.2);
+  });
+
+  test("a task worktree reads the archive through the main checkout", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "r1");
+    assert.equal((await archive("r1", "feat/a")).code, 0);
+    const { agg } = rollupWorkspace(wtOf("feat/a"));
+    assert.ok(agg.runs.some((r) => r.slug === "r1"));
+  });
+
+  test("missing archive is not an error", async () => {
+    localRun("only-local", 1);
+    const { agg, warnings } = rollupWorkspace(fx.clone);
+    assert.equal(agg.run_count, 1);
+    assert.deepEqual(warnings, []);
+  });
+
+  test("an unreachable docs remote degrades to local-only with one note", async () => {
+    await setup(["feat/a"]);
+    localRun("only-local", 1);
+    fx.git(join(fx.clone, DOCS), "remote", "set-url", "origin", join(fx.root, "no-such-remote.git"));
+    const { agg, warnings } = rollupWorkspace(fx.clone);
+    assert.equal(agg.run_count, 1);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /archived runs unavailable/);
+  });
+});
+
+test("a project without docs_repo rolls up exactly its local runs", () => {
+  const root = mkdtempSync(join(tmpdir(), "sdlc-rollup-plain-"));
+  try {
+    cpSync(FIXROOT, join(root, "docs", "plans"), { recursive: true });
+    const { agg, warnings } = rollupWorkspace(root);
+    assert.equal(agg.run_count, 3);
+    assert.deepEqual(warnings, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
