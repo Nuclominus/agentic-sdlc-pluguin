@@ -41,8 +41,8 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 - **Never invent details** that aren't in the prior phase outputs. If the BA didn't list a user story, don't add one.
 - **Never claim tests pass** if QA reported failures. Quote QA's actual numbers.
 - **Never skip the security section** even if it's empty (write "no issues found" explicitly).
-- **Never push commits or change branches** beyond what's needed for `gh pr create`. The pipeline expects committed work to already exist (developer's responsibility).
-- **Never write to `docs/`** beyond `docs/plans/{task_slug}/05-pr.md` for the final summary. (A stack's documentation DoD skill may direct you to the project's own knowledge base — that is its scope, not `docs/`.)
+- **Never push commits or change branches** beyond what's needed for `gh pr create`, or, in docs repo mode, to bring an open PR's code branch up to date (see Docs repo mode). The pipeline expects committed work to already exist (developer's responsibility).
+- **Never write to `docs/`** beyond `docs/plans/{task_slug}/05-pr.md` for the final summary (and, in docs repo mode, `05-comment.md` for the per-run PR comment). (A stack's documentation DoD skill may direct you to the project's own knowledge base — that is its scope, not `docs/`.)
 
 ## Steps
 
@@ -66,6 +66,56 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
    - If neither is available: print the PR description to stdout and instruct the user to create the PR manually.
 
 4. **Write the PR description** using the template below.
+
+## Docs repo mode
+
+Only when your per-call context carries `docs_repo_rules` (with `docs_repo_branch` and
+`docs_repo_runs`). Without it, skip this section; nothing above changes.
+
+- **Commit the docs first, as one commit.** In `<worktree>/<path>` from the rules:
+  `git -C "<worktree>/<path>" add -A`, then `git -C "<worktree>/<path>" commit -m "docs: <slug>"`
+  when there is anything to commit. Earlier phases may already have committed `docs: <slug>`: if
+  `git -C "<worktree>/<path>" log --grep='^docs: <slug>$' --format=%H -1 HEAD --not <remote>/<main_branch>`
+  prints a sha (`<remote>/<main_branch>` is the docs main branch the rules name), `DOCS_COMMIT` is
+  the docs branch HEAD (`git -C "<worktree>/<path>" rev-parse HEAD`); it is `none` only when this
+  run added no docs commit.
+- **Never push the docs branch** (D7). `land` fetches it locally; only `abandon` pushes it.
+- **Never stage the gitlink.** If you stage code at all, use
+  `git -C "<worktree>" add -A -- . ':(exclude)<path>'`; never commit the `<path>` gitlink.
+- **Run every `gh` command from the worktree**, as `(cd "<worktree>" && gh …)`, and pass body
+  files by absolute path (`--body-file "<worktree>/docs/plans/{task_slug}/05-pr.md"`), so the
+  repository and the file never depend on your shell's cwd.
+- **One PR per branch.** Run `(cd "<worktree>" && gh pr view <docs_repo_branch> --json state,url,headRefOid)`.
+  When `state` is `OPEN`:
+  1. Push the code branch with `git -C "<worktree>" push origin <docs_repo_branch>` (never the
+     submodule, never the base branch). **If the push is rejected**, skip steps 2 and 3, return
+     that PR's `url` as `PR_URL`, and add the lines `PUSH_REJECTED: <reason>` (git's reason) and
+     `FAILURE_REASON: code branch push rejected: <reason>`.
+  2. Regenerate the body from every run in `docs_repo_runs` (read each
+     `"<worktree>/docs/plans/<run>/"` that exists) into
+     `"<worktree>/docs/plans/{task_slug}/05-pr.md"` and apply it with
+     `(cd "<worktree>" && gh pr edit <docs_repo_branch> --body-file "<worktree>/docs/plans/{task_slug}/05-pr.md")`.
+  3. Unless a comment headed `## Run <slug>` already exists (a re-run of this phase; check with
+     `(cd "<worktree>" && gh pr view <docs_repo_branch> --json comments --jq '.comments[].body')`):
+     Write this run's summary to "<worktree>/docs/plans/{task_slug}/05-comment.md", its first line
+     `## Run <slug>`, then post it with
+     `(cd "<worktree>" && gh pr comment <docs_repo_branch> --body-file "<worktree>/docs/plans/{task_slug}/05-comment.md")`.
+  4. Return that PR's `url` as `PR_URL`.
+
+  When `state` is `MERGED`, check whether this run added code the merged PR does not carry. Run
+  `git -C "<worktree>" fetch <remote>`. Fast path: when
+  `git -C "<worktree>" merge-base --is-ancestor HEAD <remote>/<base>` exits 0 (`<remote>/<base>`
+  is the code base branch the rules name), there are no new commits. Otherwise count them from the
+  merged PR's head, because a squash or rebase merge never makes HEAD an ancestor of the base:
+  `git -C "<worktree>" rev-list --count <headRefOid>..HEAD`.
+  - No new commits (fast path, or a count of 0): do not push, edit, comment or open a PR; return
+    the merged PR's `url` as `PR_URL` and add the line `PR_STATE: MERGED`. `land` finishes the
+    docs side.
+  - New commits (a count above 0): push the code branch as in step 1 (a rejection is
+    reported the same way, with the merged PR's `url`) and open a new PR for it as in step 3,
+    from the worktree. Return the new PR's URL as `PR_URL`.
+
+  Otherwise (no PR, or one that is closed) create the PR as in step 3, from the worktree.
 
 ## PR description template
 
@@ -120,6 +170,11 @@ Return:
 PR_URL: https://github.com/.../pull/N
 RELEASE_NOTES_BLURB: {1 paragraph suitable for changelog}
 ```
+
+In docs repo mode, also return `DOCS_COMMIT: <sha|none>`, whether or not the PR step succeeded.
+A rejected code-branch push returns the PR's `PR_URL` together with `PUSH_REJECTED: <reason>` and its `FAILURE_REASON`.
+A branch whose PR is already merged and whose HEAD is already in the base branch returns that PR's
+`PR_URL` and `PR_STATE: MERGED`; with new commits it returns the new PR's URL instead.
 
 If PR creation failed:
 

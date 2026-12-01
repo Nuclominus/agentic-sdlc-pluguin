@@ -7,7 +7,7 @@ import { join, sep } from "node:path";
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 const posix = (p) => (p == null ? null : p.split(sep).join("/"));
 // Windows paths are case-insensitive: git and realpath can disagree on the drive letter's case.
-const cmp = (p) => (p == null ? null : process.platform === "win32" ? p.toLowerCase() : p);
+export const cmp = (p) => (p == null ? null : process.platform === "win32" ? p.toLowerCase() : p);
 
 export function detectWorktreeGuard(cwd) {
   const cwdReal = posix(real(cwd));
