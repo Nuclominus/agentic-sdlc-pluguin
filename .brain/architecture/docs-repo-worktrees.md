@@ -417,8 +417,9 @@ base_branch: develop        # default: origin/HEAD
 `runs_archive` (default `sdlc/runs`) is added with the run archive and is not yet a known key.
 
 The feature is active only when `docs_repo` is present. When `base_branch` is unset and
-`refs/remotes/<remote>/HEAD` is missing, it defaults to `main` with a warning. In a managed worktree the old worktree
-guard is off and the orchestrator prints the docs-repo rules (D13).
+`refs/remotes/<remote>/HEAD` is missing, it defaults to `main` with a warning. The old worktree
+guard never fires in docs_repo mode: D31 keeps `docs/plans` a plain in-worktree directory and the
+resolver halts otherwise; agents get the docs-repo rules instead (D13).
 
 ## Exit codes
 

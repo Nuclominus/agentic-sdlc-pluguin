@@ -1,11 +1,17 @@
 ---
-status: in-progress
+status: muted
 ---
 
 # J1 — Multi-host portability (Antigravity CLI, Codex CLI)
 
 > Track J. Decision: [[decisions/ADR-0029-one-ssot-emitted-host-packages]]. See
 > [[planning/_moc-planning]] and [[planning/roadmap]].
+
+> **Muted (2026-12-01).** Antigravity support is outdated and no longer maintained:
+> `dist/antigravity/` is deleted and `sdlc-lint all` no longer runs the `emit` check. The emitter,
+> `hosts/antigravity.json`, the overlays and the resolver's host branches are kept dormant. Decision
+> and revival steps: [[decisions/ADR-0046-antigravity-host-is-muted]]. The facts below are as of
+> September 2026.
 
 Ship the pipeline on two more agentic CLIs from one authoring surface. `plugins/**` stays the SSOT;
 `sdlc-lint emit` renders `dist/<host>/`; `emit --check` gates the committed output.

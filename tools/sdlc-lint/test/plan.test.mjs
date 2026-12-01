@@ -12,6 +12,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolvePlan, resolveExpertise, resolveResume, resolveDeps, resolveSkillScope } from "../../../plugins/sdlc/tools/resolve/plan.mjs";
 import { detectWorktreeGuard, renderWorktreeGuardPrint } from "../../../plugins/sdlc/tools/resolve/guard.mjs";
+import { makeFixture } from "./helpers/git-fixture.mjs";
+import { writeState } from "../../../plugins/sdlc/tools/land/state.mjs";
 import { digestEnvelope, digestFrom, planFileDir, blocksFrom, BLOCK_MARKERS, INLINE_LIMIT } from "../../../plugins/sdlc/tools/resolve/digest.mjs";
 
 function write(file, content) {
@@ -654,7 +656,7 @@ const runPlan = (w, argv) => JSON.parse(execFileSync("node", [RESOLVE_CLI, "plan
 }));
 
 const OWED = ["roots", "deps_preflight", "availability_flags", "stack", "skip_rules", "workflow", "models",
-              "cost_cap", "cost_cap_source", "headless", "plugin_version", "brief", "worktree_guard"];
+              "cost_cap", "cost_cap_source", "headless", "plugin_version", "brief", "worktree_guard", "docs_repo"];
 
 test("--digest prints a small plan whole, so blocks need no extra call per dispatch", () => {
   const w = world({ roleExpertise: true });
@@ -933,6 +935,338 @@ test("the plan carries worktree_guard for the key map", () => {
     assert.equal(halt, null);
     assert.equal(plan.worktree_guard.active, false);
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+// ---- docs_repo: the plan states the docs-repo worktree facts and hands the guard over ------------
+
+function docsFixture() {
+  const w = world();
+  const fx = makeFixture({ docsPath: "docs-site" });
+  mkdirSync(join(fx.clone, ".sdlc"), { recursive: true });
+  writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), "docs_repo:\n  path: docs-site\n");
+  writeFileSync(join(fx.clone, "marker.txt"), "detect me\n");
+  fx.git(fx.clone, "add", "marker.txt");
+  fx.git(fx.clone, "commit", "-q", "-m", "chore: marker");
+  const wt = join(fx.clone, ".worktrees", "feat-x");
+  fx.git(fx.clone, "worktree", "add", "--no-track", wt, "-b", "feat-x", "main");
+  const common = join(fx.clone, ".git");
+  const state = (over = {}) => writeState(common, "feat-x", { branch: "feat-x", stage: "in-progress", worktree: wt, docs_path: "docs-site", runs: [], history: [], ...over });
+  const plan = (cwd, args = "") => resolvePlan({ cwd, args, env: w.env });
+  const done = () => { fx.cleanup(); rmSync(w.dir, { recursive: true, force: true }); };
+  return { fx, wt, w, state, plan, done };
+}
+
+test("a managed worktree reports docs_repo.managed and keeps the guard (inactive with a plain docs/plans)", () => {
+  const d = docsFixture();
+  try {
+    d.state();
+    const { plan, halt, prints } = d.plan(d.wt);
+    assert.equal(halt, null);
+    const dr = plan.docs_repo;
+    assert.equal(dr.enabled, true);
+    assert.equal(dr.path, "docs-site");
+    assert.equal(dr.branch, "feat-x");
+    assert.equal(dr.stage, "in-progress");
+    assert.equal(dr.worktree, realpathSync(d.wt));
+    assert.equal(dr.managed, true);
+    assert.equal(dr.in_main_checkout, false);
+    assert.equal(dr.worktrees_dir, ".worktrees");
+    assert.deepEqual(dr.can_start_run, { ok: true });
+    assert.ok(dr.rules.includes(`${realpathSync(d.wt)}/docs-site`) && dr.rules.includes(`git -C "${realpathSync(d.wt)}" add -A -- . ':(exclude)docs-site'`) && dr.rules.includes("docs: <slug>"), dr.rules);
+    assert.match(dr.rules, /never push the docs branch/);
+    assert.match(dr.rules, /origin\/main/);
+    assert.match(dr.rules, /code base branch: origin\/main/);
+    assert.equal(dr.plans_ignored, true);
+    assert.equal(dr.plans_tracked, false);
+    assert.equal(dr.state_worktree, null);
+    assert.equal(plan.worktree_guard.active, false);
+    assert.ok(prints.some((l) => /^📚 Docs repo: docs-site · branch feat-x · stage in-progress · managed worktree$/.test(l)), prints.join("\n"));
+  } finally { d.done(); }
+});
+
+test("docs_repo is null and the guard unchanged when docs_repo is not configured", () => {
+  const w = world();
+  try {
+    const { plan } = resolvePlan({ cwd: w.proj, args: "", env: w.env });
+    assert.equal(plan.docs_repo, null);
+    assert.equal(plan.worktree_guard.active, false);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("a project without docs_repo sees no docs_repo lines, even with a malformed sdlc.local.yaml (R71 M7)", () => {
+  const w = world();
+  try {
+    const clean = resolvePlan({ cwd: w.proj, args: "", env: w.env });
+    assert.equal(clean.plan.docs_repo, null);
+    assert.ok(!clean.prints.some((l) => l.startsWith("📚") || l.includes("docs_repo")), clean.prints.join("\n"));
+    mkdirSync(join(w.proj, ".sdlc"), { recursive: true });
+    writeFileSync(join(w.proj, ".sdlc", "sdlc.local.yaml"), "cost_cap: [oops\n");
+    const bad = resolvePlan({ cwd: w.proj, args: "", env: w.env });
+    assert.ok(bad.prints.some((l) => l.startsWith("⚠️ Failed to parse .sdlc/sdlc.local.yaml")), bad.prints.join("\n"));
+    assert.ok(!bad.prints.some((l) => l.startsWith("📚") || l.includes("WARN: docs_repo")), bad.prints.join("\n"));
+    assert.equal(bad.plan.docs_repo, null);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("a docs_repo project with a yaml typo keeps exactly one docs_repo parse warning (R72 N2)", () => {
+  const w = world();
+  try {
+    mkdirSync(join(w.proj, ".sdlc"), { recursive: true });
+    writeFileSync(join(w.proj, ".sdlc", "sdlc.local.yaml"), "docs_repo:\n  path: docs-site\ncost_cap: [oops\n");
+    const { plan, prints } = resolvePlan({ cwd: w.proj, args: "", env: w.env });
+    assert.equal(plan.docs_repo, null);
+    assert.ok(prints.some((l) => l.startsWith("⚠️ Failed to parse .sdlc/sdlc.local.yaml")), prints.join("\n"));
+    assert.equal(prints.filter((l) => /^WARN: docs_repo: .*could not be parsed.*docs_repo disabled/.test(l)).length, 1, prints.join("\n"));
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("a disabled docs_repo config surfaces its warnings as plan WARN lines", () => {
+  const w = world();
+  try {
+    mkdirSync(join(w.proj, ".sdlc"), { recursive: true });
+    writeFileSync(join(w.proj, ".sdlc", "sdlc.local.yaml"), "docs_repo:\n  path: docs/plans\n");
+    const { plan, prints } = resolvePlan({ cwd: w.proj, args: "", env: w.env });
+    assert.equal(plan.docs_repo, null);
+    assert.ok(prints.some((l) => /^WARN: docs_repo: .*overlaps docs\/plans/.test(l)), prints.join("\n"));
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("a past-the-point-of-no-return stage reports can_start_run.ok false", () => {
+  const d = docsFixture();
+  try {
+    d.state({ stage: "docs-pushed" });
+    const dr = d.plan(d.wt, "--dry-run").plan.docs_repo;
+    assert.equal(dr.stage, "docs-pushed");
+    assert.equal(dr.can_start_run.ok, false);
+    assert.match(dr.can_start_run.reason, /point of no return/);
+    assert.equal(dr.managed, true);
+  } finally { d.done(); }
+});
+
+test("an unmanaged non-main worktree is reported unmanaged so the orchestrator can adopt it", () => {
+  const d = docsFixture();
+  try {
+    const dr = d.plan(d.wt).plan.docs_repo;
+    assert.equal(dr.managed, false);
+    assert.equal(dr.stage, null);
+    assert.equal(dr.in_main_checkout, false);
+    assert.deepEqual(dr.can_start_run, { ok: true });
+    d.state({ worktree: join(d.fx.clone, ".worktrees", "elsewhere") });
+    assert.equal(d.plan(d.wt, "--dry-run").plan.docs_repo.managed, false, "state pointing at another worktree is not ours");
+    d.state({ stage: "cleaned" });
+    const cleaned = d.plan(d.wt).plan.docs_repo;
+    assert.equal(cleaned.managed, false, "a cleaned state is not live");
+    assert.equal(cleaned.state_worktree, null, "a cleaned state records no competing worktree");
+  } finally { d.done(); }
+});
+
+test("docs_repo.worktrees_dir carries the configured directory", () => {
+  const d = docsFixture();
+  try {
+    writeFileSync(join(d.fx.clone, ".sdlc", "sdlc.local.yaml"), "docs_repo:\n  path: docs-site\nworktrees_dir: wt/tasks\n");
+    assert.equal(d.plan(d.fx.clone, "--dry-run").plan.docs_repo.worktrees_dir, "wt/tasks");
+  } finally { d.done(); }
+});
+
+test("the main checkout reports in_main_checkout and is never managed; detached HEAD has no branch", () => {
+  const d = docsFixture();
+  try {
+    const main = d.plan(d.fx.clone, "--dry-run").plan.docs_repo;
+    assert.equal(main.in_main_checkout, true);
+    assert.equal(main.managed, false);
+    d.fx.git(d.wt, "checkout", "-q", "--detach");
+    const det = d.plan(d.wt, "--dry-run").plan.docs_repo;
+    assert.equal(det.branch, null);
+    assert.equal(det.managed, false);
+  } finally { d.done(); }
+});
+
+test("an unreadable land state degrades to a refusal, never a throw", () => {
+  const d = docsFixture();
+  try {
+    d.state();
+    writeFileSync(join(d.fx.clone, ".git", "sdlc", "land", "feat-x.json"), "{not json");
+    const { plan, prints } = d.plan(d.wt, "--dry-run");
+    assert.equal(plan.docs_repo.enabled, true);
+    assert.equal(plan.docs_repo.managed, false);
+    assert.equal(plan.docs_repo.can_start_run.ok, false);
+    assert.match(plan.docs_repo.can_start_run.reason, /land state/);
+    assert.ok(prints.some((l) => /^WARN: docs_repo: .*land state/.test(l)));
+  } finally { d.done(); }
+});
+
+// ---- docs_repo start HALTs: pure plan checks in the resolver's halt channel (R69 M2, I2) -------------
+
+test("docs_repo in the main checkout halts with the setup command and the real path to continue in", () => {
+  const d = docsFixture();
+  try {
+    const { plan, halt } = d.plan(d.fx.clone, "Add dark mode");
+    assert.equal(plan, null);
+    assert.match(halt, /^⛔ docs_repo: runs happen in a task worktree, not the main checkout\./);
+    assert.ok(halt.includes("/sdlc:land setup feat/add-dark-mode"), halt);
+    assert.ok(halt.includes(join(realpathSync(d.fx.clone), ".worktrees", "feat-add-dark-mode")), halt);
+  } finally { d.done(); }
+});
+
+test("docs_repo on a detached HEAD halts", () => {
+  const d = docsFixture();
+  try {
+    d.fx.git(d.wt, "checkout", "-q", "--detach");
+    const { plan, halt } = d.plan(d.wt, "Add dark mode");
+    assert.equal(plan, null);
+    assert.match(halt, /^⛔ docs_repo: detached HEAD — check out a branch, then re-run\.$/);
+  } finally { d.done(); }
+});
+
+test("docs_repo halts when the land state refuses a new run, naming the status command", () => {
+  const d = docsFixture();
+  try {
+    d.state({ stage: "docs-pushed" });
+    const { plan, halt } = d.plan(d.wt, "Add dark mode");
+    assert.equal(plan, null);
+    assert.match(halt, /^⛔ docs_repo: cannot start a run on feat-x: .*point of no return/);
+    assert.ok(halt.includes("Check: /sdlc:land status feat-x"), halt);
+  } finally { d.done(); }
+});
+
+test("docs_repo halts on an active worktree guard (D31) and never hands the guard over", () => {
+  const d = docsFixture();
+  try {
+    const hw = join(d.fx.clone, ".claude", "worktrees", "feat-y");
+    d.fx.git(d.fx.clone, "worktree", "add", "--no-track", hw, "-b", "feat-y", "main");
+    mkdirSync(join(d.fx.clone, "docs", "plans"), { recursive: true });
+    mkdirSync(join(hw, "docs"), { recursive: true });
+    symlinkSync(join(d.fx.clone, "docs", "plans"), join(hw, "docs", "plans"));
+    writeState(join(d.fx.clone, ".git"), "feat-y", { branch: "feat-y", stage: "in-progress", worktree: hw, docs_path: "docs-site", runs: [], history: [] });
+    const { plan, halt } = d.plan(hw, "Add dark mode");
+    assert.equal(plan, null);
+    assert.match(halt, /^⛔ docs_repo: docs\/plans must be a plain git-ignored directory in the task worktree \(D31\)/);
+    const dry = d.plan(hw, "--dry-run");
+    assert.equal(dry.halt, null);
+    assert.equal(dry.plan.worktree_guard.active, true);
+    assert.equal(dry.plan.docs_repo.managed, true);
+  } finally { d.done(); }
+});
+
+test("docs_repo halts on a symlinked docs/plans in any task worktree, not only a harness one (D31)", () => {
+  const d = docsFixture();
+  try {
+    d.state();
+    mkdirSync(join(d.fx.clone, "docs", "plans"), { recursive: true });
+    mkdirSync(join(d.wt, "docs"), { recursive: true });
+    symlinkSync(join(d.fx.clone, "docs", "plans"), join(d.wt, "docs", "plans"));
+    const { plan, halt } = d.plan(d.wt, "Add dark mode");
+    assert.equal(plan, null);
+    assert.match(halt, /^⛔ docs_repo: docs\/plans must be a plain git-ignored directory in the task worktree \(D31\)/);
+    assert.ok(halt.includes(realpathSync(join(d.fx.clone, "docs", "plans"))), halt);
+    assert.match(halt, /Replace the docs\/plans link with a plain directory/);
+    assert.doesNotMatch(halt, /sdlc:doctor/);
+    const dry = d.plan(d.wt, "--dry-run");
+    assert.equal(dry.halt, null);
+    assert.equal(dry.plan.worktree_guard.active, false, "the harness guard is untouched outside .claude/worktrees/");
+    assert.equal(dry.plan.docs_repo.plans_outside, realpathSync(join(d.fx.clone, "docs", "plans")));
+    rmSync(join(d.wt, "docs", "plans"));
+    symlinkSync(join(d.wt, "plans-real"), join(d.wt, "docs", "plans"));
+    mkdirSync(join(d.wt, "plans-real"));
+    assert.match(d.plan(d.wt, "Add dark mode").halt ?? "", /\(D31\)/, "a symlink is refused even when it points inside the worktree");
+    rmSync(join(d.wt, "docs", "plans"));
+    mkdirSync(join(d.wt, "docs", "plans"));
+    const plain = d.plan(d.wt, "Add dark mode");
+    assert.equal(plain.halt, null);
+    assert.equal(plain.plan.docs_repo.plans_outside, null);
+  } finally { d.done(); }
+});
+
+test("a git-tracked docs/plans (the legacy committed symlink, D36) halts pointing to /sdlc:doctor", () => {
+  const d = docsFixture();
+  try {
+    d.state();
+    mkdirSync(join(d.fx.clone, "docs", "plans"), { recursive: true });
+    mkdirSync(join(d.wt, "docs"), { recursive: true });
+    symlinkSync(join(d.fx.clone, "docs", "plans"), join(d.wt, "docs", "plans"));
+    d.fx.git(d.wt, "add", "docs/plans");
+    d.fx.git(d.wt, "commit", "-q", "-m", "legacy: committed docs/plans symlink");
+    const { plan, halt } = d.plan(d.wt, "Add dark mode");
+    assert.equal(plan, null);
+    assert.match(halt, /\(D31\)/);
+    assert.match(halt, /tracked by git/);
+    assert.match(halt, /\/sdlc:doctor/);
+  } finally { d.done(); }
+});
+
+test("docs_repo halts when docs/plans is not git-ignored on the worktree's branch (R71 I1)", () => {
+  const d = docsFixture();
+  try {
+    d.state();
+    writeFileSync(join(d.wt, ".gitignore"), ".worktrees/\n");
+    const { plan, halt } = d.plan(d.wt, "Add dark mode");
+    assert.equal(plan, null);
+    assert.match(halt, /^⛔ docs_repo: add \/docs\/plans\/ to \.gitignore on feat-x \(D31\)/);
+    const dry = d.plan(d.wt, "--dry-run");
+    assert.equal(dry.halt, null);
+    assert.equal(dry.plan.docs_repo.plans_ignored, false);
+  } finally { d.done(); }
+});
+
+test("docs_repo halts when run records under docs/plans are tracked on the branch, even if ignored (R72)", () => {
+  const d = docsFixture();
+  try {
+    d.state();
+    mkdirSync(join(d.wt, "docs", "plans", "old-run"), { recursive: true });
+    writeFileSync(join(d.wt, "docs", "plans", "old-run", "_brief.md"), "old\n");
+    d.fx.git(d.wt, "add", "-f", "docs/plans/old-run/_brief.md");
+    d.fx.git(d.wt, "commit", "-q", "-m", "legacy: tracked run record");
+    const { plan, halt } = d.plan(d.wt, "Add dark mode");
+    assert.equal(plan, null);
+    assert.match(halt, /^⛔ docs_repo: docs\/plans is tracked by git on feat-x \(D31\)/);
+    assert.ok(halt.includes("git rm -r --cached docs/plans") && halt.includes("/sdlc:doctor"), halt);
+    const dry = d.plan(d.wt, "--dry-run");
+    assert.equal(dry.halt, null);
+    assert.equal(dry.plan.docs_repo.plans_tracked, true);
+    assert.equal(dry.plan.docs_repo.plans_ignored, true);
+  } finally { d.done(); }
+});
+
+test("docs_repo halts when the branch's live state records another worktree (R71 M4)", () => {
+  const d = docsFixture();
+  try {
+    const elsewhere = join(d.fx.clone, ".worktrees", "elsewhere");
+    d.state({ worktree: elsewhere });
+    const { plan, halt } = d.plan(d.wt, "Add dark mode");
+    assert.equal(plan, null);
+    assert.equal(halt, `⛔ docs_repo: state for feat-x records worktree ${elsewhere}; /sdlc:land status feat-x`);
+    assert.equal(d.plan(d.wt, "--dry-run").plan.docs_repo.state_worktree, elsewhere);
+  } finally { d.done(); }
+});
+
+test("a block-policy dependency is reported before a docs_repo start halt", () => {
+  const d = docsFixture();
+  try {
+    write(join(d.w.plug, "runtime-dependencies.json"), { dependencies: [
+      { name: "missing-plugin", policy: "block", skills_used: ["missing-plugin:skill"], install_command: ["/plugin install missing-plugin"] },
+    ] });
+    const r = d.plan(d.fx.clone, "Add dark mode");
+    assert.equal(r.deps_abort, true);
+    assert.ok(r.halt && !r.halt.includes("⛔ docs_repo"), r.halt);
+  } finally { d.done(); }
+});
+
+test("--dry-run skips every docs_repo start halt", () => {
+  const d = docsFixture();
+  try {
+    const { plan, halt } = d.plan(d.fx.clone, "--dry-run Add dark mode");
+    assert.equal(halt, null);
+    assert.equal(plan.docs_repo.in_main_checkout, true);
+  } finally { d.done(); }
+});
+
+test("a fresh unmanaged worktree on a branch does not halt: the orchestrator adopts it", () => {
+  const d = docsFixture();
+  try {
+    const { plan, halt } = d.plan(d.wt, "Add dark mode");
+    assert.equal(halt, null);
+    assert.equal(plan.docs_repo.managed, false);
+  } finally { d.done(); }
 });
 
 test("config left in the pre-rename location is reported, not read", () => {

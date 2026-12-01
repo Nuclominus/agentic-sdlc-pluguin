@@ -360,6 +360,45 @@ test("same-stage re-mark merges --run", async () => {
   assert.deepEqual(readState(common(), "rr").runs, ["z"]);
 });
 
+test("a docs-phase re-mark at or behind the current pre-landing stage is a no-op that records run and pr (R69 I1)", async () => {
+  await setup(["re"]);
+  await mark(["re", "in-progress", "--run", "a"]);
+  await mark(["re", "docs-committed"]);
+  await mark(["re", "pr-open", "--pr", "https://github.com/o/r/pull/7"]);
+  const n = readState(common(), "re").history.length;
+  let r = await mark(["re", "docs-committed", "--run", "b"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "pr-open");
+  let st = readState(common(), "re");
+  assert.equal(st.stage, "pr-open");
+  assert.deepEqual(st.runs, ["a", "b"]);
+  assert.equal(st.history.length, n);
+  assert.equal((await mark(["re", "awaiting-decision"])).code, 0);
+  r = await mark(["re", "docs-committed"]);
+  assert.equal(r.code, 0, r.text);
+  r = await mark(["re", "pr-open", "--pr", "https://github.com/o/r/pull/8"]);
+  assert.equal(r.code, 0, r.text);
+  st = readState(common(), "re");
+  assert.equal(st.stage, "awaiting-decision");
+  assert.deepEqual(st.pr, { url: "https://github.com/o/r/pull/8", number: 8 });
+  assert.equal(st.history.length, n + 1);
+  assert.equal((await mark(["re", "awaiting-decision"])).code, 0);
+  r = await mark(["re", "in-progress", "--run", "c"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(readState(common(), "re").stage, "in-progress", "in-progress stays a real move back");
+});
+
+test("a docs-phase mark is not swallowed outside the pre-landing stages", async () => {
+  await setup(["nl"]);
+  let r = await mark(["nl", "pr-open"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /illegal transition setup -> pr-open/);
+  writeState(common(), "nl", { ...readState(common(), "nl"), stage: "docs-pushed" });
+  r = await mark(["nl", "docs-committed"]);
+  assert.equal(r.code, 1);
+  assert.equal(readState(common(), "nl").stage, "docs-pushed");
+});
+
 test("adopt unsets an upstream pointing at base or docs main, warns, leaves others", async () => {
   const a = join(fx.root, "up-a");
   fx.git(fx.clone, "worktree", "add", a, "-b", "up-a", "origin/main");

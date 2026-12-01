@@ -1,3 +1,0 @@
-# Sets no knob on purpose: every value falls back to the recipe, then the built-in default (ADR-0045).
-name: standard
-description: Today's hand-off rules — review blocks on Critical and Important, one remediation pass, QA reports and continues.

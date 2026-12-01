@@ -1,8 +1,8 @@
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve, join } from "node:path";
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, cpSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, cpSync, chmodSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { resolveHost, hasTranscriptCost, readHostDeclaration } from "../../../plugins/sdlc/tools/resolve/host.mjs";
@@ -15,6 +15,27 @@ import { loadRegistry, lookupPricing } from "../../../plugins/sdlc/tools/usage/u
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const ANTIGRAVITY = loadHost(REPO, "antigravity");
+const MUTED = { skip: "Antigravity host muted (ADR-0046)" };
+
+// dist/ is no longer committed (ADR-0046), so the package-level tests run against a fresh
+// emission in a temp dir. Sources are read from REPO, which writeEmission cannot do.
+const EMIT_BASE = mkdtempSync(join(tmpdir(), "sdlc-emit-"));
+after(() => rmSync(EMIT_BASE, { recursive: true, force: true }));
+{
+  const plan = emitAll(REPO, ANTIGRAVITY);
+  for (const [rel, entry] of plan.outputs) {
+    const abs = join(EMIT_BASE, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    if (entry.kind === "copy") {
+      const from = join(REPO, entry.from);
+      writeFileSync(abs, readFileSync(from));
+      const mode = statSync(from).mode & 0o777;
+      if (mode & 0o111) chmodSync(abs, mode);
+    } else {
+      writeFileSync(abs, entry.content);
+    }
+  }
+}
 
 const agent = (fm) => `---\n${fm.join("\n")}\n---\n\nbody\n`;
 
@@ -318,7 +339,7 @@ test("every declared overlay anchor resolves in the live orchestrator", () => {
 test("the emitted orchestrator carries no Claude-only dispatch vocabulary", () => {
   // A live instruction naming a tool the host does not have is worse than no
   // instruction: the model can follow it.
-  const body = readFileSync(join(REPO, "dist", "antigravity", "plugins", "sdlc", "skills", "pipeline-orchestrator", "SKILL.md"), "utf8");
+  const body = readFileSync(join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc", "skills", "pipeline-orchestrator", "SKILL.md"), "utf8");
   assert.equal(/`Agent` tool/.test(body), false, "still tells the model to use the Agent tool");
   assert.equal(/subagent_type/.test(body), false, "still names the subagent_type parameter");
   assert.ok(body.includes("invoke_subagent"), "the host's own dispatch tool is not named");
@@ -342,7 +363,7 @@ test("an emitted package declares its host, so nothing has to guess", () => {
   // Env sniffing would be wrong in exactly the cases that matter — two packages
   // under one config dir, or a dev checkout run by hand — and a wrong answer
   // silently changes how cost is accounted.
-  const root = join(REPO, "dist", "antigravity", "plugins", "sdlc");
+  const root = join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc");
   const h = resolveHost(root);
   assert.equal(h.host, "antigravity");
   assert.equal(h.declared, true);
@@ -373,7 +394,7 @@ test("an emitted package resolves its own root, never another host's install", (
   writeFileSync(join(project, "package.json"), '{"name":"x","version":"1.0.0"}\n');
   writeFileSync(join(project, ".sdlc-enable-vanilla"), "");
 
-  const cli = join(REPO, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
+  const cli = join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
   const out = execFileSync(process.execPath, [cli, "plan", "--json", "add a thing"], {
     cwd: project,
     encoding: "utf8",
@@ -409,7 +430,7 @@ test("an emitted package finds its own recipes", () => {
   const project = mkdtempSync(join(tmpdir(), "sdlc-recipes-"));
   try {
     writeFileSync(join(project, "package.json"), '{"name":"x","version":"1.0.0"}\n');
-    const cli = join(REPO, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
+    const cli = join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
     const env = { ...process.env, HOME: home };
     delete env.GEMINI_CONFIG_DIR;
     const r = JSON.parse(execFileSync(process.execPath, [cli, "plan", "--json", "add a thing"], {
@@ -428,10 +449,16 @@ test("an emitted package finds its own recipes", () => {
 
 // ---------------------------------------------------------------- check
 
-test("the committed dist/ is in sync with the SSOT", () => {
+test("the committed dist/ is in sync with the SSOT", MUTED, () => {
   const r = checkHost(REPO, ANTIGRAVITY);
   assert.deepEqual(r.errors, []);
   assert.ok(r.ok);
+});
+
+test("the dormant emitter still renders the live tree without errors", () => {
+  const r = emitAll(REPO, ANTIGRAVITY);
+  assert.deepEqual(r.errors, []);
+  assert.ok(r.outputs.size > 0);
 });
 
 test("every host descriptor on disk is loadable and declares a model map", () => {
@@ -449,7 +476,7 @@ test("the emitted package keeps the plugin manifest byte-identical", () => {
   // The manifest MOVES; it is not rewritten. If a host ever needs a different
   // manifest shape, that becomes a rewrite entry and this test should fail.
   const src = readFileSync(join(REPO, "plugins", "sdlc", ".claude-plugin", "plugin.json"), "utf8");
-  const out = readFileSync(join(REPO, "dist", "antigravity", "plugins", "sdlc", "plugin.json"), "utf8");
+  const out = readFileSync(join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc", "plugin.json"), "utf8");
   assert.equal(out, src);
 });
 
@@ -470,7 +497,7 @@ test("project skills come from the host's directory, not Claude Code's", async (
       writeFileSync(join(project, ...dir.split("/"), name, "SKILL.md"), `---\nname: ${name}\n---\nx\n`);
     }
 
-    const pkg = join(REPO, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve");
+    const pkg = join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve");
     const { resolveRoots } = await import(pathToFileURL(join(pkg, "roots.mjs")).href);
     const { enumerateSkills } = await import(pathToFileURL(join(pkg, "deps.mjs")).href);
 
@@ -530,7 +557,7 @@ test("a third-party plugin with no manifest still contributes its skills", () =>
     }));
     writeFileSync(join(project, ".probe-marker"), "");
 
-    const cli = join(REPO, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
+    const cli = join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
     const env = { ...process.env, HOME: home };
     delete env.GEMINI_CONFIG_DIR;
     const r = JSON.parse(execFileSync(process.execPath, [cli, "plan", "--json", "add a thing"], {
@@ -565,7 +592,7 @@ test("a project tier override is reported inert, not previewed as active", () =>
     writeFileSync(join(project, ".sdlc", "model.local.json"),
       JSON.stringify({ default: "opus", agents: { "document-writer": "haiku" } }));
 
-    const cli = join(REPO, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
+    const cli = join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
     const env = { ...process.env, HOME: home };
     delete env.GEMINI_CONFIG_DIR;
     const r = JSON.parse(execFileSync(process.execPath, [cli, "plan", "--json", "add a thing"], {
@@ -591,7 +618,7 @@ test("a project tier override is reported inert, not previewed as active", () =>
 
 test("the host declaration carries whether a dispatch can name a model", () => {
   const decl = JSON.parse(readFileSync(
-    join(REPO, "dist", "antigravity", "plugins", "sdlc", "config", "host.json"), "utf8"));
+    join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc", "config", "host.json"), "utf8"));
   assert.equal(decl.model_arg, false);
   // Absence must read as "capable": that is what every package built before this
   // field existed was built for, and a missing key must not silently disable a
@@ -668,7 +695,7 @@ test("a declared host searches the env-named config dir AND the default", () => 
     writeFileSync(join(project, ".probe-marker"), "");
     writeFileSync(join(project, "package.json"), '{"name":"x","version":"1.0.0"}\n');
 
-    const cli = join(REPO, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
+    const cli = join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
     const r = JSON.parse(execFileSync(process.execPath, [cli, "plan", "--json", "add a thing"], {
       cwd: project,
       encoding: "utf8",
@@ -713,7 +740,7 @@ test("one plugin at two paths is reported, and the same path twice is not", () =
       writeFileSync(join(dir, "plugin.json"), '{"name":"probe-dep","version":"1.0.0"}\n');
     }
 
-    const cli = join(REPO, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
+    const cli = join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
     const env = { ...process.env, HOME: home };
     delete env.GEMINI_CONFIG_DIR;
     const r = JSON.parse(execFileSync(process.execPath, [cli, "plan", "--json", "add a thing"], {
@@ -767,7 +794,7 @@ test("the running package shadows an installed copy of itself", () => {
     ].join("\n"));
     writeFileSync(join(project, "package.json"), '{"name":"x","version":"1.0.0"}\n');
 
-    const cli = join(REPO, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
+    const cli = join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
     const env = { ...process.env, HOME: home };
     delete env.GEMINI_CONFIG_DIR;
     const r = JSON.parse(execFileSync(process.execPath, [cli, "plan", "--json", "add a thing"], {
@@ -789,7 +816,7 @@ test("with no env override the config dir reports the default, not the variable 
   const project = mkdtempSync(join(tmpdir(), "sdlc-cfgdir2-"));
   try {
     writeFileSync(join(project, "package.json"), '{"name":"x","version":"1.0.0"}\n');
-    const cli = join(REPO, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
+    const cli = join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc", "tools", "resolve", "cli.mjs");
     const env = { ...process.env, HOME: home };
     delete env.GEMINI_CONFIG_DIR;
     const r = JSON.parse(execFileSync(process.execPath, [cli, "plan", "--json", "add a thing"], {
@@ -869,7 +896,7 @@ test("a malformed host.json is one answer to every reader", () => {
 test("an emitted package with an unreadable host.json halts instead of running as Claude Code", () => {
   const dir = mkdtempSync(join(tmpdir(), "sdlc-badhost-"));
   try {
-    cpSync(join(REPO, "dist", "antigravity", "plugins", "sdlc"), join(dir, "sdlc"), { recursive: true });
+    cpSync(join(EMIT_BASE, "dist", "antigravity", "plugins", "sdlc"), join(dir, "sdlc"), { recursive: true });
     writeFileSync(join(dir, "sdlc", "config", "host.json"), '{"host": "antigravity",}\n');
     const project = join(dir, "project");
     mkdirSync(project);

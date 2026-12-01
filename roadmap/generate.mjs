@@ -26,6 +26,8 @@ const STATUS_TO_COL = {
   "in-review": "review",
   "in review": "review",
   "planned": "todo",
+  // A muted track is parked on purpose, not queued work (ADR-0046).
+  "muted": "done",
 };
 // Compound statuses ("landed, DoD unmeasured", "gated, leaning against", "measured, not decided")
 // resolve by their leading word: landed/shipped = in review until the DoD is measured; anything
