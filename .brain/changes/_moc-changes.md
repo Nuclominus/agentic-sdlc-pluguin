@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-02 | #297 | `docs` | — | [[changes/2026-12-02-PR-297-record-the-first-live-docs-repo-run]] |
 | 2026-12-02 | #295 | `test` | — | [[changes/2026-12-02-PR-295-fix-the-same-slug-archive-test-flake]] |
 | 2026-12-02 | #293 | `docs` | — | [[changes/2026-12-02-PR-293-full-review-for-docs-repo-worktrees]] |
 | 2026-12-02 | #289 | `feat` | — | [[changes/2026-12-02-PR-289-run-archive-in-the-docs-repo]] |
