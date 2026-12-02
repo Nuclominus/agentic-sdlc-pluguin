@@ -462,14 +462,16 @@ test("cleanup refuses uncommitted code or docs work and stays landed", async () 
 
 test("run records of two branches with the same slug are both preserved", async () => {
   const now = Math.floor(Date.now() / 1000);
+  const midnight = now - (now % 86400);
+  const date = new Date(midnight * 1000).toISOString().slice(0, 10);
   await setup(["feat/a"]);
-  sealedRun("feat/a", "same", "a\n", now - 120);
+  sealedRun("feat/a", "same", "a\n", midnight + 1);
   assert.equal((await abandon(["feat/a"])).code, 0);
   await setup(["feat/b"]);
-  sealedRun("feat/b", "same", "b\n", now - 60);
+  sealedRun("feat/b", "same", "b\n", midnight + 2);
   assert.equal((await abandon(["feat/b"])).code, 0);
-  assert.equal(onDocsMain(`sdlc/runs/${day()}-same/01-analysis.md`), "a");
-  assert.equal(onDocsMain(`sdlc/runs/${day()}-same.2/01-analysis.md`), "b");
+  assert.equal(onDocsMain(`sdlc/runs/${date}-same/01-analysis.md`), "a");
+  assert.equal(onDocsMain(`sdlc/runs/${date}-same.2/01-analysis.md`), "b");
 });
 
 test("cleanup refuses a detached code HEAD commit outside the base and the branch", async () => {
