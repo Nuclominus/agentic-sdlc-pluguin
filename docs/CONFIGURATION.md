@@ -230,7 +230,13 @@ Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
   its run is drained from the interim store, the file is kept under
   `.git/sdlc/runs-kept/<encodeURIComponent(branch)>/<slug>/` and the warning names that path), but
   when it ignores the archive directory, `run.md` or `_telemetry.json`, archive refuses and names
-  the rule (nothing is stashed: retrying cannot help until the rule changes).
+  the rule (nothing is stashed: retrying cannot help until the rule changes). Only the run being
+  archived is refused that way: a run waiting in the interim store that is blocked (an ignored
+  path, a symlinked target) stays there with its own warning and recorded error, and every other
+  run still archives.
+- An archived run's directory is `<date>-<slug>`, or `<date>-<slug>.<n>` for a different run with
+  the same slug and date; a second copy of the same run (same `started_at`) is reconciled into its
+  existing directory, never published twice.
 - A symlink committed in the docs repo on the way to the archive (for example `sdlc -> /elsewhere`)
   or as the journal note is refused, naming the symlink; nothing is written through it.
 - Unattended archives (`--quick`) give `git commit` 20 s: a commit hook or a signing prompt that

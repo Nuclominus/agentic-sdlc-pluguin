@@ -301,9 +301,13 @@ export function rollupWorkspace(root) {
     }
   }
   const local = runs.map((r) => ({ slug: r.slug, started: r.telemetry.started_at ?? null }));
+  const seen = new Set();
   for (const a of listArchivedRuns(root, { warn: (w) => warnings.push(w) })) {
     const same = local.some((l) => l.slug === a.slug && (l.started === null || a.started_at === null || l.started === a.started_at));
-    if (!same) runs.push({ slug: a.slug, telemetry: a.telemetry });
+    const key = a.started_at === null ? null : `${a.slug}\0${a.started_at}`;
+    if (same || (key !== null && seen.has(key))) continue;
+    if (key !== null) seen.add(key);
+    runs.push({ slug: a.slug, telemetry: a.telemetry });
   }
   const agg = computeRollup(runs);
   const text = renderRollupText(agg);

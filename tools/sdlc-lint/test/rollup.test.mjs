@@ -418,6 +418,16 @@ describe("archived runs from the docs repo", () => {
     }
   });
 
+  test("two archived copies of one run (same slug and started_at) count once", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, {
+      "2026-11-30-dd": { slug: "dd", started: "2026-11-30T10:00:00Z" },
+      "2026-11-30-dd.2": { slug: "dd", started: "2026-11-30T10:00:00Z" },
+      "2026-11-30-dd.3": { slug: "dd", started: "2026-11-30T11:00:00Z" },
+    });
+    assert.equal(rollupWorkspace(fx.clone).agg.run_count, 2);
+  });
+
   test("a local run lacking started_at is not double counted with its archived copy", async () => {
     await setup(["feat/a"]);
     publishArchiveDirs(fx, { "2026-11-30-nd": { slug: "nd", started: "2026-11-30T10:00:00Z" } });

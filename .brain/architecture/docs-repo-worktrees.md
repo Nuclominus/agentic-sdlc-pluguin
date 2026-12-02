@@ -454,7 +454,10 @@ legacy run moved by `migrate-runs`, D36).
   written beside them, and exactly those files are staged without `-f`. Before any write,
   `git check-ignore -v` checks every file to place: when the docs repo ignores `run.md` or
   `_telemetry.json` (the directory itself included), archive refuses naming the rule and does not
-  stash (a deferral would loop forever, and a partial copy without telemetry used to spawn
+  stash (only the caller's own run refuses the call: a blocked interim item, by an ignored path or
+  any placement error, is skipped with its own warning, left in the store and recorded in
+  `.last-error.json`, while the other runs archive; `check-ignore --stdin -z -v` keeps non-ASCII
+  names exact, R90) (a deferral would loop forever, and a partial copy without telemetry used to spawn
   `<slug>.2` dirs); any other ignored file is left out with a warning (R75, R83), and when it comes
   from an interim copy it is moved to `<git-common-dir>/sdlc/runs-kept/<branch-key>/<run>/` before
   the copy is removed (not counted by `archive-pending`, R87). Every path component from the docs
@@ -482,7 +485,12 @@ legacy run moved by `migrate-runs`, D36).
   target is used only when it is provably the same run: `run.md`'s `started_at` (else the archived
   telemetry's) equals the source telemetry's `started_at` (else its `.checkpoint/_started_at`
   anchor as ISO, which is then written to `run.md`); a different or unknown start goes to
-  `<date>-<slug>.<n>`. A re-archive never moves a `landed`/`abandoned`/`migrated` status back to
+  `<date>-<slug>.<n>`. The target is named from the run's slug, never the interim store name, and
+  every `<date>-<slug>[.n]` sibling is searched for the same `started_at` first, so a `<slug>.2`
+  interim copy of a run already archived reconciles into its directory; stash identity uses the
+  same order (telemetry `started_at`, else the anchor), and `/sdlc:report` counts archived copies
+  with the same slug and `started_at` once (R90). Dated dirs and files that are symlinks are never
+  read or written by placement or a status flip. A re-archive never moves a `landed`/`abandoned`/`migrated` status back to
   `sealed`.
 - **Status.** `run.md` starts `sealed`. `land` (after cleanup) and `abandon` call `setRunStatus`
   for the state's `runs`, which rewrites the `status:` line of the branch's archived runs in one

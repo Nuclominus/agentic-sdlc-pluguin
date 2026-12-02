@@ -434,7 +434,7 @@ test("a dotted slug is not mistaken for a stash suffix", async () => {
   assert.equal(fm.slug, "upgrade-1.2");
   assert.equal(fm.status, "abandoned");
   assert.equal(frontmatter(onMain("sdlc/runs/2026-11-01-rr/run.md")).slug, "rr");
-  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-02-rr.2/run.md")).slug, "rr");
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-02-rr/run.md")).slug, "rr");
 });
 
 test("the next archive retries a status flip that did not happen", async () => {
@@ -872,4 +872,69 @@ test("without a publish record, a changed file is kept under runs-kept, never dr
   const [f] = doctorChecks(fx.clone).filter((x) => x.id === "archive-kept");
   assert.match(f.message, /1 file/);
   assert.ok(f.message.includes(join(common(), "sdlc", "runs-kept")));
+});
+
+test("an interim run whose archive path is ignored waits on its own; an unrelated run still archives", async () => {
+  ignoreOnDocsMain("*private*\n");
+  await setup(["feat/bl"]);
+  const blocked = sealedRun("feat/bl", "add-private-notes");
+  stashRun(common(), "feat/bl", "add-private-notes", blocked);
+  await setup(["feat/ok"]);
+  sealedRun("feat/ok", "ok1");
+  const r = await archive(["ok1"], wtOf("feat/ok"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.deferred, false);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-ok1/run.md"));
+  assert.ok(r.result.warnings.some((w) => /add-private-notes/.test(w) && /runs_archive/.test(w) && !/docs_repo\.runs_archive/.test(w)), r.result.warnings.join("\n"));
+  assert.ok(existsSync(interim("feat/bl", "add-private-notes")));
+  assert.match(JSON.parse(readFileSync(join(common(), "sdlc", "runs", ".last-error.json"), "utf8")).error, /add-private-notes/);
+  const drain = await archive([], fx.clone);
+  assert.equal(drain.code, 0, drain.text);
+  assert.ok(existsSync(interim("feat/bl", "add-private-notes")));
+});
+
+test("an ignored artifact with a non-ASCII name is detected and left out; the run still archives", async () => {
+  ignoreOnDocsMain("notes-*.md\n");
+  await setup(["feat/na"]);
+  const dir = sealedRun("feat/na", "na");
+  writeFileSync(join(dir, "notes-ü.md"), "umlaut\n");
+  const r = await archive(["na"], wtOf("feat/na"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.deferred, false, r.text);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-na/run.md"));
+  assert.ok(r.result.warnings.some((w) => w.includes("notes-ü.md")), r.result.warnings.join("\n"));
+});
+
+test("a <slug>.2 interim copy of a run already archived from its worktree reconciles into the same archived dir", async () => {
+  const b = "feat/dd";
+  await setup([b]);
+  const dir = sealedRun(b, "dd");
+  assert.equal((await archive(["dd"], wtOf(b))).code, 0);
+  const store = join(common(), "sdlc", "runs", stateKey(b));
+  mkdirSync(join(store, "dd"), { recursive: true });
+  writeFileSync(join(store, "dd", "_telemetry.json"), JSON.stringify({ task_slug: "dd", started_at: "2026-11-01T00:00:00Z" }));
+  stashRun(common(), b, "dd", dir);
+  assert.ok(existsSync(join(store, "dd.2")));
+  const r = await archive([], fx.clone);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(hasOnMain("sdlc/runs/2026-11-30-dd.2/run.md"), false);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-01-dd/run.md"));
+});
+
+test("a symlinked dated run dir is never read or written by a status flip", async () => {
+  const b = "feat/sf";
+  await setup([b]);
+  assert.equal((await mark([b, "in-progress", "--run", "sf"])).code, 0);
+  sealedRun(b, "sf");
+  assert.equal((await archive(["sf"], wtOf(b))).code, 0);
+  const outside = join(fx.root, "outside-run");
+  mkdirSync(outside);
+  const body = `---\nslug: "sf"\nbranch: ${JSON.stringify(b)}\nstatus: sealed\nstarted_at: "2026-11-30T10:00:00Z"\n---\n`;
+  writeFileSync(join(outside, "run.md"), body);
+  symlinkOnDocsMain("sdlc/runs/2026-11-29-sf", outside);
+  writeState(common(), b, { ...readState(common(), b), stage: "abandoned" });
+  const r = await archive([], fx.clone);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(readFileSync(join(outside, "run.md"), "utf8"), body);
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-sf/run.md")).status, "abandoned");
 });

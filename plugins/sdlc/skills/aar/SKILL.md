@@ -25,8 +25,10 @@ the measurement; you apply only what the user approves.
 3. Set `RUN_DIR` to the absolute path of `docs/plans/{slug}` under the project root (the
    directory this command runs in), e.g. `$(pwd)/docs/plans/{slug}`. For an archived run it may
    not exist: create it with `mkdir -p "{RUN_DIR}"`. Step 5 writes the review there, and the
-   report states that absolute path. (In docs_repo mode `docs/plans` is git-ignored, so the
-   review stays local; it is not added to the archive.)
+   report states that absolute path. (In docs_repo mode `docs/plans` is git-ignored, so git never
+   commits it there; for a local run the run archive publishes `_aar.md` with the run's other
+   files on its next archive, at the latest when its branch is landed or abandoned. A review
+   written into a newly created `RUN_DIR` of an archived-only run stays local.)
 
 ## Step 2 — Resolve the transcript
 

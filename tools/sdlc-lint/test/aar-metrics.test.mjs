@@ -213,4 +213,6 @@ test("the aar skill falls back to the archived run and writes _aar.md to a state
   assert.match(step1, /absolute/);
   assert.match(step1, /mkdir -p/);
   assert.match(skill, /`\{RUN_DIR\}\/_aar\.md`/);
+  assert.doesNotMatch(skill, /not added to the archive/);
+  assert.match(step1, /archive[^.]*_aar\.md|_aar\.md[^.]*archive/);
 });

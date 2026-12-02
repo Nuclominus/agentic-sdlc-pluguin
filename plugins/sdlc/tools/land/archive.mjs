@@ -1,5 +1,6 @@
 import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext, NON_INTERACTIVE, NON_INTERACTIVE_CLONE } from "./git.mjs";
@@ -151,12 +152,36 @@ function journalNote(runsArchive) {
 }
 
 const startedOf = (v) => (typeof v === "string" && v ? v : null);
+const lexists = (p) => {
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const plainFile = (p) => {
+  try {
+    return lstatSync(p).isFile();
+  } catch {
+    return false;
+  }
+};
+const readPlain = (p) => (plainFile(p) ? readText(p) : null);
+const readPlainJson = (p) => {
+  const t = readPlain(p);
+  try {
+    return t === null ? null : JSON.parse(t);
+  } catch {
+    return null;
+  }
+};
 const anchorIso = (dir) => {
   const n = Number(readText(join(dir, ".checkpoint", "_started_at"))?.trim());
   return Number.isFinite(n) && n > 0 ? new Date(n * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : null;
 };
 const sourceId = (dir) => startedOf(readJson(join(dir, "_telemetry.json"))?.started_at) ?? anchorIso(dir);
-const archivedId = (dir) => frontmatterOf(readText(join(dir, "run.md")))?.started_at ?? sourceId(dir);
+const archivedId = (dir) => frontmatterOf(readPlain(join(dir, "run.md")))?.started_at ?? startedOf(readPlainJson(join(dir, "_telemetry.json"))?.started_at);
 
 // An archived copy is the same run only when both carry the same started_at.
 const sameArchivedRun = (dest, src) => {
@@ -164,19 +189,10 @@ const sameArchivedRun = (dest, src) => {
   return a !== null && a === sourceId(src);
 };
 
-function runIds(a, b) {
-  const anchor = (d) => readText(join(d, ".checkpoint", "_started_at"))?.trim() || null;
-  const started = (d) => readJson(join(d, "_telemetry.json"))?.started_at ?? null;
-  const [aa, ba] = [anchor(a), anchor(b)];
-  if (aa && ba) return [aa, ba];
-  const [as, bs] = [started(a), started(b)];
-  return as && bs ? [as, bs] : null;
-}
-
 // Unknown identity counts as a different run: a copy is never overwritten on a guess.
 const sameRun = (a, b) => {
-  const ids = runIds(a, b);
-  return ids !== null && ids[0] === ids[1];
+  const id = sourceId(a);
+  return id !== null && id === sourceId(b);
 };
 
 function sweepLeftovers(dir) {
@@ -276,15 +292,15 @@ function interimItems(commonDir) {
 }
 
 export function ignoreRules(repo, paths) {
-  const r = runGit(["check-ignore", "-v", "--", ...paths], { cwd: repo });
   const out = new Map();
-  if (r.code !== 0) return out;
-  for (const line of r.stdout.split("\n")) {
-    const tab = line.indexOf("\t");
-    if (tab < 0) continue;
-    const rule = line.slice(0, tab);
-    if (/^[^:]*:\d+:!/.test(rule)) continue;
-    out.set(line.slice(tab + 1), rule);
+  if (!paths.length) return out;
+  const r = spawnSync("git", ["check-ignore", "--stdin", "-z", "-v"], { cwd: repo, input: `${paths.join("\0")}\0`, encoding: "utf8" });
+  if (r.error || r.status !== 0) return out;
+  const f = r.stdout.split("\0");
+  for (let i = 0; i + 3 < f.length; i += 4) {
+    const [source, line, pattern, path] = f.slice(i, i + 4);
+    if (!pattern || pattern.startsWith("!")) continue;
+    out.set(path, `${source}:${line}:${pattern}`);
   }
   return out;
 }
@@ -329,14 +345,21 @@ const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
 function placeRun(I, cfg, item, warnings) {
   const tel = readJson(join(item.src, "_telemetry.json")) ?? {};
   const date = runDate(item.src, tel);
-  const base = posix.join(cfg.runsArchive, `${date}-${item.name}`);
-  let rel = base;
-  const taken = (p) => isLink(p) || (existsSync(p) && !sameArchivedRun(p, item.src));
-  for (let n = 2; taken(join(I.docs, rel)); n += 1) rel = `${base}.${n}`;
+  const base = posix.join(cfg.runsArchive, `${date}-${item.slug}`);
+  const baseName = posix.basename(base);
+  let siblings = [];
+  try {
+    siblings = readdirSync(join(I.docs, cfg.runsArchive)).filter((d) => d === baseName || (d.startsWith(`${baseName}.`) && /^\d+$/.test(d.slice(baseName.length + 1))));
+  } catch {}
+  const same = siblings.sort((x, y) => x.localeCompare(y, "en", { numeric: true }))
+    .find((d) => !isLink(join(I.docs, cfg.runsArchive, d)) && sameArchivedRun(join(I.docs, cfg.runsArchive, d), item.src));
+  let rel = same ? posix.join(cfg.runsArchive, same) : base;
+  for (let n = 2; !same && lexists(join(I.docs, rel)); n += 1) rel = `${base}.${n}`;
+  guardPath(I.docs, rel);
   const dest = join(I.docs, rel);
   const existed = existsSync(dest);
   const reconcileOnly = existed && item.interim;
-  const prior = frontmatterOf(readText(join(dest, "run.md")))?.status;
+  const prior = frontmatterOf(readPlain(join(dest, "run.md")))?.status;
   let status = statusFor(item.state);
   if (status === "sealed" && KEPT_STATUSES.includes(prior)) status = prior;
   const own = readdirSync(item.src, { withFileTypes: true }).filter((e) => e.isFile() && ARTIFACT.test(e.name) && e.name !== "run.md").map((e) => e.name);
@@ -344,10 +367,10 @@ function placeRun(I, cfg, item, warnings) {
   const diverged = [];
   const wanted = own.filter((n) => {
     const there = join(dest, n);
-    if (!existed || (!existsSync(there) && !isLink(there))) return true;
+    if (!existed || !lexists(there)) return true;
     if (manifest && typeof manifest === "object") return manifest[n] !== sha(join(item.src, n));
     if (!reconcileOnly || n === "_note.md") return true;
-    if (isLink(there) || sha(there) !== sha(join(item.src, n))) diverged.push(n);
+    if (!plainFile(there) || sha(there) !== sha(join(item.src, n))) diverged.push(n);
     return false;
   });
   const names = [...wanted, "run.md"];
@@ -355,7 +378,7 @@ function placeRun(I, cfg, item, warnings) {
   const skipped = [];
   for (const [path, rule] of ignored) {
     if (REQUIRED.includes(posix.basename(path))) {
-      throw new ArchiveIgnored(`the docs repo ignores ${path} (${rule}), so the run archive cannot be committed; remove that rule or change docs_repo.runs_archive, then run land archive (not deferred: retrying cannot help)`);
+      throw new ArchiveIgnored(`the docs repo ignores ${path} (${rule}), so run ${item.slug} cannot be archived; remove that rule or change runs_archive in .sdlc/sdlc.local.yaml, then run land archive`);
     }
     skipped.push(posix.basename(path));
     warnings.push(`${path} not archived: the docs repo ignores it (${rule})`);
@@ -371,12 +394,12 @@ function placeRun(I, cfg, item, warnings) {
     unlinkIfLink(join(dest, n));
     if (n !== "run.md") copyFileSync(join(item.src, n), join(dest, n));
   }
-  const note = readText(join(item.src, "_note.md")) ?? (isLink(join(dest, "_note.md")) ? null : readText(join(dest, "_note.md"))) ?? "";
-  const shown = reconcileOnly ? (readJson(join(dest, "_telemetry.json")) ?? tel) : tel;
+  const note = readText(join(item.src, "_note.md")) ?? readPlain(join(dest, "_note.md")) ?? "";
+  const shown = reconcileOnly ? (readPlainJson(join(dest, "_telemetry.json")) ?? tel) : tel;
   const id = startedOf(shown.started_at) ?? sourceId(item.src);
   const state = { ...(item.state ?? {}), branch: item.branch };
   const fresh = renderRunMd({ ...shown, started_at: id }, state, note, { slug: item.slug, date, status, docsPath: cfg.path });
-  writeFileSync(join(dest, "run.md"), mergeRunMd(readText(join(dest, "run.md")), fresh));
+  writeFileSync(join(dest, "run.md"), mergeRunMd(readPlain(join(dest, "run.md")), fresh));
   return { rel, status, files: placed.map((n) => posix.join(rel, n)), kept, hashes };
 }
 
@@ -465,9 +488,9 @@ function pendingFlips(ctx, I, cfg, skip) {
   const out = [];
   for (const d of readdirSync(root).sort()) {
     const rel = posix.join(cfg.runsArchive, d);
-    if (!DATED.test(d) || skip.has(rel)) continue;
+    if (!DATED.test(d) || skip.has(rel) || isLink(join(root, d))) continue;
     const file = join(root, d, "run.md");
-    const md = readText(file);
+    const md = readPlain(file);
     const fm = frontmatterOf(md);
     if (!fm || fm.status !== "sealed" || !fm.slug || !fm.branch) continue;
     const state = readStateSafe(ctx.commonDir, fm.branch);
@@ -601,13 +624,23 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick
     let placed = [];
     let flips = [];
     let journal = null;
+    let blocked = [];
     const write = () => {
       guardPath(I.docs, cfg.runsArchive);
       const notes = [];
-      placed = items.map((it) => ({ it, ...placeRun(I, cfg, it, notes) }));
+      placed = [];
+      blocked = [];
+      for (const it of items) {
+        try {
+          placed.push({ it, ...placeRun(I, cfg, it, notes) });
+        } catch (e) {
+          if (!it.interim) throw e;
+          blocked.push(`run ${it.name} of ${it.branch} waits in ${it.src}: ${e.message}`);
+        }
+      }
       flips = pendingFlips(ctx, I, cfg, new Set(placed.map((p) => p.rel)));
       journal = ensureJournal(I, cfg);
-      for (const n of notes) if (!warnings.includes(n)) warnings.push(n);
+      for (const n of [...notes, ...blocked]) if (!warnings.includes(n)) warnings.push(n);
       return [...placed.flatMap((p) => p.files), ...flips.map((f) => f.rel), ...(journal ? [journal] : [])];
     };
     const message = () => {
@@ -621,15 +654,24 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick
     result.changed = out.changed;
     result.pushed = out.changed;
     result.commit = out.commit;
+    const heldBack = [...blocked];
     for (const p of placed) {
       if (p.it.interim) {
         if (inode(p.it.src) !== p.it.ino) {
-          warnings.push(`run ${p.it.name} of ${p.it.branch} was preserved again during the archive; kept for the next archive`);
+          const why = `run ${p.it.name} of ${p.it.branch} was preserved again during the archive; kept for the next archive`;
+          warnings.push(why);
+          heldBack.push(why);
           continue;
         }
-        if (!keepFiles(ctx.commonDir, p.it, p.kept, warnings)) continue;
+        if (!keepFiles(ctx.commonDir, p.it, p.kept, warnings)) {
+          heldBack.push(`run ${p.it.name} of ${p.it.branch}: its files could not be saved to runs-kept`);
+          continue;
+        }
         recordInWorktree(p.it, p.hashes, warnings);
-        if (inode(p.it.src) !== p.it.ino) continue;
+        if (inode(p.it.src) !== p.it.ino) {
+          heldBack.push(`run ${p.it.name} of ${p.it.branch} was preserved again during the archive`);
+          continue;
+        }
         removeCopy(p.it.src);
         result.drained.push({ branch: p.it.branch, run: p.it.name, path: p.rel, status: p.status });
       } else {
@@ -642,7 +684,8 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick
       const hit = result.drained.find((d) => d.run === slug);
       if (hit) Object.assign(result, { path: hit.path, status: hit.status });
     }
-    rmSync(lastErrorFile(ctx.commonDir), { force: true });
+    if (heldBack.length) recordError(ctx.commonDir, heldBack.join("; "));
+    else rmSync(lastErrorFile(ctx.commonDir), { force: true });
     return result;
   } catch (e) {
     safeReset(I, e);
@@ -707,9 +750,9 @@ export function setRunStatus({ cwd, slug, slugs, status, branch = null, lock = n
       if (!existsSync(root)) return [];
       const paths = [];
       for (const d of readdirSync(root).sort()) {
-        if (!DATED.test(d)) continue;
+        if (!DATED.test(d) || isLink(join(root, d))) continue;
         const file = join(root, d, "run.md");
-        const md = readText(file);
+        const md = readPlain(file);
         const fm = frontmatterOf(md);
         if (!fm || !wanted.includes(fm.slug) || fm.status === status) continue;
         if (branch && fm.branch !== branch) continue;
