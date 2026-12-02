@@ -190,9 +190,11 @@ assets; open it straight in a browser.
 **`/sdlc:report` — cross-run rollup.** A deterministic, dependency-free script globs **every**
 `docs/plans/*/_telemetry.json` and renders `docs/plans/rollup/index.html` plus a terminal digest:
 total spend, cost over time, cost by phase and by model, cache-hit trend, cap-breach incidents,
-skip-rule frequency, and the QA-iteration distribution. Reuses the run metrics; spends **no** LLM
-tokens. With a docs repo configured it also reads the runs archived on the docs main branch,
-failed and abandoned ones included, counting each run once.
+skip-rule frequency, the QA-iteration distribution, and a by-policy breakdown (runs, cost, cap
+breaches and loop rounds per orchestration policy; a run with no recorded policy counts as
+`standard`). Reuses the run metrics; spends **no** LLM tokens. With a docs repo configured it also
+reads the runs archived on the docs main branch, failed and abandoned ones included, counting each
+run once.
 
 **`/sdlc:aar` — After Action Review.** Reviews a completed run (token cost + how the agents
 cooperated) from its telemetry + session transcript, proposes improvements, and — only on your

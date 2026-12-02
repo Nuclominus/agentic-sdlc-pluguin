@@ -23,8 +23,18 @@ description** — the resolve command parses it itself (`tools/resolve/detect.mj
 stripping it here would silently disable the override.
 
 If `$ARGUMENTS` contains `--policy=NAME`: **leave it in the description**. The resolve command
-parses it (`tools/resolve/policy.mjs`) and selects the orchestration policy (ADR-0045), for example
-`--policy=goal` for a strict run. Without it the project's `active_policy` or `standard` applies.
+parses it (`tools/resolve/policy.mjs`) and selects the orchestration policy (ADR-0045). Without it
+the project's `active_policy` or `standard` applies. The core ships `goal`, the strict run:
+
+```
+/sdlc:start --policy=goal --dry-run "<feature>"   # preview the resolved goal values and the ×2 cap
+/sdlc:start --policy=goal "<feature>"
+```
+
+`goal` requires the `review` and `test` phases. On a recipe without them (the core `default`) the
+resolve command halts. It names the recipes that qualify when any are installed, and says
+`(none installed)` otherwise. Relay that halt, and do not retry without the flag or with a recipe
+the user did not choose.
 
 If `$ARGUMENTS` contains `--resume` or `--resume=<slug>`: set `resume` mode. For `--resume=<slug>`
 remember `<slug>` as `resume_slug`; for bare `--resume` the slug is derived from the description

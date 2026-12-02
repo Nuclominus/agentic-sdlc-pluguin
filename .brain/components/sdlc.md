@@ -32,7 +32,11 @@ never blocks. Slash command: `/sdlc:start "<feature>"`. A run is recipe × **orc
 ([[decisions/ADR-0045-orchestration-policies]], #281): the recipe picks the phases, the policy
 (`--policy=NAME` → `active_policy` → `standard`, from `policies/` or `.sdlc/sdlc-policies/`) sets how
 control passes between them, resolved by `resolve/policy.mjs` into `plan.policy` and enforced at run
-time by `run/loop.mjs` (`run/cli.mjs loop` / `delta`). Ships its own vanilla `manifest.yaml`
+time by `run/loop.mjs` (`run/cli.mjs loop` / `delta`). The core ships two policies: `standard`, which
+sets nothing, and the strict `goal` (`/sdlc:start --policy=goal`, ADR-0045 PR-3). `goal` requires
+`review` and `test`, so it refuses on core `default` and runs on the Android recipes at a ×2 cap.
+`/sdlc:report` breaks runs down by policy. The local run journal names any policy that is not
+`standard`; in docs_repo mode the archived `run.md` carries `policy` (`null` for `standard`). Ships its own vanilla `manifest.yaml`
 (`kind: foundation`, `priority: 0`) as the always-matching fallback profile when no specialized
 foundation claims the project, but the core pipeline logic itself never forks per stack — it
 reads whichever foundation manifest wins. Beyond the phase agents it ships `session-recorder`,
@@ -117,6 +121,9 @@ control neither, a constraint stated in Step 0a-1 and enforced doc-wide by sdlc-
 - `plugins/sdlc/tools/usage/` (transcript-derived pricing; `enrich` is the authoritative cost path,
   and it self-recovers the session from the run's `agent_id`s — never from the cwd)
 - `plugins/sdlc/tools/report/` (HTML run report; refuses to render a cap verdict on an unpriced run)
+- `plugins/sdlc/tools/rollup/` (`/sdlc:report`, the cross-run rollup: totals, by model, by phase and
+  by policy, with the loop-round distribution from `loop_rounds`; a run with no `policy` counts as
+  `standard`)
 - `plugins/sdlc/tools/run/` (`finish` — seals a run in one call: machine clock, enrichment, report;
   the orchestrator's whole Step 5b, see [[decisions/ADR-0014-the-run-tail-is-one-command]]; `loop` /
   `delta` — judge a policy loop round and prepare delta-review input, see
@@ -124,7 +131,7 @@ control neither, a constraint stated in Step 0a-1 and enforced doc-wide by sdlc-
 - `plugins/sdlc/tools/resolve/digest.mjs` (`plan --digest`, `block`, `digest --from`) and
   `plugins/sdlc/tools/resolve/guard.mjs` (the worktree-guard check)
 - `plugins/sdlc/tools/resolve/policy.mjs` + `schemas/policy.schema.json` + `plugins/sdlc/policies/`
-  (orchestration policies, ADR-0045)
+  (orchestration policies, ADR-0045: `standard.yaml`, `goal.yaml`)
 - `plugins/sdlc/tools/resolve/brief.mjs` (`readBrief` / `briefArgs`, the `--brief` contract) and
   `plugins/sdlc/skills/brief/SKILL.md` (the intake interview)
 - `plugins/sdlc/skills/ask/SKILL.md` + `plugins/sdlc/agents/project-researcher.md` (project Q&A) and

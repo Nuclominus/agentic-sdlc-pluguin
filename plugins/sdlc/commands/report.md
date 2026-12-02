@@ -1,5 +1,5 @@
 ---
-description: Cross-run cost rollup across all SDLC pipeline runs — total spend, cost over time, by phase/model, cache-hit trend, cap breaches, skip frequency, QA-iteration distribution. Deterministic, no LLM tokens.
+description: Cross-run cost rollup across all SDLC pipeline runs — total spend, cost over time, by phase/model/policy, cache-hit trend, cap breaches, skip frequency, QA-iteration and loop-round distribution. Deterministic, no LLM tokens.
 ---
 
 # /sdlc:report
@@ -16,7 +16,7 @@ node ${CLAUDE_PLUGIN_ROOT}/tools/rollup/cli.mjs report
 ```
 
 Then relay to the user:
-- the terminal digest the script prints (totals, per-run table, by-model, by-phase), and
+- the terminal digest the script prints (totals, per-run table, by-model, by-phase, by-policy), and
 - the path it wrote: `docs/plans/rollup/index.html` (self-contained HTML artifact with the
   cost-over-time trend, QA-iteration distribution, and incident lists).
 

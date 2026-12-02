@@ -267,6 +267,102 @@ test("each run row exposes its own heal_attempts", () => {
   assert.equal(r.runs[0].heal_attempts, 2);
 });
 
+// ---------------------------------------------------------------- by policy (ADR-0045)
+
+const round = (phase, extra = {}) => ({ phase, kind: phase, decision: "advance", ...extra });
+const withPolicy = () => [
+  ...runs(),
+  { slug: "goal-1", telemetry: { ...load("run-a"), started_at: "2026-12-02T09:00:00Z", policy: "goal", total_cost_usd: 6.09, cost_cap_usd: 39.5,
+    loop_rounds: [round("review"), round("review"), round("test"), round("security"), round("qa")] } },
+  { slug: "goal-2", telemetry: { ...load("run-a"), started_at: "2026-12-03T09:00:00Z", policy: "goal", total_cost_usd: 50, cost_cap_usd: 39.5, cap_status: "over",
+    loop_rounds: [round("review"), round("review"), round("review", { pass: "test" }), round("test"), round("test")] } },
+  { slug: "std-loop", telemetry: { ...load("run-a"), started_at: "2026-12-04T09:00:00Z", policy: "standard", total_cost_usd: 1,
+    loop_rounds: [round("review"), round("review")] } },
+];
+
+test("by_policy: a run without a policy counts as standard", () => {
+  const agg = computeRollup(runs());
+  assert.deepEqual(agg.by_policy.map((p) => [p.policy, p.runs]), [["standard", 3]]);
+  assert.ok(agg.runs.every((r) => r.policy === "standard"));
+  assert.deepEqual(agg.by_policy[0].loop_rounds, {}, "telemetry from before loop_rounds contributes no rounds");
+});
+
+test("by_policy: runs, cost and cap breaches split by policy, sorted by run count", () => {
+  const agg = computeRollup(withPolicy());
+  assert.deepEqual(agg.by_policy.map((p) => [p.policy, p.runs]), [["standard", 4], ["goal", 2]]);
+  const goal = agg.by_policy.find((p) => p.policy === "goal");
+  close(goal.cost_usd, 56.09);
+  assert.equal(goal.cap_breaches, 1);
+  const standard = agg.by_policy.find((p) => p.policy === "standard");
+  close(standard.cost_usd, 0.82 + 1);
+  assert.equal(standard.cap_breaches, 1);
+  assert.equal(standard.unpriced_runs, 1);
+  assert.equal(agg.runs.find((r) => r.slug === "goal-2").policy, "goal");
+});
+
+test("by_policy: the loop-round distribution counts runs per number of rounds, re-entry passes included", () => {
+  const agg = computeRollup(withPolicy());
+  assert.deepEqual(agg.by_policy.find((p) => p.policy === "goal").loop_rounds, {
+    review: { "2": 1, "3": 1 },
+    test: { "1": 1, "2": 1 },
+    security: { "1": 1 },
+    qa: { "1": 1 },
+  });
+  assert.deepEqual(agg.by_policy.find((p) => p.policy === "standard").loop_rounds, { review: { "2": 1 } });
+});
+
+test("by_policy: a redone round (repeat) is not a loop round", () => {
+  const agg = computeRollup([
+    { slug: "redo", telemetry: { ...load("run-a"), policy: "goal",
+      loop_rounds: [round("review", { decision: "repeat" }), round("review"), round("test", { decision: "repeat" }), round("test", { decision: "return" }), round("test")] } },
+  ]);
+  assert.deepEqual(agg.by_policy[0].loop_rounds, { review: { "1": 1 }, test: { "2": 1 } });
+});
+
+test("by_policy: a malformed loop_rounds or policy value is tolerated", () => {
+  const agg = computeRollup([
+    { slug: "x", telemetry: { ...load("run-a"), policy: "", loop_rounds: "nope" } },
+    { slug: "y", telemetry: { ...load("run-a"), policy: 7, loop_rounds: [null, { phase: "" }, round("review")] } },
+  ]);
+  assert.deepEqual(agg.by_policy.map((p) => [p.policy, p.runs]), [["standard", 2]]);
+  assert.deepEqual(agg.by_policy[0].loop_rounds, { review: { "1": 1 } });
+});
+
+test("by_policy: text and html show every policy with its runs, cost, breaches and rounds", () => {
+  const agg = computeRollup(withPolicy());
+  const txt = renderRollupText(agg);
+  assert.match(txt, /^BY POLICY \(loop rounds: rounds×runs\)$/m);
+  assert.match(txt, /^  goal\s+\$56\.09\s+2 run\(s\) · cap breaches 1 · qa 1×1 · review 2×1 3×1 · security 1×1 · test 1×1 2×1$/m);
+  assert.match(txt, /^  standard\s+\$1\.82\s+4 run\(s\) \(partial — 1 unpriced\) · cap breaches 1 · review 2×1$/m);
+  const html = renderRollupHtml(agg);
+  assert.match(html, /<h2>By policy<\/h2>/);
+  assert.match(html, /<td><code>goal<\/code><\/td><td class="num">2<\/td><td class="num">\$56\.09<\/td><td class="num">1<\/td>/);
+  assert.match(html, /<code>review<\/code> 2×1 3×1/);
+  assert.equal(renderRollupHtml(agg), renderRollupHtml(computeRollup(withPolicy())));
+});
+
+test("by_policy: a policy name is escaped in the html", () => {
+  const html = renderRollupHtml(computeRollup([{ slug: "x", telemetry: { ...load("run-a"), policy: "<b>x</b>" } }]));
+  assert.doesNotMatch(html, /<b>x<\/b>/);
+  assert.match(html, /&lt;b&gt;x&lt;\/b&gt;/);
+});
+
+test("by_policy: a policy holding an unpriced run marks its cost partial, as the total does", () => {
+  const agg = computeRollup([
+    { slug: "goal-priced", telemetry: { ...load("run-a"), policy: "goal" } },
+    { slug: "goal-unpriced", telemetry: { ...load("run-c"), policy: "goal" } },
+    { slug: "std-priced", telemetry: load("run-a") },
+  ]);
+  const goal = agg.by_policy.find((p) => p.policy === "goal");
+  assert.equal(goal.unpriced_runs, 1);
+  const txt = renderRollupText(agg);
+  assert.match(txt, /^  goal\s+\$\d+\.\d{2}\s+2 run\(s\) \(partial — 1 unpriced\) · /m);
+  assert.match(txt, /^  standard\s+\$0\.20\s+1 run\(s\) · cap breaches/m, "a fully priced policy carries no partial mark");
+  const html = renderRollupHtml(agg);
+  assert.match(html, /<td><code>goal<\/code><\/td><td class="num">2<\/td><td class="num">\$\d+\.\d{2} <span class="note">partial — 1 unpriced<\/span><\/td>/);
+  assert.doesNotMatch(html, /<td><code>standard<\/code><\/td><td class="num">1<\/td><td class="num">\$0\.20 <span/);
+});
+
 describe("archived runs from the docs repo", () => {
   const { fx, wtOf, setup } = landHarness();
   const archive = (slug, b) => archiveVerb([slug], { cwd: wtOf(b), json: false, verb: "archive" });

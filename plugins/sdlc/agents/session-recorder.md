@@ -48,6 +48,7 @@ files or guess elapsed time.
    - `total_cost_usd`,
    - phase count = length of `phases[]`,
    - `touched_files[]` (what changed),
+   - `policy` (the orchestration policy, ADR-0045; absent means `standard`),
    - `stack`, `cap_status` (context only).
    If `_telemetry.json` is missing or unparseable → skip to the **degraded entry** rule.
 
@@ -103,6 +104,10 @@ Dataview query replaces the journal. Steps 1-5 are the same; Steps 6 and 7 becom
    JOURNAL: {path from the JSON, or "deferred"} (run.md note: {task_slug})
    ```
 
+The policy is not yours to write in this mode either: the archive reads it from `_telemetry.json`
+into `run.md`'s `policy` key (`null` for a `standard` run), and the docs repo's journal table shows
+it.
+
 In docs_repo mode never write or append `docs/plans/_journal.md`. A failed archive call is not
 your failure: return `JOURNAL: archive failed — {error}` and stop.
 
@@ -131,6 +136,10 @@ paywall screen, DataStore cache. Tests + security pass green.
 
 - Cost prints as `$0.20`. If `total_cost_usd` is `null` (unpriced models) → print `$— · 5 phases`.
 - Phase count is `1 phase` / `N phases` (pluralize).
+- **Policy** (local journal only; in docs_repo mode `run.md` carries it). When `policy` is present
+  and is not `standard`, append ` · policy {policy}` to the
+  metrics line, verbatim: `⏱ 9m 41s · $6.09 · 7 phases · policy goal`. A `standard` run, or one
+  whose telemetry has no `policy`, adds nothing, so its line stays exactly as above.
 
 ## Degraded entry (telemetry unavailable)
 
@@ -148,7 +157,7 @@ Run closed; telemetry unavailable (elapsed/cost not recorded).
 ## Non-negotiable rules
 
 - Only ever write `docs/plans/_journal.md` (docs_repo mode: only the run's `_note.md`). No other file.
-- Cost/time numbers come from `_telemetry.json` verbatim — never recompute or guess.
+- Cost/time numbers and the policy name come from `_telemetry.json` verbatim — never recompute or guess.
 - Note ≤ 30 words, factual, grounded in touched files / brief.
 - Never fail the pipeline: on any error, write the degraded entry (or skip) and return the
   `JOURNAL:` line.

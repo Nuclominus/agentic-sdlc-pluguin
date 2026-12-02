@@ -427,7 +427,8 @@ ours is tightened to `0700`; a writable or foreign one is never used); otherwise
 
 The D33 frontmatter keys are `slug, branch, date, status, stack, workflow, phases, cost_usd,
 wall_clock_seconds, pr_url, change_note`, plus `started_at` (R83), the run's identity for
-placement and status flips. `status` is one of `sealed`, `landed`, `abandoned`, or `migrated` (a
+placement and status flips, and `policy` (the orchestration policy, `null` for `standard`;
+[[decisions/ADR-0045-orchestration-policies]], #291), which the journal table shows as a column. `status` is one of `sealed`, `landed`, `abandoned`, or `migrated` (a
 legacy run moved by `migrate-runs`, D36).
 
 ### Archive mechanics (R74)

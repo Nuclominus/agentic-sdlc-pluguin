@@ -1,0 +1,18 @@
+name: reviewed
+description: The core default with a review loop and a test phase.
+caps:
+  max_total_cost_usd: 16
+phases:
+  - business_analysis
+  - development
+  - name: review
+    loop:
+      return_to: development
+      max_rounds: 3
+  - parallel: [security, test]
+  - name: remediation
+    gate:
+      after: [security]
+      min_severity: high
+  - qa
+  - documentation

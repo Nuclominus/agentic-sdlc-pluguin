@@ -22,7 +22,7 @@ consumer is `goal`, a strict policy:
 |----|-------|--------|
 | PR-1 | `schemas/policy.schema.json`, `resolve/policy.mjs`, `--policy` / `active_policy`, the `policy` block in `plan --json` and the dry run, `cost_cap_multiplier`, `standard.yaml`, `_run.json.policy` for `--resume`. No runtime change without a policy; with one, only `review.max_rounds`, `security.min_severity` and the cap multiplier take effect. | merged #281 |
 | PR-2 | The orchestrator acts on the policy:<br>• counters instead of prose (`run/cli.mjs loop`, `.checkpoint/_loops.json` → `loop_rounds`)<br>• review/test/security loops with resolved limits<br>• stall detection and `on_cap`<br>• QA `on_findings` gate<br>• delta review and `WONT_FIX` (`run/cli.mjs delta`)<br>• hard-coded caps removed from agents<br>• ADR-0018 amended for `security.mode: loop` | merged #288 |
-| PR-3 | `goal.yaml`, telemetry and `/sdlc:report` by policy, evals, docs | planned |
+| PR-3 | • `plugins/sdlc/policies/goal.yaml` with the values below, plus resolver tests on the real trees (`android-feature` resolves, core `default` refuses)<br>• `/sdlc:report` (`tools/rollup/`) by policy: runs, cost, cap breaches, loop-round distribution; a run with no `policy` counts as `standard`<br>• the journal entry names a non-standard policy<br>• evals `12-goal-dry-run-reviewed-recipe` (a project recipe that runs review and test; see the follow-up below) and `13-goal-refuses-default`<br>• docs | open #291 |
 
 ## `goal` values (decided)
 
@@ -59,5 +59,11 @@ rounds, it is a stall, and `on_cap` applies.
 - Core `default` gains `review` and `test`, so `goal` works off-android.
 - `/sdlc:policy-config`, an authoring command analogous to `workflow-config`.
 - Re-derive `goal`'s `cost_cap_multiplier` from measured runs.
+- An eval run cannot see a sibling foundation. `claude plugin eval` loads only the plugin under
+  test into a fresh config, and the resolver finds a foundation's recipes only through the plugin
+  registry. Listing `plugins/android-foundation` in a case's `plugins:` does load it, but the
+  resolver still resolves core `default` (it trusts one path-loaded root: `CLAUDE_PLUGIN_ROOT` or
+  its own tree). That is why the PR-3 dry-run eval uses a project recipe instead of an Android
+  fixture. Two `--plugin-dir` trees in a dev session likely hit the same wall.
 - Decide whether a policy that sets `security.*` should withhold the `lightweight-no-db` skip rule,
   which today drops `security` on any diff under 50 LOC and with it the security loop.
