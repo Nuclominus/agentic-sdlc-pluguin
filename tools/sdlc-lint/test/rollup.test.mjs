@@ -320,7 +320,7 @@ test("by_policy: text and html show every policy with its runs, cost, breaches a
   const txt = renderRollupText(agg);
   assert.match(txt, /^BY POLICY \(loop rounds: rounds×runs\)$/m);
   assert.match(txt, /^  goal\s+\$56\.09\s+2 run\(s\) · cap breaches 1 · qa 1×1 · review 2×1 3×1 · security 1×1 · test 1×1 2×1$/m);
-  assert.match(txt, /^  standard\s+\$1\.82\s+4 run\(s\) · cap breaches 1 · review 2×1$/m);
+  assert.match(txt, /^  standard\s+\$1\.82\s+4 run\(s\) \(partial — 1 unpriced\) · cap breaches 1 · review 2×1$/m);
   const html = renderRollupHtml(agg);
   assert.match(html, /<h2>By policy<\/h2>/);
   assert.match(html, /<td><code>goal<\/code><\/td><td class="num">2<\/td><td class="num">\$56\.09<\/td><td class="num">1<\/td>/);
@@ -332,4 +332,20 @@ test("by_policy: a policy name is escaped in the html", () => {
   const html = renderRollupHtml(computeRollup([{ slug: "x", telemetry: { ...load("run-a"), policy: "<b>x</b>" } }]));
   assert.doesNotMatch(html, /<b>x<\/b>/);
   assert.match(html, /&lt;b&gt;x&lt;\/b&gt;/);
+});
+
+test("by_policy: a policy holding an unpriced run marks its cost partial, as the total does", () => {
+  const agg = computeRollup([
+    { slug: "goal-priced", telemetry: { ...load("run-a"), policy: "goal" } },
+    { slug: "goal-unpriced", telemetry: { ...load("run-c"), policy: "goal" } },
+    { slug: "std-priced", telemetry: load("run-a") },
+  ]);
+  const goal = agg.by_policy.find((p) => p.policy === "goal");
+  assert.equal(goal.unpriced_runs, 1);
+  const txt = renderRollupText(agg);
+  assert.match(txt, /^  goal\s+\$\d+\.\d{2}\s+2 run\(s\) \(partial — 1 unpriced\) · /m);
+  assert.match(txt, /^  standard\s+\$0\.20\s+1 run\(s\) · cap breaches/m, "a fully priced policy carries no partial mark");
+  const html = renderRollupHtml(agg);
+  assert.match(html, /<td><code>goal<\/code><\/td><td class="num">2<\/td><td class="num">\$\d+\.\d{2} <span class="note">partial — 1 unpriced<\/span><\/td>/);
+  assert.doesNotMatch(html, /<td><code>standard<\/code><\/td><td class="num">1<\/td><td class="num">\$0\.20 <span/);
 });

@@ -10,7 +10,8 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
   `policies/goal.yaml`: review loops until no finding of any severity is open, tests end with
   `failing=0 skipped=0 uncovered=0`, security re-checks its own remediation, QA asks instead of
   grinding on, and the cost cap is doubled. It needs `review` and `test` phases, so it runs on the
-  Android recipes and refuses on core `default`, naming the recipes that qualify. Preview with
+  Android recipes and refuses on core `default`, naming the recipes that qualify when any are
+  installed (`none installed` otherwise). Preview with
   `--dry-run`.
 - **`/sdlc:report` breaks runs down by policy** (sdlc): run count, cost, cap breaches and the
   loop-round distribution per policy. A run with no recorded policy counts as `standard`. The run

@@ -2001,8 +2001,10 @@ test("goal: on an android-foundation recipe the shipped policy resolves with its
     assert.deepEqual(plan.policy.global, { on_cap: "ask", stall_detection: true, cost_cap_multiplier: 2 });
     assert.equal(plan.workflow.resolved_phases.find((p) => p.name === "review").loop.max_rounds, 5);
     assert.equal(plan.workflow.resolved_phases.find((p) => p.name === "remediation").gate.min_severity, "low");
-    assert.equal(plan.cost_cap, 39.5);
-    assert.ok(prints.includes("🔧 Cost cap scaled ×2 by policy 'goal': 39.5 (was 19.75)"), prints.join("\n"));
+    const unscaled = resolvePlan({ cwd: w.proj, args: "add billing --dry-run", env: w.env }).plan.cost_cap;
+    assert.equal(typeof unscaled, "number");
+    assert.equal(plan.cost_cap, 2 * unscaled);
+    assert.ok(prints.includes(`🔧 Cost cap scaled ×2 by policy 'goal': ${2 * unscaled} (was ${unscaled})`), prints.join("\n"));
     assert.ok(prints.some((p) => p.startsWith("   policy: goal — review ≤5× blocks ≥low · test ≤3× (failing≤0, uncovered≤0, skipped≤0) · security loop ≤3× ≥low · qa ask")));
     assert.ok(!prints.some((p) => /^WARN: policy 'goal'/.test(p)), "android-feature carries every phase goal tunes");
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
@@ -2014,7 +2016,8 @@ test("goal: on core default the shipped policy refuses with the requires_phases 
     const { plan, halt } = resolvePlan({ cwd: w.proj, args: "add billing --policy=goal --dry-run", env: w.env });
     assert.equal(plan, null);
     assert.match(halt, /^❌ Policy 'goal' requires phase\(s\) review, test, which workflow 'default' does not run\.$/m);
-    assert.match(halt, /^   Workflows that run them: android-bugfix, android-debug, android-feature$/m);
+    const listed = /^   Workflows that run them: (.+)$/m.exec(halt)?.[1].split(", ") ?? [];
+    assert.ok(listed.includes("android-feature"), halt);
     assert.match(halt, /Pass --workflow=NAME to pick one, or choose another --policy\./);
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });

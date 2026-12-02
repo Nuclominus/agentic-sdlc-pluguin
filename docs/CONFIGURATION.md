@@ -92,7 +92,7 @@ global:   { on_cap: ask, stall_detection: true, cost_cap_multiplier: 2 }
 
 | Section | `goal` value | What it means |
 |---|---|---|
-| `requires_phases` | `[review, test]` | Refuses a recipe without them, naming the ones that qualify |
+| `requires_phases` | `[review, test]` | Refuses a recipe without them, naming the installed recipes that qualify, or saying `none installed` |
 | `review` | `max_rounds: 5`, `min_severity: low` | Loops until no finding is open, Suggestions included |
 | `test` | `max_rounds: 3`, `require: {failing: 0, uncovered: 0, skipped: 0}`, `allow_waived: true` | Ends green with every AC covered; a waived AC carries its reason into the summary |
 | `security` | `mode: loop`, `max_rounds: 3`, `min_severity: low` | Re-checks its own remediation until clean |

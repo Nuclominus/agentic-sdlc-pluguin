@@ -32,8 +32,9 @@ the project's `active_policy` or `standard` applies. The core ships `goal`, the 
 ```
 
 `goal` requires the `review` and `test` phases. On a recipe without them (the core `default`) the
-resolve command halts and names the recipes that qualify: relay that halt, and do not retry
-without the flag or with a recipe the user did not choose.
+resolve command halts. It names the recipes that qualify when any are installed, and says
+`(none installed)` otherwise. Relay that halt, and do not retry without the flag or with a recipe
+the user did not choose.
 
 If `$ARGUMENTS` contains `--resume` or `--resume=<slug>`: set `resume` mode. For `--resume=<slug>`
 remember `<slug>` as `resume_slug`; for bare `--resume` the slug is derived from the description

@@ -201,6 +201,7 @@ export function renderRollupText(agg) {
     const rounds = describeRounds(p.loop_rounds);
     lines.push(
       `  ${String(p.policy).padEnd(28)} ${fmtUsd(p.cost_usd).padStart(8)} ${String(p.runs).padStart(4)} run(s)` +
+      `${p.unpriced_runs ? ` (partial — ${p.unpriced_runs} unpriced)` : ""}` +
       ` · cap breaches ${p.cap_breaches}${rounds ? ` · ${rounds}` : ""}`
     );
   }
@@ -302,7 +303,7 @@ ${barCell(r.cost_usd, maxRunCost)}</tr>`).join("\n");
     const rounds = sortedPhases(p.loop_rounds)
       .map((phase) => `<div><code>${esc(phase)}</code> ${numericKeys(p.loop_rounds[phase]).map((k) => `${esc(k)}×${p.loop_rounds[phase][k]}`).join(" ")}</div>`)
       .join("");
-    return `<tr><td><code>${esc(p.policy)}</code></td><td class="num">${p.runs}</td><td class="num">${fmtUsd(p.cost_usd)}</td><td class="num">${p.cap_breaches}</td><td>${rounds || "—"}</td></tr>`;
+    return `<tr><td><code>${esc(p.policy)}</code></td><td class="num">${p.runs}</td><td class="num">${fmtUsd(p.cost_usd)}${p.unpriced_runs ? ` <span class="note">partial — ${p.unpriced_runs} unpriced</span>` : ""}</td><td class="num">${p.cap_breaches}</td><td>${rounds || "—"}</td></tr>`;
   }).join("\n");
   const policySection = `<section><h2>By policy</h2>
 <table><thead><tr><th>Policy</th><th class="num">Runs</th><th class="num">Cost</th><th class="num">Cap breaches</th><th>Loop rounds (rounds×runs)</th></tr></thead>
