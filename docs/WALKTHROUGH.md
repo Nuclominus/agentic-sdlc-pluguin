@@ -267,7 +267,9 @@ base_branch: develop
 ```
 
 `.gitignore` must ignore `/.worktrees/` and `/docs/plans/`; `/sdlc:init` offers both lines, and
-`/sdlc:doctor` checks them along with the git version (2.33.0 or newer).
+`/sdlc:doctor` checks them along with the git version (2.33.0 or newer). Commit and push both lines
+to the base branch before `setup`: the task worktree is created from `origin/<base_branch>` and needs
+them too.
 
 ### Create two worktrees
 

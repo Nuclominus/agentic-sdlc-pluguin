@@ -190,7 +190,7 @@ post_pipeline_checks:               # keep the flavor-aware compile gate, drop l
 
 ```yaml
 docs_repo:
-  path: docs-site          # required: the docs submodule path listed in .gitmodules
+  path: docs-site          # required: the docs submodule path listed in .gitmodules (Android: .obsidian-vault)
   main_branch: main        # default: main
   remote: origin           # default: origin
 worktrees_dir: .worktrees  # default: .worktrees
@@ -216,7 +216,7 @@ commands use the absolute path of `cli.mjs`.
 
 Every verb takes `--json` and exits `0` ok, `1` refused or failed with a reason, `2` usage error.
 `land`, `abandon`, `cleanup` and `migrate-runs` exit `3` when the merge lock is busy (the holder is
-named; `--wait <sec>` waits); `archive` defers the run instead and exits `0` with `deferred: true`;
+named; `land` and `migrate-runs` take `--wait <sec>`, `abandon` and `cleanup` fail fast); `archive` defers the run instead and exits `0` with `deferred: true`;
 `status`, `doctor` and `mark` never take the lock. The lifecycle (`setup`, the run,
 the end-of-run handoff and land question, `land`, `abandon`, `cleanup`) and the gitlink rule are
 described in [How it works](WORKFLOW.md#6-docs-repo-and-parallel-worktrees-opt-in).

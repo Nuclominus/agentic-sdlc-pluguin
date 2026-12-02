@@ -360,10 +360,10 @@ flowchart TD
 and after `landed` the branch is closed. A failure during landing moves the branch to the side state
 `failed` with the stage it left (`failed_at`), a reason and a next action. A local failure (before
 anything was pushed) can be landed again, abandoned, or returned to `awaiting-decision` by a new run.
-A PR merged on GitHub before `land` shows as `pr-merged-externally`, and the next action becomes
-`/sdlc:land <branch> --docs-only`, but only when the merge kept the branch's commits (a merge commit
-or a fast-forward, so the branch is already in `<remote>/<base_branch>`). After a squash or rebase
-merge the status still shows the plain `/sdlc:land <branch>`.
+When a PR was merged on GitHub before `land` and the merge kept the branch's commits, the status
+shows `pr-merged-externally` and the next action becomes `/sdlc:land <branch> --docs-only` (a merge commit or
+a fast-forward, so the branch is already in `<remote>/<base_branch>`). After a squash or rebase
+merge no status is derived and the next action stays the plain `/sdlc:land <branch>`.
 
 ### How `land` lands
 
@@ -393,7 +393,8 @@ Living docs land with the code; run records do not wait for a merge. When a run 
 `run.md` with Dataview frontmatter and the session-recorder note, and commits it straight onto the
 docs main branch. `run.md` starts as `sealed` and becomes `landed` or `abandoned` when the branch
 does. Failed and abandoned runs are archived too, so `/sdlc:report` and `/sdlc:aar` read the archive
-as well as the local `docs/plans`. A Dataview query in `sdlc/_journal.md` replaces the appended
+as well as the local `docs/plans`. A Dataview query in `<dirname(runs_archive)>/_journal.md` (`sdlc/_journal.md` with the default
+`runs_archive`) replaces the appended
 `docs/plans/_journal.md`.
 
 When the archive cannot run at once (no `_integration` worktree yet, a busy lock, an unreachable

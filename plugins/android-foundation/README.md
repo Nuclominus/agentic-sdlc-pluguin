@@ -139,7 +139,7 @@ Roles treat `.obsidian-vault/` as the single source of project knowledge **when 
 
 `vault/` bundles the scaffold template + Node tooling (`gen-mermaid`, `validate-docs`, `migrate-edges`) + the docs-sync hook. The `<!-- STUB -->` marker is the touch/no-touch boundary.
 
-**Docs-repo mode.** A project may keep the vault in a separate docs repository attached as a submodule (the `sdlc` plugin's `docs_repo` key and `/sdlc:land`). The vault path stays hard-coded this round, so set `docs_repo.path: .obsidian-vault`. Vault notes are then committed inside the submodule on the task's docs branch, and the gitlink is moved only by `/sdlc:land`.
+**Docs-repo mode.** A project may keep the vault in a separate docs repository attached as a submodule (the `sdlc` plugin's `docs_repo` key and `/sdlc:land`). The vault path stays hard-coded for now (backlog K3-b), so set `docs_repo.path: .obsidian-vault`. Vault notes are then committed inside the submodule on the task's docs branch, and the gitlink is moved only by `/sdlc:land`.
 
 ---
 
