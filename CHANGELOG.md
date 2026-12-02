@@ -4,6 +4,8 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+## [4.5.0] — 2026-12-02
+
 `sdlc` `3.4.1` → `3.5.0`, `android-foundation` `3.4.0` → `3.5.0` (minor: the `goal` orchestration
 policy, `/sdlc:report` by policy, docs repo mode with `/sdlc:land` and the run archive from #272–#291,
 plus the docs-repo-mode guidance in the Android rules and vault skills from #293.)
