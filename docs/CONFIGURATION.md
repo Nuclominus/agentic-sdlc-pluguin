@@ -222,7 +222,7 @@ post_pipeline_checks:               # keep the flavor-aware compile gate, drop l
 
 ```yaml
 docs_repo:
-  path: docs-site          # required: the docs submodule path listed in .gitmodules
+  path: docs-site          # required: the docs submodule path listed in .gitmodules (Android: .obsidian-vault)
   main_branch: main        # default: main
   remote: origin           # default: origin
 worktrees_dir: .worktrees  # default: .worktrees
@@ -241,8 +241,17 @@ The feature is active only when `docs_repo` is present and valid. Otherwise it i
 
 Doctor finding ids: `git-version`, `worktrees-ignored`, `plans-not-ignored`, `gitmodules-without-config`,
 `docs-plans-overlap`, `config-warnings`, `lock-held` (ok), `lock-unreadable`, `stale-lock`,
-`parked-live-lock` (error, manual fix only), `stale-leftovers`, `failed-branches`, `docs-without-code` (error: docs on main without code), `corrupt-state`. Its fix commands use the absolute path of
-`cli.mjs`.
+`parked-live-lock` (error, manual fix only), `stale-leftovers`, `failed-branches`, `docs-without-code` (error: docs on main without code), `corrupt-state`,
+`archive-pending` (runs waiting to be archived), `archive-kept` (files kept out of the archive, for
+review) and `legacy-run-layout` (error: run records behind a committed `docs/plans` symlink). Its fix
+commands use the absolute path of `cli.mjs`.
+
+Every verb takes `--json` and exits `0` ok, `1` refused or failed with a reason, `2` usage error.
+`land`, `abandon`, `cleanup` and `migrate-runs` exit `3` when the merge lock is busy (the holder is
+named; `land` and `migrate-runs` take `--wait <sec>`, `abandon` and `cleanup` fail fast); `archive` defers the run instead and exits `0` with `deferred: true`;
+`status`, `doctor` and `mark` never take the lock. The lifecycle (`setup`, the run,
+the end-of-run handoff and land question, `land`, `abandon`, `cleanup`) and the gitlink rule are
+described in [How it works](WORKFLOW.md#6-docs-repo-and-parallel-worktrees-opt-in).
 
 The configuration rules:
 
@@ -254,6 +263,11 @@ The configuration rules:
   directory in the task worktree and must never sit inside the submodule.
 - `worktrees_dir` must be a relative path inside the repository, and must be git-ignored
   (add `.worktrees/` to `.gitignore`); `setup` refuses otherwise.
+- Commit and push both ignore lines (`/docs/plans/`, `/.worktrees/`) to the base branch before
+  the first `setup`: task worktrees are created from `<remote>/<base_branch>`.
+- `land` and the run archive push straight to `<remote>/<base_branch>` and the docs main branch,
+  so both need direct push rights; a base branch that requires pull requests is not supported yet
+  (backlog K3-a).
 - `runs_archive` must be a relative, ref-safe path inside the docs repo (no `..`, no segment
   starting with `-`); otherwise docs_repo is disabled with a warning.
 - An explicit `base_branch`, `main_branch` or `remote` always wins over the derived default.

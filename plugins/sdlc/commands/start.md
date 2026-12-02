@@ -82,6 +82,18 @@ If any phase fails fatally (e.g. agent crashes, post-validation impossible to sa
 3. **Step 3** — execute each phase (BA → Dev → [extras] → QA → Sec → Docs) via specialist agents. Compact handoffs.
 4. **Step 4** — post-pipeline checks (lint, tests, route:list).
 5. **Step 5** — telemetry + final summary (MANDATORY printed).
+   **Step 5b** — `run/cli.mjs finish` seals the run (clock, cost, report); in docs repo mode it also archives the sealed run on the docs main branch.
+6. **Step 6** — the session-recorder's closing note; in docs repo mode, Step 6b shows the branch's land handoff and asks whether to land now.
+
+### Docs repo mode
+
+When `.sdlc/sdlc.local.yaml` sets `docs_repo` (ADR-0044), a run happens in a task worktree, never in
+the main checkout: Step 0 halts there and prints `/sdlc:land setup <branch>` and the worktree to
+continue in. It also halts on a detached HEAD, on a branch whose land state refuses a new run or records
+another worktree, and when `docs/plans` is not a plain git-ignored directory in the worktree.
+Documentation is committed on the docs submodule's branch, the gitlink is never committed, and
+Step 5b archives the sealed run on the docs main branch. At the end the orchestrator shows the handoff and asks "Land `<branch>`
+now?"; a headless run prints the command instead. Later, use `/sdlc:land`.
 
 ---
 

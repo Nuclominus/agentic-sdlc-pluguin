@@ -25,6 +25,7 @@ Step 4  · Run post-pipeline checks
 Step 5  · Telemetry + final summary (measured wall_clock_seconds from Step 2 clock; stack, frameworks, phases, cost, PR link)
 Step 5b · Render HTML run-report
 Step 6  · Close the session: dispatch `session-recorder` → append entry to docs/plans/_journal.md
+          (docs_repo: write docs/plans/{slug}/_note.md and re-run `land archive {slug} --quick`)
 Step 6b · docs_repo only: mark awaiting-decision → show the land handoff → "land now?"
 ```
 
@@ -39,8 +40,10 @@ worktree guard is computed by the resolver, so the measured start window is Skil
 `docs_repo` field drives the run: the resolver halts a run that cannot start safely, Step 2 adopts
 the worktree and marks `in-progress`, the documentation phase marks `docs-committed`, `pr-open`
 and `awaiting-decision`, Step 5b's seal archives the run into the docs repo (best-effort, `--quick`),
-and Step 6b shows the handoff and asks whether to land. Agents get the
-docs-repo rules in their per-call trailer. See [[architecture/docs-repo-worktrees]].
+Step 6's session-recorder puts its note into the archived `run.md` instead of the journal, and
+Step 6b shows the handoff and asks whether to land. The harness worktree guard (Step 2a) never fires
+in this mode. Agents get the docs-repo rules in their per-call trailer. See
+[[architecture/docs-repo-worktrees]].
 
 **Skip-rules and an unknown size (Step 0c).** The diff signals are measured at run start, from
 the merge base to the working tree plus untracked files, excluding `.sdlc/` and `docs/plans/`. A
@@ -89,7 +92,9 @@ handled (`sendmessage-resume` vs `fresh-restart`). See
 
 **Session close (Step 6).** The orchestrator's built-in closer dispatches the `session-recorder`
 agent, which appends one short (~20–30 word) newest-first entry — `date · slug · note · elapsed ·
-cost · phase count` — to the cumulative journal `docs/plans/_journal.md`. It always runs (every
+cost · phase count` — to the cumulative journal `docs/plans/_journal.md` (in docs-repo mode the
+note goes to `docs/plans/{slug}/_note.md` and into the archived `run.md` instead, ADR-0044 D34;
+the journal is a Dataview query in the docs repo). It always runs (every
 stack/workflow), is skipped under `--dry-run`, and is best-effort (never fails the run). It is NOT a
 workflow phase, so it takes no `agents_per_phase` binding.
 

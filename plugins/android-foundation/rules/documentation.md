@@ -195,7 +195,7 @@ user confirmation** per the global CLAUDE.md self-modification rule — do not w
 
 Before creating any PR, the document-writer MUST verify:
 
-- [ ] No `_vault-pending.md` breadcrumb sits at the repo root — its presence means the docs gate ran with **no vault** (usually an untracked vault a git worktree never inherited). Restore/track the vault and re-validate, or explicitly record why docs are deferred; do NOT create the PR treating an absent vault as a silent pass.
+- [ ] No `_vault-pending.md` breadcrumb sits at the repo root — its presence means the docs gate ran with **no vault** (usually an untracked vault a git worktree never inherited). Restore/track the vault and re-validate, or explicitly record why docs are deferred; do NOT create the PR treating an absent vault as a silent pass. In docs-repo mode (`docs_repo` set) the vault is the docs submodule and must sit at `docs_repo.path: .obsidian-vault` (the path is hard-coded); commit its notes inside the submodule on the docs branch and never commit the gitlink — `/sdlc:land` moves it.
 - [ ] Every hook-created stub in `.obsidian-vault/modules/` and `.obsidian-vault/screens/` has been filled (no `<!-- STUB -->` markers in changed notes).
 - [ ] New modules have a `.obsidian-vault/modules/<name>.md` linked from `_moc-modules.md`.
 - [ ] New screens are in `.obsidian-vault/screens/<Name>.md` and linked from `_moc-screens.md` + `.obsidian-vault/navigation/routes.md`.

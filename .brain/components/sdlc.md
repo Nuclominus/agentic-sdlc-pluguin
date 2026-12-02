@@ -42,6 +42,9 @@ foundation claims the project, but the core pipeline logic itself never forks pe
 reads whichever foundation manifest wins. Beyond the phase agents it ships `session-recorder`,
 a built-in run closer dispatched at orchestrator Step 6 that appends a short entry to the cumulative
 run journal `docs/plans/_journal.md` (elapsed time measured via a real Step 2 clock, not estimated).
+In docs-repo mode it writes the note to `docs/plans/<slug>/_note.md` instead and re-archives the run,
+so the note lands in the archived `run.md`; no journal file is appended
+([[decisions/ADR-0044-docs-repo-submodule-with-local-landing]] D34).
 Its orchestrator prompt template carries a **read-discipline contract** in the cache-stable prefix
 (Track E2, [[decisions/ADR-0008-read-discipline-contract]]) — surgical reads, no repeat reads, terse
 tool output — enforced at CI time by the `read-discipline` verb of `tools/sdlc-lint` (part of `all`).
@@ -81,7 +84,9 @@ otherwise a fresh agent starts from the plan and phase report. A run started fro
 `.claude/worktrees/<name>` whose `docs/plans` resolves outside the worktree enters **worktree guard
 mode** (Step 2 item 2a; the resolver computes the flag as `plan.worktree_guard` since #266): the orchestrator writes `docs/plans` files itself, including the
 `=== DELIVERABLE ===` of Bash-less agents, and every phase trailer carries a
-`handoff_write_workaround:` block.
+`handoff_write_workaround:` block. In docs-repo mode this guard never fires: `docs/plans` must be a
+plain git-ignored directory inside the task worktree, and the resolver halts otherwise (ADR-0044
+D13, D31).
 
 A run can start from a structured brief instead of one line (#258,
 [[decisions/ADR-0042-brief-intake-is-a-standalone-skill-not-an-agent]]). `/sdlc:brief` interviews
@@ -136,8 +141,8 @@ control neither, a constraint stated in Step 0a-1 and enforced doc-wide by sdlc-
   handoff and `gh` PR state, and `/sdlc:land` (`commands/land.md`) is the user-facing command;
   the orchestrator and document-writer drive it from the run plan's `docs_repo` field; `archive`
   publishes sealed runs to the docs repo's `runs_archive` and `migrate-runs` moves the legacy
-  layout, see
-  [[architecture/docs-repo-worktrees]])
+  layout; `/sdlc:report` and `/sdlc:aar` also read that archive, deduplicated by slug and start
+  time, see [[architecture/docs-repo-worktrees]])
 - `tools/sdlc-lint/lib/read-discipline.mjs`
 - `tools/sdlc-lint/lib/plugin-paths.mjs`
 

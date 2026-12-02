@@ -192,11 +192,14 @@ assets; open it straight in a browser.
 total spend, cost over time, cost by phase and by model, cache-hit trend, cap-breach incidents,
 skip-rule frequency, the QA-iteration distribution, and a by-policy breakdown (runs, cost, cap
 breaches and loop rounds per orchestration policy; a run with no recorded policy counts as
-`standard`). Reuses the run metrics; spends **no** LLM tokens.
+`standard`). Reuses the run metrics; spends **no** LLM tokens. With a docs repo configured it also
+reads the runs archived on the docs main branch, failed and abandoned ones included, counting each
+run once.
 
 **`/sdlc:aar` — After Action Review.** Reviews a completed run (token cost + how the agents
 cooperated) from its telemetry + session transcript, proposes improvements, and — only on your
-approval — appends curated lessons to `.sdlc/sdlc-lessons.md`. The orchestrator injects those
+approval — appends curated lessons to `.sdlc/sdlc-lessons.md`. With a docs repo, a run whose local
+copy is gone is reviewed from its archived telemetry. The orchestrator injects those
 lessons into later runs' phase prompts (cache-safe, in the stable prefix), closing a lightweight
 learning loop.
 

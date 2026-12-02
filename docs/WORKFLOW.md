@@ -266,6 +266,9 @@ docs/plans/<task-slug>/
 └── _telemetry.json                 # per-phase tokens / cost / skips
 ```
 
+With a docs repo configured, the sealed run is also archived in the docs repository (see
+[section 6](#6-docs-repo-and-parallel-worktrees-opt-in)).
+
 See [`WALKTHROUGH.md`](WALKTHROUGH.md) for a full end-to-end run of these phases on a real task.
 
 ### Resuming an interrupted run
@@ -291,6 +294,135 @@ node tools/sdlc-lint/cli.mjs resume docs/plans/<slug>
 ```
 
 **Non-goal:** resume trusts the code on disk; it does not restore git state.
+
+## 6. Docs repo and parallel worktrees (opt-in)
+
+A project that keeps its documentation in a separate repository, attached as a git submodule, can
+run several tasks in parallel, each in its own worktree, and land the docs together with the code.
+Nothing here applies until `docs_repo` is set in `.sdlc/sdlc.local.yaml` (keys and rules:
+[Configuration](CONFIGURATION.md#docs-repository-and-worktrees)). One deterministic tool,
+`tools/land/cli.mjs`, owns the lifecycle; `/sdlc:land` is its front end. A worked example is in the
+[Walkthrough](WALKTHROUGH.md#parallel-tasks-with-a-docs-repo).
+
+**Before the first `setup`:**
+
+- **Direct push rights.** `land` pushes its merges straight to `<remote>/<base_branch>` and to the
+  docs repo's main branch, and every run archive pushes straight to docs main; no PR is merged. A
+  base branch that requires a pull request rejects the code push after the docs push has landed:
+  the branch sticks at `failed@docs-pushed` (doctor: `docs-without-code`), every other `land` is
+  refused and `abandon` is closed. `land` checks neither review nor CI, so landing only after
+  approval is your discipline. Protected-branch and PR-merge setups need the PR/hybrid landing
+  mode, which is not built yet (backlog K3-a).
+- **Committed ignore lines.** `/.worktrees/` (or your `worktrees_dir`) and `/docs/plans/` must be in
+  `.gitignore` on the base branch, committed and pushed: task worktrees are created from
+  `<remote>/<base_branch>`, and `setup` refuses while either path is not ignored.
+
+```
+<project>/                          main checkout, never touched by land
+  .worktrees/                       worktrees_dir, must be git-ignored
+    feat-login/                     task worktree for branch feat/login
+      <docs_repo.path>/             real submodule checkout on its own docs branch feat/login
+      docs/plans/<slug>/            run records: a plain, git-ignored directory
+    _integration/                   detached at <remote>/<base_branch>; used by land, archive,
+                                    status flips and abandon (for a pending land ref), never by hand
+  .git/sdlc/land/<key>.json         per-branch state (the source of truth) + <key>.md handoff;
+                                    <key> is the URI-encoded branch, e.g. feat%2Flogin.json
+  .git/sdlc-merge.lock              one merge lock for land, abandon, cleanup, archive, migrate-runs
+```
+
+### Lifecycle
+
+1. **Create the worktree.** `/sdlc:land setup <branch>` creates `<worktrees_dir>/<branch-dir>`
+   (the branch name with `/` replaced by `-`),
+   checks out the docs submodule on a docs branch of the same name and records the state `setup`.
+   A worktree made by other means is adopted when a run starts in it (`setup --adopt`).
+2. **Run the pipeline inside it.** `/sdlc:start` halts in the main checkout and prints the `setup`
+   command. In the worktree, the orchestrator marks the branch `in-progress`. Documentation goes to
+   the docs branch as one `docs: <slug>` commit; `document-writer` opens the code PR (or updates the
+   branch's open PR) and the orchestrator marks `docs-committed`, `pr-open` and `awaiting-decision`.
+3. **Seal and archive.** `finish` archives the run records on the docs main branch (see below).
+4. **Handoff and the land question.** At the end of an interactive run the orchestrator shows the
+   branch's handoff and asks "Land `<branch>` now?". **Later**, and a headless run, print the next
+   command instead.
+5. **Land or abandon,** at any later time: `/sdlc:land <branch>` or `/sdlc:land abandon <branch>`.
+   A later run on the same branch is allowed until landing starts and returns it to `in-progress`.
+6. **Clean up.** `land` removes the worktree and the branches itself unless `--keep`;
+   `/sdlc:land cleanup <branch>` does it later for a `landed` branch. A worktree taken over with
+   `setup --adopt` is never removed by `land`, `abandon` or `cleanup`, and its code branch is kept
+   while it is still checked out there.
+
+```mermaid
+flowchart TD
+    S[setup] --> IP[in-progress]
+    IP --> DC[docs-committed] --> PRO[pr-open] --> AD[awaiting-decision]
+    IP -. no docs commit .-> PRO
+    IP -. no docs commit .-> AD
+    DC -.-> AD
+    AD -. new run .-> IP
+    AD -- "/sdlc:land" --> DML["landing:docs-merged-local"]
+    DML --> CML["landing:code-merged-local"]
+    CML --> GB["landing:gitlink-bumped"]
+    GB --> DP[docs-pushed] --> CP[code-pushed] --> L[landed] --> CL[cleaned]
+    AD -. no docs changes .-> CML
+    DML -. docs-only .-> GB
+    CML -. no docs changes .-> CP
+    AD -- "/sdlc:land abandon" --> AB[abandoned]
+    DML & CML & GB & DP & CP -. failure .-> F[failed]
+    F -. local failure, new run .-> AD
+```
+
+`abandon` is allowed from every stage before `docs-pushed`; after that only `land` may continue,
+and after `landed` the branch is closed. A failure during landing moves the branch to the side state
+`failed` with the stage it left (`failed_at`), a reason and a next action. A local failure (before
+anything was pushed) can be landed again, abandoned, or returned to `awaiting-decision` by a new run.
+When a PR was merged on GitHub before `land` and the merge kept the branch's commits, the status
+shows `pr-merged-externally` and the next action becomes `/sdlc:land <branch> --docs-only` (a merge commit or
+a fast-forward, so the branch is already in `<remote>/<base_branch>`). After a squash or rebase
+merge no status is derived and the next action stays the plain `/sdlc:land <branch>`.
+
+### How `land` lands
+
+Under the merge lock, in the `_integration` worktree, `land` prepares three steps locally: merge the
+docs branch into the docs main branch, merge the code branch into the base branch, and bump the
+submodule pointer (gitlink) to the docs merge. Only when all three are clean does it push: docs main
+first, then code. A rejected code push gets one automatic retry. Every stage is persisted, so a
+rerun of `land` resumes where the last one stopped; there are no revert commits. Pushing the code
+merge makes GitHub mark the PR merged.
+
+- **The gitlink rule.** Only `land` moves the docs submodule pointer. The task worktree sets
+  `submodule.<name>.ignore=all`, agents stage code with
+  `git add -A -- . ':(exclude)<docs_repo.path>'` and never commit the gitlink, and `land` discards
+  any gitlink change on the branch before the code merge.
+- **The `docs/plans` rule.** During a run `docs/plans/<slug>` is a plain git-ignored directory in
+  the task worktree, never a symlink into the submodule. `docs_repo.path` must not equal, contain or
+  sit under `docs/plans`, and the resolver halts a run whose `docs/plans` is a symlink, resolves
+  outside the worktree, is tracked or is not ignored. So the harness worktree guard (vault commits
+  only from the main checkout) never applies in docs repo mode: a run where it would is halted
+  instead. Without `docs_repo` the guard is unchanged.
+
+### Run records and the archive
+
+Living docs land with the code; run records do not wait for a merge. When a run is sealed,
+`land archive` copies its top-level `*.md` and `*.json` files to
+`<docs_repo.path>/<runs_archive>/<YYYY-MM-DD>-<slug>/` (default `runs_archive: sdlc/runs`), writes a
+`run.md` with Dataview frontmatter and the session-recorder note, and commits it straight onto the
+docs main branch. `run.md` starts as `sealed` and becomes `landed` or `abandoned` when the branch
+does. Failed and abandoned runs are archived too, so `/sdlc:report` and `/sdlc:aar` read the archive
+as well as the local `docs/plans`. A Dataview query in `<dirname(runs_archive)>/_journal.md` (`sdlc/_journal.md` with the default
+`runs_archive`) replaces the appended
+`docs/plans/_journal.md`.
+
+When the archive cannot run at once (no `_integration` worktree yet, a busy lock, an unreachable
+remote), the run waits in `.git/sdlc/runs/` and the next archive, `land` or `abandon` publishes it;
+`/sdlc:doctor` reports waiting runs as `archive-pending`. A project that kept run records inside the
+docs repo behind a committed `docs/plans` symlink is halted until `/sdlc:doctor` migrates it
+(`land migrate-runs`, dry run first, applied only on your yes).
+
+Every verb exits `0` ok, `1` refused or failed with a reason, `2` usage error. `land`, `abandon`,
+`cleanup` and `migrate-runs` exit `3` when the merge lock is busy; `archive` never does: it defers
+the run and exits `0` with `deferred: true`. `status`, `doctor` and `mark` never take the lock. The
+minimum git version is 2.33.0. The decisions behind all of this are recorded in ADR-0044 in the
+[`.brain/`](../.brain/) vault.
 
 ---
 

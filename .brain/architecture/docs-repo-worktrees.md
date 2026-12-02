@@ -23,6 +23,9 @@ source: ADR-0044
     sdlc/land/<encodeURIComponent(branch)>.json  machine state, SSOT (D17)
     sdlc/land/<encodeURIComponent(branch)>.md    handoff render (D16)
     sdlc/runs/<encodeURIComponent(branch)>/<slug>/  run records waiting for the next archive
+    sdlc/runs/.last-error.json                      last deferral, shown by doctor (archive-pending)
+    sdlc/runs-kept/<branch-key>/<run>/              files the archive would not publish (archive-kept)
+  <docs path>/<runs_archive>/<YYYY-MM-DD>-<slug>/   on docs main: archived run + run.md (D32, D33)
 ```
 
 The tool is `plugins/sdlc/tools/land/cli.mjs` with verbs `setup | mark | land | status | abandon |
@@ -108,6 +111,11 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
 
 ## Abandon and cleanup (D7, D14, R33, R35-R37, R42, R44)
 
+- **D7 and D14 in short.** The docs branch never reaches the docs remote through `land`: land
+  fetches it locally from `<wt>/<docs path>` into the integration worktree (D7). Only `abandon`
+  pushes it, so unmerged docs work survives the worktree. `land` removes its own worktree and
+  branches unless `--keep`; `abandon` never deletes unmerged, unpushed docs work without
+  `--discard-docs` (D14). The bullets below are the mechanics.
 - `abandon` is allowed wherever the stage machine permits `-> abandoned` (R35); the transition
   check runs before any side effect. Both verbs hold the merge lock for their whole run (busy exits
   3 with the holder); `land` calls the lock-free forms (`cleanupBranch(..., {locked: true})`).
@@ -144,8 +152,9 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
   push succeeded on the server but `docs-pushed` was never persisted. A failed fetch refuses as
   "cannot verify". Abandoning there would leave docs on main describing code that never lands.
 - `abandon` also deletes `refs/sdlc/land/<key>` in the integration docs repo if present.
-- An adopted worktree is never removed by either verb (R36): a warning names it, and `cleanup`
-  keeps the code branch while it is still checked out there.
+- An adopted worktree (`setup --adopt`) is never removed by `abandon`, `cleanup` or `land`'s own
+  cleanup (R36): a warning names it, and the code branch is kept while it is still checked out
+  there.
 - `cleanup` needs `landed`, fetches, and refuses unless the branch is an ancestor of
   `<remote>/<base>` (nothing removed). It also refuses (R39, R41, no override flag, state stays
   `landed`) while a non-adopted worktree holds work that removal would destroy: uncommitted code
@@ -305,8 +314,10 @@ re-check of the claimed file (rename keeps mtime). Immediately before it rename-
 the holder re-verifies that the mutex still holds exactly the string it wrote, and aborts as busy if
 not (a stalled holder whose mutex was cleared). A claimed file that fails the re-check is linked
 back; if the link hits `EEXIST` (someone created a new file in the gap) the claimed file is never
-deleted but left as `<lock>.<pid>.stale`, and the attempt is busy. `/sdlc:doctor` will sweep such
-`.stale` leftovers (a later task).
+deleted but left as `<lock>.<pid>.stale`, and the attempt is busy. `/sdlc:doctor` sweeps such
+`.stale` leftovers (shipped in #274 as `land doctor --sweep-stale`: the parking pid must be dead
+and the file older than 10 s; a `.stale` still holding a live process's lock is reported as
+`parked-live-lock`, never swept).
 
 Remaining windows, all needing a holder stalled for more than 10 s plus a precisely timed racer:
 the gap between the stat and the rename when an abandoned mutex is cleared, and the gap between the
