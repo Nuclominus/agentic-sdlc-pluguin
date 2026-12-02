@@ -284,7 +284,8 @@ on `<remote>/<main_branch>` (the docs push landed but its stage was never persis
 `mark awaiting-decision` (R47), a `docs_commit` that is already on docs main is reused as the local
 docs merge when the docs branch adds nothing new. land goes `landing:docs-merged-local ->
 code-merged-local -> gitlink-bumped -> docs-pushed` (no push needed) and bumps to it, so the gitlink
-never lags behind docs main. `docs_commit` is never nulled in that case. From `docs-pushed` (or `failed@docs-pushed`) the docs merge and push are
+still reaches that docs merge (docs main itself may be further ahead, for example by run-archive
+commits). `docs_commit` is never nulled in that case. From `docs-pushed` (or `failed@docs-pushed`) the docs merge and push are
 skipped: the code merge and bump are redone on top of `docs_commit` and the code is pushed, so the
 docs merge commit appears on docs main exactly once. From `code-pushed` only `landed` (and cleanup)
 remain. There are no revert commits.
