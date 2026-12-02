@@ -6,7 +6,7 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 `sdlc` `3.4.1` → `3.5.0`, `android-foundation` `3.4.0` → `3.5.0` (minor: the `goal` orchestration
 policy, `/sdlc:report` by policy, docs repo mode with `/sdlc:land` and the run archive from #272–#291,
-plus the docs-repo-mode guidance in the Android rules and vault skills.)
+plus the docs-repo-mode guidance in the Android rules and vault skills from #293.)
 
 ### Added
 
@@ -56,6 +56,16 @@ plus the docs-repo-mode guidance in the Android rules and vault skills.)
     ignored `worktrees_dir` and `docs/plans`, locks, failed or blocking branches, `archive-pending`,
     `legacy-run-layout`); init scaffolds a commented `docs_repo:` block and offers the two
     `.gitignore` lines.
+
+### Changed
+
+- **The Android rules and vault skills know docs repo mode** (android-foundation, #293). The vault
+  path stays hard-coded, so a docs repo project sets `docs_repo.path: .obsidian-vault`. The
+  workflow rule, `android-docs-vault` and `manage-vault` run in the task worktree, commit vault
+  notes inside the submodule as one `docs: <slug>` commit and never commit the `.obsidian-vault`
+  gitlink, which only `/sdlc:land` moves. `manage-vault` also checks the submodule's own status,
+  since the task worktree hides it. `android-ci` keeps CI jobs from needing, committing or bumping
+  the docs submodule.
 
 ### Fixed
 
