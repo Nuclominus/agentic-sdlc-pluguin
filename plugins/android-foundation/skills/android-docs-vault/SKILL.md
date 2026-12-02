@@ -94,7 +94,9 @@ skill § Test tags. This note is the concrete index only.
 
 - [ ] No `_vault-pending.md` at the repo root — its presence means the docs gate ran with **no
       vault** (often an untracked vault a git worktree never inherited). Restore/track it and
-      re-validate, or record why docs are deferred. An absent vault is not a silent pass.
+      re-validate, or record why docs are deferred. An absent vault is not a silent pass. In
+      docs-repo mode the usual cause is a `docs_repo.path` other than `.obsidian-vault` or an
+      uninitialised submodule in the task worktree (`/sdlc:land setup` checks it out).
 - [ ] Every hook-created stub is filled; no `<!-- STUB -->` marker remains in any changed note.
 - [ ] Every changed note has fresh `updated:` frontmatter.
 - [ ] New modules have `.obsidian-vault/modules/<name>.md`; new screens have
@@ -114,6 +116,14 @@ skill § Test tags. This note is the concrete index only.
 - [ ] Templates in `_templates/` are unchanged.
 
 STOP and fix the vault if any item fails. Then `gh pr create`.
+
+**Docs-repo mode** (`docs_repo` in `.sdlc/sdlc.local.yaml`). The vault is a docs repository
+attached as a submodule, and its path stays hard-coded: the project uses
+`docs_repo.path: .obsidian-vault`. The vault checkout in the task worktree is on the same-named
+docs branch. Commit vault notes there as one `docs: <slug>` commit, never push the docs branch, and
+stage code without the `.obsidian-vault` gitlink (the run's `docs_repo_rules` trailer gives the
+exact commands). `/sdlc:land` merges the docs, then the code, then bumps the gitlink, so the vault
+on docs main only ever describes merged code.
 
 **Model note.** The documentation role defaults to a low tier, which is fine for vault edits but
 unreliable for an outward-facing `gh pr create` combined with a cross-repo / submodule commit. When

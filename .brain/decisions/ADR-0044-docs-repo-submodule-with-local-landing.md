@@ -42,8 +42,9 @@ numbered D1-D36 and are condensed below.
   it merged.
 - **D11** The orchestrator asks "land now?" at the end of an interactive run and calls the same CLI
   verb. `/sdlc:land` runs it any time later. Non-interactive runs print the command.
-- **D25** One command `/sdlc:land [setup|status|abandon|cleanup]` (bare = land). One tool with the
-  same verbs plus `mark`.
+- **D25** One command `/sdlc:land [setup|status|abandon|cleanup|archive|migrate-runs]` (bare =
+  land; `archive` and `migrate-runs` joined with the run archive, #289). One tool with the same
+  verbs plus `mark` and `doctor`.
 
 ### Worktrees and the integration worktree
 
@@ -137,35 +138,39 @@ numbered D1-D36 and are condensed below.
 - **D34** No hand-appended shared files. `_journal.md` and `_index.md` are replaced by Dataview
   queries in a vault note (`sdlc/_journal.md` holds the query). `session-recorder` writes its note
   into `run.md` instead of appending to the journal. `_model-enforcement.log` moves into each run
-  directory.
+  directory (not yet implemented: it still sits in the worktree's `docs/plans/`; backlog K3-g).
 - **D35** `/sdlc:report` and `/sdlc:aar` gain a `runs_archive` source: they read the archive (after
   `fetch`, from the docs remote's main branch) as well as local `docs/plans`, deduplicating by slug.
 - **D36** A project-agnostic one-shot migration verb `land migrate-runs [--from <dir-in-docs-repo>]
-  [--dry-run]`. The source is detected by resolving the code repo's `docs/plans` symlink into the
+  [--dry-run | --apply]` (a dry run unless `--apply`). The source is detected by resolving the code repo's `docs/plans` symlink into the
   docs repo; `--from` overrides it. It moves each run directory into `<runs_archive>/<date>-<slug>/`
   with a generated `run.md` (date from `_telemetry.json`, else the git commit date), folds
   `_journal.md` entries into each `run.md`, removes the committed `docs/plans` symlink from the code
   repo, and replaces a symlinked submodule in existing worktrees with a real submodule checkout. No
   symlink and no `--from` means it does nothing. Idempotent. Never automatic: `/sdlc:doctor` detects
   the legacy layout (finding `legacy-run-layout`), shows the `--dry-run` result and migrates only
-  after explicit approval. The resolver blocks a `docs_repo` run while the legacy layout is present
-  and points to `/sdlc:doctor`.
+  after explicit approval. The manual route is `/sdlc:land migrate-runs [--from <dir>]`: it shows
+  the dry run and passes `--apply` only after the user confirms. The resolver blocks a `docs_repo`
+  run while the legacy layout is present and points to `/sdlc:doctor`.
 
 ### Delivery and process
 
 - **D26** Real-git probe tests come first and stay in CI as regression tests. They pin the minimum
   git version that doctor checks (2.33.0, the lowest version the probe tests were run on).
-- **D27** Six PRs into `develop`; PR-2 to PR-4 are parallelisable after PR-1.
+- **D27** Six PRs into `develop`; PR-2 to PR-4 are parallelisable after PR-1. Delivered as seven:
+  PR-5 was split into the pipeline integration (#280) and the run archive (PR-5b, #289), and PR-6
+  is the documentation review that closes the series.
 - **D28** Decisions live here; mechanics live in [[architecture/docs-repo-worktrees]]. Both are
   listed in their MOCs in the same commit.
 - **D29** `/sdlc:batch` (it references a non-existent `batch-pipeline` skill) is out of scope. A
-  follow-up task is proposed after PR-2.
+  follow-up task is proposed after PR-2. It is still open as backlog K3-c.
 
 ## Consequences
 
 - A new tool, `plugins/sdlc/tools/land/`, dependency-free (Node built-ins only), called from skills
   as `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs"`. No logic lives in hooks, so the capability
-  works on hosts that drop hooks (Antigravity).
+  works on hosts that drop hooks (Antigravity, muted since
+  [[decisions/ADR-0046-antigravity-host-is-muted]]).
 - New config keys `docs_repo`, `worktrees_dir`, `base_branch`, `runs_archive` in
   `.sdlc/sdlc.local.yaml`. Everything is dormant until `docs_repo` is set.
 - A `docs_repo.path` equal to, above or below `docs/plans` is refused by config validation. This
@@ -175,12 +180,20 @@ numbered D1-D36 and are condensed below.
 - Run records no longer depend on a merge outcome, so cost and AAR analysis sees failed and
   abandoned runs as well.
 - Every CLI verb supports `--json` and exits `0` ok, `1` refused or failed with a reason, `2` usage
-  error, `3` lock busy.
+  error; `land`, `abandon`, `cleanup` and `migrate-runs` exit `3` on a busy lock, while `archive`
+  defers and exits `0`.
+- `land` and every `archive` push straight to `<remote>/<base_branch>` and the docs main branch, so
+  the user needs direct push rights to both. A base branch that requires a pull request rejects the
+  code push after docs are on main: the branch sticks at `failed@docs-pushed`, doctor reports
+  `docs-without-code`, other lands are refused and abandon is closed. `land` checks neither review
+  nor CI. Protected-branch and PR-merge setups wait for the PR/hybrid landing mode (backlog K3-a).
 - `/sdlc:batch` stays untouched; its repair is a backlog item.
 - Legacy layouts (a `docs/plans` symlink into the docs repo) are blocked until migrated through
   `/sdlc:doctor`, by design never silently.
 - Minimum git version: 2.33.0 (lowest version the probe tests were run on).
 
 ## Related
-- Implemented by: (none yet)
+- Implemented by: #272 (PR-1, foundation), #274 (PR-2, setup/mark/doctor), #276 (PR-3,
+  land/abandon/cleanup), #278 (PR-4, status/handoff and `/sdlc:land`), #280 (PR-5, pipeline
+  integration), #289 (PR-5b, run archive and `migrate-runs`). PR-6 reviews the documentation.
 - Relates to: [[architecture/docs-repo-worktrees]] / [[architecture/pipeline-orchestrator]] / [[decisions/ADR-0019-the-run-start-is-one-command]] / [[decisions/ADR-0003-session-recorder-run-journal]]

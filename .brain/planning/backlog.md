@@ -275,36 +275,76 @@ _Tracks E6–E8, F, and G derive from the repo-root `Roadmap Development Plan.md
 
 ## Track K — docs repo and worktrees (follow-ups to ADR-0044)
 
-Deferred by [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]; promote to the roadmap
-when scheduled.
+Deferred by [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]. Each item below is a
+**standalone backlog item**, not a sub-item of the roadmap row K3: K3 (the PR series #272-#289)
+is complete without them. The `K3-` prefix only records where an item came from. Promote an item to
+its own roadmap row when it is scheduled.
 
-### K3-a — PR / hybrid landing mode *(feature; D2)*
+### K3-a — PR / hybrid landing mode *(standalone; follows K3, ADR-0044 D2)*
 The shipped model is a local merge. A mode that merges through the hosting PR (or a hybrid: docs
 locally, code via PR) needs its own lock-free ordering story for the gitlink bump.
 
-### K3-b — Configurable Android vault path *(small; D15)*
+### K3-b — Configurable Android vault path *(standalone, small; follows K3, ADR-0044 D15)*
 The Android vault path stays hard-coded (`.obsidian-vault`). Make it a config key so
-`docs_repo.path` can point anywhere.
+`docs_repo.path` can point anywhere. Until then the android-foundation docs tell a docs-repo
+project to use `docs_repo.path: .obsidian-vault`.
 
-### K3-c — Repair `/sdlc:batch` *(correctness; D29)*
-`/sdlc:batch` references a `batch-pipeline` skill that does not exist. Out of scope for ADR-0044;
-propose the repair after PR-2 of the series.
+### K3-c — Repair `/sdlc:batch` *(standalone, correctness; follows K3, ADR-0044 D29)*
+`/sdlc:batch` references a `batch-pipeline` skill that does not exist. Out of scope for ADR-0044
+and still open after the series; its worktree handling also predates docs-repo mode.
 
-### K3-d — Doctor sweeps stale lock leftovers *(small; D8)* — done in #274
+### K3-d — Doctor sweeps stale lock leftovers *(standalone, small; follows K3, ADR-0044 D8)* — done in #274
 `/sdlc:doctor` sweeps `<lock>.<pid>.stale` leftovers that a failed lock put-back parks next to
 `sdlc-merge.lock`. Shipped as `doctor --sweep-stale` (the parking pid must be dead and the file
 older than 10 s), with a `.stale` that still holds a running process's lock reported as
 `parked-live-lock` instead of swept.
 
-### K3-e — Fence the merge lock before each push *(correctness; D8, D9)* — done in #276
+### K3-e — Fence the merge lock before each push *(standalone, correctness; follows K3, ADR-0044 D8, D9)* — done in #276
 `land` checks that the merge lock file still holds exactly the string it wrote (`stillHeld`)
 immediately before the docs push and before every code push attempt, bounding the residual
 two-holder window described in [[architecture/docs-repo-worktrees]]. A lost lock pushes nothing.
 
-### K3-f — `--docs-only` after a squash or rebase merge *(correctness; D19)*
+### K3-f — `--docs-only` after a squash or rebase merge *(standalone, correctness; follows K3, ADR-0044 D19)*
 `land --docs-only` requires the code branch to be an ancestor of `<remote>/<base>`. A PR merged
 externally by squash or rebase never satisfies that, so the D19 next action (`land --docs-only`)
 cannot land the docs. The design needs a path for it, for example comparing trees or accepting the
 PR's merge commit from `gh`. Since #278, `status` offers `--docs-only` only when the branch tip is
 already in the remote base, so the handoff falls back to a plain `land` instead of a step that
 would be refused; the docs-only path itself is still missing.
+
+### K3-g — `_model-enforcement.log` per run directory *(standalone, small; follows K3, ADR-0044 D34)*
+D34 moves `_model-enforcement.log` into each run directory, so it is archived with its run. Not
+implemented: the log still sits in the worktree's `docs/plans/`, is never archived, and is removed
+with the worktree. Write it to `docs/plans/<slug>/`. The archive publishes only top-level `*.md`
+and `*.json` files, so either the allowlist or the file name has to change as well.
+
+### K3-h — Run-archive minor follow-ups *(standalone, polish; follows K3, ADR-0044 D30-D36)*
+Optional items left by the review rounds of #289 (its description lists them under "Known minor
+follow-ups"). None loses data; each fails safe.
+- **Network and time budget.** A docs remote that fails mid-drain marks every waiting run blocked
+  (about 40 s each when it hangs) instead of deferring once, and doctor's advice for that case is
+  wrong. Quick mode has no overall time budget. The 20 s network limit also applies to attended
+  `/sdlc:land archive` and the land drain, with no override.
+- **Reporting.** A rejected own run defers the whole call, and its reason reaches doctor only after
+  a later drain. A failure after a successful push is reported as a deferral. Doctor prints raw
+  multi-line git stderr, repeats it under "last archive error", and can show a stale per-run error.
+- **Recovery wording.** The documented recovery for a blocked run should also say to fix the file in
+  the worktree's `docs/plans/<slug>/`, or a later stash restores the blocked version.
+- **Edge cases.** A deferred interim copy can briefly republish an older `_note.md` (self-heals). A
+  kept diverged file is left out of the publish record, so the next own archive can publish the
+  local copy over a teammate's edit (both versions survive in history and `runs-kept`). A teammate's
+  `run.md` body is dropped when the generated markers were deleted. Stashed directories with dot or
+  non-slug names are never drained or counted. A crash between keeping files and removing a copy
+  re-keeps them as `name.2`. A narrow stash/remove race exists on the deferral path.
+- **Cosmetics and reads.** `archived at …` printed when only waiting runs drained; a journal-only
+  change committed under `archive <slug>`; flips rewrite a CRLF `run.md` to LF. Reading the local
+  run follows a symlinked `_note.md` / `_telemetry.json`; `archive-read` does not normalise CRLF
+  frontmatter; a real run named `rollup` is set aside to `runs-kept`; a run with no start time gets
+  a new `.N` directory on each archive; a SIGKILLed fetch can leave a ref `.lock`.
+
+### K3-i — Release check: a live docs-repo run end to end *(standalone, release checklist; follows K3)*
+Before releasing the series, run one real `/sdlc:start` in docs-repo mode on a scratch project with
+a docs submodule: `setup`, the run (adopt, marks, `docs: <slug>` commit, PR), the seal's archive and
+the recorder's note in `run.md`, the Step 6b handoff and "land now?", `land` (docs main, code, gitlink
+equal to docs main), and `cleanup`. The series was verified by unit, real-git probe and CLI smoke
+tests; no live `/sdlc:start` run has exercised it yet.

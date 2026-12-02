@@ -4,6 +4,40 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+### Added
+
+- **Docs repo mode: a docs submodule, parallel worktrees and local landing** (sdlc, ADR-0044;
+  #272, #274, #276, #278, #280, #289). Opt-in: nothing changes until `.sdlc/sdlc.local.yaml` sets
+  `docs_repo: {path, main_branch, remote}` (plus optional `worktrees_dir`, default `.worktrees`,
+  which must be git-ignored; `base_branch`, default from `origin/HEAD`; and `runs_archive`, default
+  `sdlc/runs`). Each task runs in its own worktree with its own docs branch, and docs land only
+  together with their code.
+  - **`/sdlc:land`** fronts the new dependency-free `tools/land/cli.mjs`: `setup <branch>` (or
+    `--adopt <path>`), `status [<branch>] [--all]` and `status <branch> --handoff`, bare `<branch>` to land, `abandon`,
+    `cleanup`, `archive` and `migrate-runs`. `land` merges docs, then code, then bumps the
+    submodule pointer in a detached `_integration` worktree under one merge lock, pushes only when
+    all three are clean (docs main first), retries a rejected code push once and resumes from the
+    last persisted stage. Only `land` moves the gitlink; any gitlink change on the branch is
+    discarded. Every verb takes `--json` and exits `0` ok, `1` refused or failed, `2` usage;
+    `land`, `abandon`, `cleanup` and `migrate-runs` exit `3` on a busy merge lock, while `archive`
+    defers the run and exits `0` with `deferred: true`.
+  - **The pipeline in docs repo mode.** The run starts only in a task worktree (the resolver halts
+    in the main checkout and names the `setup` command, and halts when `docs/plans` is not a plain
+    git-ignored directory in the worktree); the orchestrator adopts a worktree `setup` did not
+    create and marks the stages, `document-writer` commits `docs: <slug>` on the docs branch and keeps one PR per branch,
+    and an interactive run ends with the branch's handoff and "Land now?". In this mode the harness
+    worktree guard never applies; without `docs_repo` it is unchanged.
+  - **Run archive.** On seal, run records are archived on the docs main branch under
+    `<runs_archive>/<date>-<slug>/` with a Dataview `run.md` (`sealed`, then `landed` or
+    `abandoned`), failed and abandoned runs included. `/sdlc:report` and `/sdlc:aar` read the
+    archive; the session-recorder writes its note into `run.md`, and a Dataview query replaces the
+    appended journal. `migrate-runs`, run from `/sdlc:doctor` after approval, moves a legacy
+    `docs/plans` symlink layout into the archive.
+  - **`/sdlc:doctor` and `/sdlc:init`.** Doctor reports the docs repo setup (git 2.33.0 or newer,
+    ignored `worktrees_dir` and `docs/plans`, locks, failed or blocking branches, `archive-pending`,
+    `legacy-run-layout`); init scaffolds a commented `docs_repo:` block and offers the two
+    `.gitignore` lines.
+
 ### Fixed
 
 - **`/sdlc:start --brief <path>` and a quoted path now work** (sdlc). The resolver read only
