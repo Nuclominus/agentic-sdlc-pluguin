@@ -731,13 +731,16 @@ escalate as `unread` with `ask` (`abort` headless).
 
 **Review re-entry — no code reaches the PR unreviewed.** Development rounds started by a `test` or
 `qa` `return`, and by the gated phase of a `security.mode: loop`, write code after the review loop
-closed. When the recipe has a review loop phase, review that delta before the phase re-runs:
+closed. When the recipe has a review loop phase, review that delta before the phase re-runs. Every
+`loop` call of a pass, `--answer` included, carries `{review_flags}`: empty when the loop phase is
+named `review`, otherwise `{review_flags}` is `--kind review --max-rounds {loop.max_rounds}` with that
+phase's own resolved limit, exactly as in 3-loop step 2 (plus `--blocked` when 3d-2b calls for it):
 1. `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" delta {task_slug} --phase {review_phase} --from {phase} --report "docs/plans/{task_slug}/0X-{review_phase}.md"`
    — `{phase}` is the one whose `return` started the development round (`test`, `qa` or
    `security`). It opens a review pass and prints its `pass` label, `previous_findings` and
    `fix_diff` (the diff since that `return`).
 2. Dispatch the review loop phase with them, exactly as a 3-delta round (plus any `wont_fix:`
-   lines), and judge it with `--phase {review_phase} --pass {pass}`. A pass counts its own rounds,
+   lines), and judge it with `--phase {review_phase} --pass {pass} {review_flags}`. A pass counts its own rounds,
    but passes share the review budget: a pass may use what the main loop and earlier passes left of
    the review limit, and always at least one round, so new code is reviewed even when the budget is
    spent. The command applies this; print the `max_rounds` it returns.
@@ -773,7 +776,7 @@ applies to this run — a headless run has no one to ask, so `ask` arrives as `a
 - **`ask`** — `AskUserQuestion` with the reason and two options: **Continue** (the findings stay
   open) and **Abort the run**. Record the answer with
   `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" loop {task_slug} --phase {phase} --answer continue|abort`
-  (add `--pass {pass}` inside a review re-entry), then act as the matching bullet above. **Exception — `qa` under `qa.on_findings: ask`:** a capped
+  (add `--pass {pass} {review_flags}` inside a review re-entry), then act as the matching bullet above. **Exception — `qa` under `qa.on_findings: ask`:** a capped
   or stalled QA round keeps 3-qa-ask's non-fix choices, because an acceptance criterion that cannot
   be met may be the one that is wrong. Offer **Update the acceptance criterion**, **Accept as a
   known issue**, **Continue** and **Abort the run**, and record the answer with

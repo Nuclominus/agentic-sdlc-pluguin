@@ -366,3 +366,12 @@ test("third-review fixes are in the orchestrator prose (#288)", () => {
   const remediation = text.slice(text.indexOf("### remediation"), text.indexOf("### documentation"));
   assert.doesNotMatch(remediation, /bypasses the review\s+loop/, "the remediation prompt holds under security.mode: loop");
 });
+
+test("every review re-entry loop call carries the loop phase's kind and limit (#288 fourth review)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  const reentry = text.slice(text.indexOf("**Review re-entry"), text.indexOf("Decisions:", text.indexOf("**Review re-entry")));
+  assert.match(reentry, /--phase \{review_phase\} --pass \{pass\} \{review_flags\}/, "the judge call");
+  assert.match(reentry, /`\{review_flags\}` is `--kind review --max-rounds \{loop\.max_rounds\}`/, "defined once");
+  const escalate = text.slice(text.indexOf("**3-escalate."), text.indexOf("**3-qa-ask."));
+  assert.match(escalate, /--pass \{pass\} \{review_flags\}/, "the answer inside a pass carries them too");
+});

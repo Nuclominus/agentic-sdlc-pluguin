@@ -651,3 +651,25 @@ test("review re-entry passes share the review budget: a pass gets what the main 
     assert.deepEqual([p2.round, p2.max_rounds], [1, 1], "an exhausted budget still allows one review of the new code");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ---------------------------------------------------------------- fourth review fixes (#288)
+
+test("a re-entry pass on a review loop not named review uses that phase's own limit", () => {
+  const dir = runDir();
+  try {
+    setRun(dir, { run_id: "r" });
+    const s = "FINDINGS: critical=1 important=0 suggestion=0";
+    recordRound({ checkpointDir: cp(dir), phase: "code-review", kind: "review", maxRounds: 4, summary: s, snapshot: noSnap });
+    const p = recordRound({ checkpointDir: cp(dir), phase: "code-review", kind: "review", maxRounds: 4, pass: "after-test-1", summary: s, snapshot: noSnap });
+    assert.deepEqual([p.round, p.max_rounds, p.decision], [1, 3, "return"], "4 − 1 used, not review.max_rounds (5) − 1");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a prose mention of a key is not a count line; a garbled count line still is unread", () => {
+  const tests = "TESTS: added=1 passing=1 failing=0 skipped=0";
+  const ac = "AC: total=1 covered=1 waived=0 uncovered=0";
+  assert.deepEqual(parseCounts("qa", `${tests}\n${ac}\nOPEN_ISSUES: [AC: see table]`).missing, [], "`AC: see table` carries no name=N pair");
+  assert.deepEqual(parseCounts("qa", `${tests}\n${ac}\n${ac}`).missing, ["AC"], "a second real line is still a count mismatch");
+  assert.deepEqual(parseCounts("qa", `TESTS: failing two\n${ac}`).missing, ["TESTS"], "a garbled line is unread");
+  assert.deepEqual(parseCounts("qa", `TESTS: added=1 failing=0\n${ac}`).missing, ["TESTS"], "a line missing a required key is unread");
+});

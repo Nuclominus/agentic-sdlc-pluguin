@@ -126,11 +126,13 @@ act on it.
    - The rounds belong to one run. The resolver mints `plan.run_id` on a fresh run and returns the
      saved one on `--resume`; the orchestrator copies it into `_run.json`, and `_loops.json` keeps
      only rounds carrying the same id. A fresh run that reuses the slug starts at round 1, and a
-     resume keeps counting, even if `_run.json` were rewritten (a resume does not rewrite it).
+     resume keeps counting, even if `_run.json` were rewritten (a resume does not rewrite it). A
+     `--dry-run` mints none (`run_id: null`), so two previews stay identical and diffable.
    - An aspect-aware phase is judged once, after its whole fan-out, on the summed count lines of
      every aspect. The orchestrator passes how many aspects ran (`--aspects N`); unless exactly N
      well-formed lines arrive for each key, the round is unread, so a garbled aspect line never
-     sums into a clean round.
+     sums into a clean round. Only a match carrying a `name=N` pair is a count line: a prose
+     mention such as `AC: see table` is ignored, while `TESTS: failing two` is still unread.
 2. **Blocking counts.**
    - Review: the `FINDINGS:` counts at or above `review.min_severity`.
    - Security: the `ISSUES_FOUND:` counts at or above `security.min_severity`.
@@ -184,7 +186,8 @@ act on it.
    - **Review re-entry.** Every `return` records a tree, not only a review's. A development round
      started by a `test` or `qa` return, or by a security-loop remediation, writes code after the
      review closed. When the recipe has a review loop, `delta --from <phase>` opens a review *pass*
-     on exactly that diff. A QA ask answered `fix` counts as such a round, and its other answers
+     on exactly that diff. Every `loop` call of a pass carries the loop phase's own `--kind` and
+     `--max-rounds` when it is not named `review`, as 3-loop does. A QA ask answered `fix` counts as such a round, and its other answers
      write no code. The pass is judged under its own label, and only after it advances does the
      phase re-run.
    - **One review budget.** Passes share the review limit with the main loop: a pass may use what

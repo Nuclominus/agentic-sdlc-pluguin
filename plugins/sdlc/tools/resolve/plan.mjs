@@ -848,7 +848,7 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   const resumeSlug = resolveResume({ cwd, args }).slug;
   const savedPolicy = resumeSlug ? readRunPolicy(join(cwd, "docs", "plans", resumeSlug, ".checkpoint")) : null;
   // The run's identity is the machine's, not the model's: loop rounds are scoped to it (ADR-0045).
-  const runId = (resumeSlug && readRunId(join(cwd, "docs", "plans", resumeSlug, ".checkpoint"))) || randomUUID();
+  const runId = flag(args, "--dry-run") ? null : (resumeSlug && readRunId(join(cwd, "docs", "plans", resumeSlug, ".checkpoint"))) || randomUUID();
   const policyName = resolvePolicyName({ args, activePolicy: typeof activePolicy === "string" ? activePolicy : null, savedPolicy });
   if (policyName.halt) return { plan: null, prints, warnings, halt: policyName.halt };
   const locatedPolicy = locatePolicy(policyName.name, policies, { resumed: policyName.tier === "resume" });

@@ -1942,3 +1942,13 @@ test("run_id: a fresh run gets a new one, a --resume gets the one its _run.json 
     assert.equal(resolvePlan({ cwd: w.proj, args: "--resume=add-billing", env: w.env }).plan.run_id, "11111111-2222-3333-4444-555555555555");
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
+
+test("run_id: a dry run mints none, so two previews are identical", () => {
+  const w = world({ recipe: REVIEWED_RECIPE });
+  try {
+    const a = resolvePlan({ cwd: w.proj, args: "add billing --dry-run", env: w.env }).plan;
+    const b = resolvePlan({ cwd: w.proj, args: "add billing --dry-run", env: w.env }).plan;
+    assert.equal(a.run_id, null);
+    assert.deepEqual(a, b);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});

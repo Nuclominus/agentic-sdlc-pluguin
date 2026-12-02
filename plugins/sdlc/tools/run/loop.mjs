@@ -57,6 +57,8 @@ export function sumCountLines(text, key) {
   let matched = 0;
   let parsed = 0;
   for (const m of src.matchAll(new RegExp(`(?:^|[^A-Za-z_])${key}:[ \\t]*([^\\n]*?)(?=\\s+[A-Z][A-Z_]*:|$)`, "gm"))) {
+    // A mention with no `name=N` pair (`AC: see table`) is prose, not a count line.
+    if (!/[a-z_]+\s*=\s*\d+/.test(m[1])) continue;
     matched += 1;
     const one = parseCountLine(`${key}: ${m[1]}`, key);
     if (!one) continue;
