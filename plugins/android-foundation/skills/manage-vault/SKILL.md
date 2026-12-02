@@ -51,8 +51,19 @@ note without it is human/agent-written content (untouchable).
   If `git check-ignore .obsidian-vault` matches, or `git ls-files .obsidian-vault` is empty, warn and
   recommend tracking it (or completing its submodule registration). Never edit `.gitignore` silently —
   recommend it in the report.
+- **Docs-repo mode** (`docs_repo` set in `.sdlc/sdlc.local.yaml`; the sdlc plugin's docs-repo
+  worktrees). The vault is then the docs repository attached as a submodule. The vault path is
+  hard-coded, so the project must use `docs_repo.path: .obsidian-vault`; with any other path this
+  skill and the roles never see the vault. The submodule is tracked as a gitlink, which passes the
+  check above. Run the skill in a task worktree (`<worktrees_dir>/<branch>/`, default
+  `.worktrees/`, created by `/sdlc:land setup`), whose vault checkout is on the same-named docs
+  branch, never in the main checkout: living docs reach docs main only through `/sdlc:land`.
+  Commit vault changes inside the submodule (`git -C .obsidian-vault commit`), and never commit
+  the `.obsidian-vault` gitlink in the code repo; only `land` moves it.
 - **Dirty tree.** If `git status --porcelain` is non-empty and the run will write, warn and ask before
-  proceeding (unless `--allow-dirty`).
+  proceeding (unless `--allow-dirty`). In docs-repo mode also check
+  `git -C .obsidian-vault status --porcelain`: the task worktree hides submodule changes
+  (`submodule.<name>.ignore=all`).
 - **`--dry-run`** prints every planned action (what would be added / regenerated / archived) and writes nothing.
 
 ## Phases

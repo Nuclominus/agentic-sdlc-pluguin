@@ -17,7 +17,8 @@
 A complete run of the `android-feature` pipeline on a simple, realistic task. This traces every phase,
 the two-pass development gate, the review loop firing once, the parallel security/test group, and the
 artifacts produced. Console blocks show the orchestrator's verbatim banners; summary blocks show the
-compact handoffs agents return.
+compact handoffs agents return. The last section runs two tasks in parallel worktrees with a docs
+repository: [Parallel tasks with a docs repo](#parallel-tasks-with-a-docs-repo).
 
 > **Task:** `Add a Settings screen with a dark-mode toggle that persists across launches.`
 
@@ -242,6 +243,140 @@ STATUS: PR ready
 - **The parallel group** dispatching security and test together.
 - **Platform standard injection** — security ran MASVS/MASTG, not web-OWASP, with zero core changes.
 - **Compact handoffs** — each phase returns a small summary; full detail lives in `docs/plans/<slug>/`.
+
+---
+
+## Parallel tasks with a docs repo
+
+The same project, now with its documentation in a separate repository attached as the submodule
+`docs-vault`. Two tasks run in parallel, each in its own worktree: one is landed, the other is
+dropped. The lifecycle behind it is in [How it works](WORKFLOW.md#6-docs-repo-and-parallel-worktrees-opt-in).
+
+### Configure once
+
+```yaml
+# .sdlc/sdlc.local.yaml
+docs_repo:
+  path: docs-vault
+  main_branch: main
+  remote: origin
+base_branch: develop
+```
+
+`.gitignore` must ignore `/.worktrees/` and `/docs/plans/`; `/sdlc:init` offers both lines, and
+`/sdlc:doctor` checks them along with the git version (2.33.0 or newer).
+
+### Create two worktrees
+
+From the main checkout:
+
+```
+/sdlc:land setup feat/settings-dark-mode
+/sdlc:land setup feat/onboarding-carousel
+```
+
+Each call creates `.worktrees/feat-settings-dark-mode` (and `.worktrees/feat-onboarding-carousel`)
+from `origin/develop`, checks out `docs-vault` inside it on a docs branch with the same name, and
+leaves the branch at stage `setup`. Starting a run in the main checkout instead is refused:
+
+```
+⛔ docs_repo: runs happen in a task worktree, not the main checkout.
+   Create one:   /sdlc:land setup feat/settings-dark-mode
+   Continue in:  /work/app/.worktrees/feat-settings-dark-mode
+```
+
+### Run both pipelines
+
+Open one session in each worktree and start the runs side by side:
+
+```
+# in .worktrees/feat-settings-dark-mode
+/sdlc:start "Settings dark mode"
+
+# in .worktrees/feat-onboarding-carousel
+/sdlc:start "Onboarding carousel"
+```
+
+Each run marks its branch `in-progress`, works in its own `docs/plans/<slug>/` (git-ignored, inside
+the worktree), and ends in the documentation phase: `document-writer` commits the docs as
+`docs: settings-dark-mode` on the docs branch in `docs-vault`, pushes the code branch and opens the
+PR. It never stages the `docs-vault` gitlink. The branch moves to `docs-committed`, `pr-open` and
+`awaiting-decision`. When the run is sealed, its records are archived on the docs main branch under
+`sdlc/runs/2026-12-02-settings-dark-mode/`; on the project's first run, before the `_integration`
+worktree exists, they wait in `.git/sdlc/runs/` and the first `land` publishes them.
+
+### The handoff and the land question
+
+Each run ends with its handoff:
+
+```
+# Land handoff: feat/settings-dark-mode
+
+## Where it stands
+Branch `feat/settings-dark-mode` is at `awaiting-decision`.
+Worktree: /work/app/.worktrees/feat-settings-dark-mode
+
+## Runs
+- settings-dark-mode
+
+## Pull request
+State: OPEN
+URL: https://github.com/acme/app/pull/41
+Checks: 6 passing, 0 failing, 0 pending
+
+## Merge stage
+setup → in-progress → docs-committed → pr-open → **[awaiting-decision]** → landing:docs-merged-local → landing:code-merged-local → landing:gitlink-bumped → docs-pushed → code-pushed → landed → cleaned
+
+## Next step
+/sdlc:land feat/settings-dark-mode
+```
+
+Then the question "Land `feat/settings-dark-mode` now?" with **Land now** and **Later**. Both
+branches answer **Later** here: the PRs still wait for review.
+
+### Land the first branch
+
+After the PR is approved, from the main checkout:
+
+```
+/sdlc:land status
+branch                   | stage             | runs | docs↑ | PR         | next
+feat/onboarding-carousel | awaiting-decision | 1    | 1     | OPEN 4✓ 0✗ | /sdlc:land feat/onboarding-carousel
+feat/settings-dark-mode  | awaiting-decision | 1    | 1     | OPEN 6✓ 0✗ | /sdlc:land feat/settings-dark-mode
+
+/sdlc:land feat/settings-dark-mode
+```
+
+The command shows the handoff, asks for confirmation, then runs `land`. Under the merge lock, in
+`.worktrees/_integration`, it merges the docs branch into `docs-vault` `main`, merges the code
+branch into `develop`, and commits `chore: bump docs submodule for feat/settings-dark-mode`. All
+three are local until each is clean; then it pushes docs `main` first and `develop` second, and
+GitHub marks PR #41 merged. It removes the worktree and the local branch, flips the archived
+`run.md` to `status: landed`, and the final handoff shows `cleaned`. Had another branch been landing
+at the same time, the second `land` would exit `3` naming the lock holder; `--wait <sec>` waits
+instead.
+
+### Abandon the second branch
+
+The carousel is dropped:
+
+```
+/sdlc:land abandon feat/onboarding-carousel
+```
+
+`abandon` first refuses, changing nothing, if the worktree or the docs checkout still holds work
+that removal would destroy, such as uncommitted changes (`--discard-changes` and `--discard-docs`
+override that, after an explicit confirmation). Otherwise it pushes the unpushed docs branch
+`feat/onboarding-carousel` to the docs remote, so the docs work is never lost, copies the run
+records out of the worktree, removes the worktree, keeps the code branch, and archives the run
+with `status: abandoned`. Nothing reaches docs `main`
+except the run record. The code PR stays open until you close it.
+
+### What is left
+
+Both runs sit in the docs repository under `sdlc/runs/`, one `landed` and one `abandoned`, and
+`/sdlc:report` counts both. `/sdlc:land status --all` still lists the two branches as history,
+because the state lives in the git common dir, not in the removed worktrees.
 
 ---
 

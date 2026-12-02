@@ -209,8 +209,15 @@ The feature is active only when `docs_repo` is present and valid. Otherwise it i
 
 Doctor finding ids: `git-version`, `worktrees-ignored`, `plans-not-ignored`, `gitmodules-without-config`,
 `docs-plans-overlap`, `config-warnings`, `lock-held` (ok), `lock-unreadable`, `stale-lock`,
-`parked-live-lock` (error, manual fix only), `stale-leftovers`, `failed-branches`, `docs-without-code` (error: docs on main without code), `corrupt-state`. Its fix commands use the absolute path of
-`cli.mjs`.
+`parked-live-lock` (error, manual fix only), `stale-leftovers`, `failed-branches`, `docs-without-code` (error: docs on main without code), `corrupt-state`,
+`archive-pending` (runs waiting to be archived), `archive-kept` (files kept out of the archive, for
+review) and `legacy-run-layout` (error: run records behind a committed `docs/plans` symlink). Its fix
+commands use the absolute path of `cli.mjs`.
+
+Every verb takes `--json` and exits `0` ok, `1` refused or failed with a reason, `2` usage error,
+`3` merge lock busy (the holder is named; `--wait <sec>` waits). The lifecycle (`setup`, the run,
+the end-of-run handoff and land question, `land`, `abandon`, `cleanup`) and the gitlink rule are
+described in [How it works](WORKFLOW.md#6-docs-repo-and-parallel-worktrees-opt-in).
 
 The configuration rules:
 

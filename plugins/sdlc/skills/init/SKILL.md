@@ -89,6 +89,7 @@ file uses only the neutral override fields.
    #   remote: origin
    # worktrees_dir: .worktrees
    # base_branch:                          # default: the branch origin/HEAD points to
+   # runs_archive: sdlc/runs               # run records, inside the docs repo
    ```
 
    The block stays commented: init never switches the feature on. Like the rest of the file it is
@@ -141,7 +142,7 @@ Wrote:
 
 ## Hard rules
 
-- **Idempotent.** Create-if-absent only. Never overwrite `.sdlc/sdlc.local.yaml`; the `.gitignore` line is appended only after approval and only once; never clobber the
+- **Idempotent.** Create-if-absent only. Never overwrite `.sdlc/sdlc.local.yaml`; the `.gitignore` lines are appended only after approval and only once; never clobber the
   agent-instructions file's content outside the managed block.
 - **Generic only.** The scaffolded file uses the platform-neutral override fields — no
   platform-specific block. Platform specifics are detected at runtime by the platform agents.

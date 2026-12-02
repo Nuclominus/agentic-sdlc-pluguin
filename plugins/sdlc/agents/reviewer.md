@@ -65,6 +65,12 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
   in THIS dispatch. A later round does not inherit round 1's invocation, and a short re-review of a
   small diff is not an exemption. If you cannot invoke one, say so under `BLOCKERS`; the
   orchestrator then redoes the round, whatever the counts say.
+- **Docs repo mode** — when your per-call context carries `docs_repo_rules`, the docs submodule
+  path they name is not code under review: its docs branch lands separately. A commit on the code
+  branch that changes that path's gitlink is an Important finding (only `land` may move it). The
+  task worktree hides submodule changes, so check with
+  `git diff --ignore-submodules=none <base>...HEAD -- <path>`, the base being the code base branch
+  the rules name.
 - **Report every finding at its true severity.** Never downgrade one to end the loop, never
   inflate one to keep it going. The orchestrator owns the thresholds and the round limit.
 

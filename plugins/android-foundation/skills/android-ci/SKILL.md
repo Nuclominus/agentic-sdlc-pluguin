@@ -180,7 +180,10 @@ Secrets required in the repository: `KEYSTORE_BASE64` (base64-encoded keystore),
 
 - Separate `lint` / `test` / `build` jobs; wire them with `needs:` for fast-fail.
 - Run `ktlintCheck` + `detekt` in parallel before tests.
-- Check out with `submodules: recursive` when the project uses submodules.
+- Check out with `submodules: recursive` when the project uses submodules. In docs-repo mode the
+  docs repository (the vault at `docs_repo.path: .obsidian-vault`) is a submodule too: the build
+  does not need it, so either give the checkout token read access to it or check out only the
+  build's own submodules. Never let a CI job commit or bump that gitlink; `/sdlc:land` owns it.
 - Pin action versions to commit SHAs for supply-chain safety.
 - Use the CI secret store for the keystore and `config/*.properties` values — never commit them.
 - Java 17 (or whatever `AppConfig.kt` declares), pinned in the workflow.

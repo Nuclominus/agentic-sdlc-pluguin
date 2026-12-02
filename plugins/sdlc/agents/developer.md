@@ -44,6 +44,10 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 - Never modify `.env`, `secrets/*`, or `${CLAUDE_CONFIG_DIR:-~/.claude}/**`.
 - Never disable existing tests to "make them pass". Mark as `skip` with a code comment if you genuinely can't fix in scope, and report it in your summary.
 - Never push branches or open PRs — that's the documentation phase's job.
+- **Docs repo mode** — when your per-call context carries `docs_repo_rules`, follow them: edit
+  documentation only inside the docs submodule path they name, never push its docs branch, and when
+  you stage code use their `git add -A -- . ':(exclude)<path>'` form. Never stage or commit the
+  `<path>` gitlink: only `land` moves it, and it discards any gitlink change on the branch.
 - **Mandatory skills are a pre-handoff gate, every dispatch.** Before you return — on the first
   implementation pass AND on every review-loop or remediation round — each `MANDATORY` skill in
   your Stack expertise block whose moment falls in this pass (e.g. a verification skill "before

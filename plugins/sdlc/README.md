@@ -12,15 +12,16 @@ sdlc/
 ├── manifest.yaml                            # vanilla profile (kind: foundation, priority 0, detect *)
 ├── config/aspects.yaml                       # aspect vocabulary (platform + functional)
 ├── PLUGIN-PATHS.md                          # path-resolution contract (ADR-0009) — no literal `~`
-├── commands/{init,start,brief,ask,doctor,list-stacks,batch,security-init,
+├── commands/{init,start,brief,ask-me,doctor,list-stacks,batch,security-init,
 │             aar,extension,model-config,report,workflow-config,land}.md
-├── skills/{pipeline-orchestrator,brief,ask,aar,create-pluguin}/SKILL.md
+├── skills/{pipeline-orchestrator,brief,ask,aar,init,doctor,list-stacks,
+│           create-pluguin}/SKILL.md
 ├── workflows/{default,bugfix,hotfix,refactor,docs-only,
 │             analysis,testing,debug}.yaml + RESOLVER.md
 ├── manifest.yaml                            # stack: vanilla — the ONLY agents_per_phase map
 ├── config/{models/<host>.yaml,agent-migrations.json,aspects.yaml}
 ├── tools/{resolve,run,usage,report,rollup,   # shipped runtime, called by the orchestrator
-│          migrate,aar}/
+│          migrate,aar,land}/                 # land: the docs repo lifecycle behind /sdlc:land (ADR-0044)
 ├── hooks/{hooks.json,enforce-agent-model.sh}
 ├── runtime-dependencies.json                # declares superpowers (external, warn)
 └── agents/  (the whole 13-agent roster)
@@ -46,7 +47,7 @@ the active foundation supplies through `role_expertise`.
 | `tester` | `sonnet` | `medium` | **yes** | `test` | Unit / integration tests; hard 3-attempt cap |
 | `qa-engineer` | `sonnet` | `medium` | **yes** | `qa` | Verification; E2E / UI when a `test` phase precedes it. Hard 3-attempt cap |
 | `document-writer` | `haiku` | `low` | no | `documentation` | Structured PR output from known facts |
-| `session-recorder` | `haiku` | `low` | **yes** | Step 6 | Appends the run's journal entry — closing act of every run |
+| `session-recorder` | `haiku` | `low` | **yes** | Step 6 | Appends the run's journal entry (docs repo mode: writes the run's `_note.md` into the archived `run.md`) — closing act of every run |
 
 **On demand** — invoked directly, not bound to a workflow phase. They fetch their own expertise with
 `node ${CLAUDE_PLUGIN_ROOT}/tools/resolve/cli.mjs expertise --role <name>`:
@@ -91,6 +92,7 @@ A single skill (`pipeline-orchestrator`) runs every pipeline:
 3. **Resolve workflow** — discover recipes via `**/workflows/*.yaml`; precedence `--workflow=` > `sdlc.local.yaml` > profile `workflow:` > `default`.
 4. **Execute phases** — in order, dispatching `agents_per_phase[phase]`; aspect-aware phases fan out per aspect; supports review-loops and parallel groups. Each phase returns a compact summary; detail goes to `docs/plans/{slug}/0X-<phase>.md`.
 5. **Finish** — run `post_pipeline_checks`; write `_telemetry.json`.
+6. **Docs repo mode** (opt-in, `docs_repo` set) — the run happens in a task worktree; at the end the orchestrator shows the branch's land handoff and asks whether to land now. `tools/land` (fronted by `/sdlc:land`) owns setup, landing, abandon, cleanup and the run archive. See [How it works](../../docs/WORKFLOW.md#6-docs-repo-and-parallel-worktrees-opt-in).
 
 The full step text lives in `skills/pipeline-orchestrator/SKILL.md`; the visual flow is in [`docs/WORKFLOW.md`](../../docs/WORKFLOW.md).
 

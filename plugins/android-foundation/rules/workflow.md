@@ -96,6 +96,13 @@ resolve, `gen-mermaid.mjs` re-run, `validate-docs.mjs` clean or every finding es
 `android-docs-vault` skill. PR title format is `[task_id] title` (e.g. `[CRF-6] Search Filters`); no
 AI mentions, no change statistics, no test checklists in the description.
 
+**Docs-repo mode** (`docs_repo` in `.sdlc/sdlc.local.yaml`). The run happens in a task worktree
+under `worktrees_dir` (default `.worktrees/<branch>/`), and the vault is the docs submodule there,
+on the same-named docs branch. The vault path stays hard-coded, so the project uses
+`docs_repo.path: .obsidian-vault`. Vault notes are committed inside the submodule as
+`docs: <slug>`; the code commit excludes the `.obsidian-vault` gitlink, which only `/sdlc:land`
+moves. The run's `docs_repo_rules` trailer carries the exact commands.
+
 **Model note.** The documentation role defaults to a low tier, which is fine for vault edits but
 unreliable for an outward-facing `gh pr create` combined with a cross-repo / submodule commit. When
 the phase does both, escalate that run's tier deliberately and record why.

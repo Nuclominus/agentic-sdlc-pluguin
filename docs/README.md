@@ -19,11 +19,11 @@ for the overview and quickstart; the pages below go deep on each topic.
 
 | Page | What it covers |
 | ---- | -------------- |
-| **[How it works](WORKFLOW.md)** | Orchestration flow, the Stack Provider Pattern (key principles, priority table, detection rules, framework provider pattern), the pipeline phases, model tiers, and run artifacts. |
-| **[Walkthrough](WALKTHROUGH.md)** | A full end-to-end Android pipeline run, phase by phase, on a real task. |
+| **[How it works](WORKFLOW.md)** | Orchestration flow, the Stack Provider Pattern (key principles, priority table, detection rules, framework provider pattern), the pipeline phases, model tiers, run artifacts, and the opt-in docs repo with parallel worktrees (`/sdlc:land`). |
+| **[Walkthrough](WALKTHROUGH.md)** | A full end-to-end Android pipeline run, phase by phase, on a real task, then two parallel tasks with a docs repo: one landed, one abandoned. |
 | **[Workflow recipes](RECIPES.md)** | Built-in recipes, control-flow shapes, selection precedence, auto-selection, and custom / project-local recipes. |
 | **[Cost & models](COST-AND-MODELS.md)** | Model-tier enforcement, cost optimization (`model` + `effort`), dry-run & cost caps, and run reports / cross-run rollup / AAR. |
-| **[Configuration](CONFIGURATION.md)** | Per-project configuration — `.sdlc/sdlc.local.yaml` local overrides and the Project Extension Manifest. |
+| **[Configuration](CONFIGURATION.md)** | Per-project configuration — `.sdlc/sdlc.local.yaml` local overrides (including `docs_repo`, `worktrees_dir`, `base_branch`, `runs_archive`) and the Project Extension Manifest. |
 | **[Installation](INSTALLATION.md)** | Step-by-step installation, optional dependencies, upgrading, and requirements. |
 
 **Related, elsewhere in the repo:**
