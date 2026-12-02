@@ -1,9 +1,13 @@
-import { test } from "node:test";
+import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
+import { landHarness } from "./helpers/land-harness.mjs";
+import { writeSealedRun, publishArchiveDirs } from "./helpers/archived-runs.mjs";
+import { writeState } from "../../../plugins/sdlc/tools/land/state.mjs";
+import { run as archiveVerb } from "../../../plugins/sdlc/tools/land/archive.mjs";
 import { computeMetrics, computeMetricsFile } from "../lib/aar-metrics.mjs";
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "report-basic");
@@ -161,4 +165,54 @@ test("skill_scope surfaces the seal's off-matrix audit, sorted; absent is null, 
     ],
     unassigned: [{ agent: "developer", skill: "glimmer" }],
   });
+});
+
+describe("archived runs", () => {
+  const { fx, wtOf, setup } = landHarness();
+
+  test("computeMetricsFile falls back to an archived run by slug", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "arch-1", { cost: 0.7 });
+    assert.equal((await archiveVerb(["arch-1"], { cwd: wtOf("feat/a"), json: false, verb: "archive" })).code, 0);
+    const d = computeMetricsFile("arch-1", fx.clone);
+    assert.equal(d.task_slug, "arch-1");
+    assert.equal(d.totals.cost_usd, 0.7);
+  });
+
+  test("the archived run of this clone's branch wins over a later same-slug run; else the latest with a note", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, {
+      "2026-11-28-dup": { slug: "dup", started: "2026-11-28T10:00:00Z", branch: "feat/mine", cost: 3 },
+      "2026-11-30-dup": { slug: "dup", started: "2026-11-30T10:00:00Z", branch: "feat/theirs", cost: 5 },
+    });
+    const latest = computeMetricsFile("dup", fx.clone);
+    assert.equal(latest.totals.cost_usd, 5);
+    assert.match(latest.archived_from.note, /feat\/theirs/);
+    assert.match(latest.archived_from.note, /2026-11-30/);
+    writeState(join(fx.clone, ".git"), "feat/mine", { branch: "feat/mine", stage: "cleaned", runs: ["dup"], history: [] });
+    const mine = computeMetricsFile("dup", fx.clone);
+    assert.equal(mine.totals.cost_usd, 3);
+    assert.equal(mine.archived_from.branch, "feat/mine");
+    assert.equal(mine.archived_from.note ?? null, null);
+  });
+
+  test("a slug missing locally and from the archive still throws", async () => {
+    await setup(["feat/a"]);
+    assert.throws(() => computeMetricsFile("nope", fx.clone), /_telemetry\.json/);
+  });
+});
+
+test("the aar skill falls back to the archived run and writes _aar.md to a stated absolute path", () => {
+  const skill = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugins", "sdlc", "skills", "aar", "SKILL.md"), "utf8");
+  const step1 = skill.slice(skill.indexOf("## Step 1"), skill.indexOf("## Step 2"));
+  assert.doesNotMatch(step1, /has no _telemetry\.json — nothing to review\.`\n\n## /);
+  assert.match(step1, /docs_repo/);
+  assert.match(step1, /archive/);
+  assert.match(step1, /tools\/aar\/metrics\.mjs/);
+  assert.match(step1, /RUN_DIR/);
+  assert.match(step1, /absolute/);
+  assert.match(step1, /mkdir -p/);
+  assert.match(skill, /`\{RUN_DIR\}\/_aar\.md`/);
+  assert.doesNotMatch(skill, /not added to the archive/);
+  assert.match(step1, /archive[^.]*_aar\.md|_aar\.md[^.]*archive/);
 });

@@ -1,10 +1,15 @@
-import { test } from "node:test";
+import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, cpSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, cpSync, chmodSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { landHarness, DOCS } from "./helpers/land-harness.mjs";
+import { writeSealedRun, spyGit, publishArchiveDirs } from "./helpers/archived-runs.mjs";
+import { run as archiveVerb } from "../../../plugins/sdlc/tools/land/archive.mjs";
+import { listArchivedRuns } from "../../../plugins/sdlc/tools/land/archive-read.mjs";
+import { runGit, unattendedEnv } from "../../../plugins/sdlc/tools/land/git.mjs";
 import { computeRollup, renderRollupText, renderRollupHtml, rollupWorkspace } from "../lib/rollup.mjs";
 
 const FIXROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "rollup-multi", "docs", "plans");
@@ -348,4 +353,269 @@ test("by_policy: a policy holding an unpriced run marks its cost partial, as the
   const html = renderRollupHtml(agg);
   assert.match(html, /<td><code>goal<\/code><\/td><td class="num">2<\/td><td class="num">\$\d+\.\d{2} <span class="note">partial — 1 unpriced<\/span><\/td>/);
   assert.doesNotMatch(html, /<td><code>standard<\/code><\/td><td class="num">1<\/td><td class="num">\$0\.20 <span/);
+});
+
+describe("archived runs from the docs repo", () => {
+  const { fx, wtOf, setup } = landHarness();
+  const archive = (slug, b) => archiveVerb([slug], { cwd: wtOf(b), json: false, verb: "archive" });
+  const localRun = (slug, cost, started = "2026-11-29T10:00:00Z") => {
+    const dir = join(fx.clone, "docs", "plans", slug);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "_telemetry.json"), JSON.stringify({ task_slug: slug, started_at: started, total_cost_usd: cost, phases: [{ phase: "a" }] }));
+  };
+
+  test("rollup merges local and archived runs, dedup by slug", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "r1", { cost: 0.2 });
+    writeSealedRun(wtOf("feat/a"), "r2", { cost: 0.4 });
+    assert.equal((await archive("r1", "feat/a")).code, 0);
+    assert.equal((await archive("r2", "feat/a")).code, 0);
+    localRun("r2", 9, "2026-11-30T10:00:00Z");
+    localRun("r3", 1);
+    const { agg, warnings } = rollupWorkspace(fx.clone);
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(agg.runs.map((r) => r.slug).sort(), ["r1", "r2", "r3"]);
+    assert.equal(agg.runs.find((r) => r.slug === "r2").cost_usd, 9);
+    close(agg.totals.cost_usd, 10.2);
+  });
+
+  test("a task worktree reads the archive through the main checkout", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "r1");
+    assert.equal((await archive("r1", "feat/a")).code, 0);
+    const { agg } = rollupWorkspace(wtOf("feat/a"));
+    assert.ok(agg.runs.some((r) => r.slug === "r1"));
+  });
+
+  test("reruns are distinct runs: every .n counts, numeric order, local wins only for the same run", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, {
+      "2026-11-30-rr": { slug: "rr", started: "2026-11-30T10:00:00Z" },
+      "2026-11-30-rr.2": { slug: "rr", started: "2026-11-30T11:00:00Z" },
+      "2026-11-30-rr.10": { slug: "rr", started: "2026-11-30T12:00:00Z" },
+    });
+    assert.deepEqual(listArchivedRuns(fx.clone).map((a) => a.name), ["2026-11-30-rr", "2026-11-30-rr.2", "2026-11-30-rr.10"]);
+    localRun("rr", 5, "2026-11-30T11:00:00Z");
+    const { agg } = rollupWorkspace(fx.clone);
+    assert.equal(agg.run_count, 3);
+    assert.equal(agg.runs.find((r) => r.started_at === "2026-11-30T11:00:00Z").cost_usd, 5);
+  });
+
+  test("the fetch is non-interactive; a failed fetch falls back to the existing ref with one stale note", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, { "2026-11-30-rr": { slug: "rr", started: "2026-11-30T10:00:00Z" } });
+    const spy = spyGit(fx.root);
+    try {
+      assert.equal(listArchivedRuns(fx.clone).length, 1);
+      const fetch = spy.calls().find((c) => /\|fetch /.test(c));
+      assert.match(fetch, /^0\|ssh -o BatchMode=yes\|/);
+      fx.git(join(fx.clone, DOCS), "remote", "set-url", "origin", join(fx.root, "no-such-remote.git"));
+      const notes = [];
+      assert.equal(listArchivedRuns(fx.clone, { warn: (w) => notes.push(w) }).length, 1);
+      assert.equal(notes.length, 1);
+      assert.match(notes[0], /stale archive/);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  test("the unattended fetch keeps the user's core.sshCommand and only adds BatchMode", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, { "2026-11-30-rr": { slug: "rr", started: "2026-11-30T10:00:00Z" } });
+    const docs = join(fx.clone, DOCS);
+    const log = join(fx.root, "ssh-wrapper.log");
+    const wrapper = join(fx.root, "ssh-wrapper.sh");
+    writeFileSync(wrapper, `#!/bin/sh\necho "$*" >> "${log}"\nfor a; do last="$a"; done\nexec sh -c "$last"\n`);
+    chmodSync(wrapper, 0o755);
+    fx.git(docs, "config", "core.sshCommand", wrapper);
+    fx.git(docs, "remote", "set-url", "origin", `ssh://fakehost${fx.docsRemote}`);
+    const saved = { cmd: process.env.GIT_SSH_COMMAND, ssh: process.env.GIT_SSH };
+    delete process.env.GIT_SSH_COMMAND;
+    delete process.env.GIT_SSH;
+    const notes = [];
+    try {
+      assert.equal(listArchivedRuns(fx.clone, { warn: (w) => notes.push(w) }).length, 1);
+    } finally {
+      if (saved.cmd !== undefined) process.env.GIT_SSH_COMMAND = saved.cmd;
+      if (saved.ssh !== undefined) process.env.GIT_SSH = saved.ssh;
+    }
+    assert.deepEqual(notes, []);
+    const calls = readFileSync(log, "utf8").split("\n").filter(Boolean);
+    assert.ok(calls.some((c) => /^-o BatchMode=yes fakehost git-upload-pack /.test(c)), calls.join("\n"));
+  });
+
+  test("reading the archive spawns one cat-file --batch, never a git show per run", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, {
+      "2026-11-30-c1": { slug: "c1", started: "2026-11-30T10:00:00Z" },
+      "2026-11-30-c2": { slug: "c2", started: "2026-11-30T11:00:00Z" },
+      "2026-11-30-c3": { slug: "c3", started: "2026-11-30T12:00:00Z" },
+    });
+    const spy = spyGit(fx.root);
+    let runs;
+    try {
+      runs = listArchivedRuns(fx.clone);
+    } finally {
+      spy.restore();
+    }
+    assert.deepEqual(runs.map((r) => r.slug), ["c1", "c2", "c3"]);
+    assert.equal(runs[1].telemetry.started_at, "2026-11-30T11:00:00Z");
+    const calls = spy.calls();
+    assert.equal(calls.filter((c) => /\|show /.test(c)).length, 0, calls.join("\n"));
+    assert.equal(calls.filter((c) => /\|cat-file --batch/.test(c)).length, 1, calls.join("\n"));
+  });
+
+  test("unattendedEnv: GIT_SSH_COMMAND gains BatchMode, core.sshCommand is used, GIT_SSH is left alone", async () => {
+    await setup(["feat/a"]);
+    const docs = join(fx.clone, DOCS);
+    assert.equal(unattendedEnv(docs, { GIT_SSH_COMMAND: "ssh -i k" }).GIT_SSH_COMMAND, "ssh -i k -o BatchMode=yes");
+    assert.equal(unattendedEnv(docs, {}).GIT_SSH_COMMAND, "ssh -o BatchMode=yes");
+    const base = unattendedEnv(docs, {});
+    assert.equal(base.GCM_INTERACTIVE, "never");
+    assert.equal("GIT_ASKPASS" in base, false);
+    const plink = unattendedEnv(docs, { GIT_SSH: "/usr/bin/plink" });
+    assert.equal("GIT_SSH_COMMAND" in plink, false);
+    assert.equal(plink.GIT_TERMINAL_PROMPT, "0");
+    fx.git(docs, "config", "core.sshCommand", "ssh -i ~/.ssh/work");
+    assert.equal(unattendedEnv(docs, {}).GIT_SSH_COMMAND, "ssh -i ~/.ssh/work -o BatchMode=yes");
+    assert.equal(unattendedEnv(docs, { GIT_SSH: "/usr/bin/plink" }).GIT_SSH_COMMAND, "ssh -i ~/.ssh/work -o BatchMode=yes");
+    assert.equal(unattendedEnv(fx.clone, {}).GIT_SSH_COMMAND, "ssh -o BatchMode=yes");
+    assert.equal(unattendedEnv(fx.clone, { GIT_SSH_COMMAND: "C:/tools/plink.exe -batch" }).GIT_SSH_COMMAND, "C:/tools/plink.exe -batch");
+    assert.equal(unattendedEnv(fx.clone, { GIT_SSH_COMMAND: "tortoiseplink" }).GIT_SSH_COMMAND, "tortoiseplink");
+    fx.git(docs, "config", "core.sshCommand", "/opt/bin/plink -batch");
+    assert.equal("GIT_SSH_COMMAND" in unattendedEnv(docs, {}), false);
+    fx.git(docs, "config", "core.sshCommand", "my-ssh-wrapper");
+    fx.git(docs, "config", "ssh.variant", "plink");
+    assert.equal("GIT_SSH_COMMAND" in unattendedEnv(docs, {}), false);
+  });
+
+  test("archive fetch and push are non-interactive", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "r1");
+    const spy = spyGit(fx.root);
+    try {
+      assert.equal((await archive("r1", "feat/a")).code, 0);
+      const calls = spy.calls();
+      for (const verb of ["|fetch ", "|push "]) {
+        const hits = calls.filter((c) => c.includes(verb));
+        assert.ok(hits.length > 0, verb);
+        for (const h of hits) assert.match(h, /^0\|ssh -o BatchMode=yes\|/, h);
+      }
+    } finally {
+      spy.restore();
+    }
+  });
+
+  test("two archived copies of one run (same slug and started_at) count once", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, {
+      "2026-11-30-dd": { slug: "dd", started: "2026-11-30T10:00:00Z" },
+      "2026-11-30-dd.2": { slug: "dd", started: "2026-11-30T10:00:00Z" },
+      "2026-11-30-dd.3": { slug: "dd", started: "2026-11-30T11:00:00Z" },
+    });
+    assert.equal(rollupWorkspace(fx.clone).agg.run_count, 2);
+  });
+
+  test("a local run lacking started_at is not double counted with its archived copy", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, { "2026-11-30-nd": { slug: "nd", started: "2026-11-30T10:00:00Z" } });
+    const dir = join(fx.clone, "docs", "plans", "nd");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "_telemetry.json"), JSON.stringify({ task_slug: "nd", phases: [{ phase: "a" }] }));
+    assert.equal(rollupWorkspace(fx.clone).agg.run_count, 1);
+  });
+
+  test("a failed submodule init leaves no half-initialised docs dir in the integration worktree", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "r1");
+    const bin = join(fx.root, "kill-bin");
+    mkdirSync(bin);
+    const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" submodule update "*) mkdir -p "${DOCS}" && echo "gitdir: /nowhere" > "${DOCS}/.git"; exit 1;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:${saved}`;
+    try {
+      await archive("r1", "feat/a");
+    } finally {
+      process.env.PATH = saved;
+    }
+    assert.equal(existsSync(join(fx.clone, ".worktrees", "_integration", DOCS, ".git")), false);
+  });
+
+  test("missing archive is not an error", async () => {
+    localRun("only-local", 1);
+    const { agg, warnings } = rollupWorkspace(fx.clone);
+    assert.equal(agg.run_count, 1);
+    assert.deepEqual(warnings, []);
+  });
+
+  test("an unreachable docs remote degrades to local-only with one note", async () => {
+    await setup(["feat/a"]);
+    localRun("only-local", 1);
+    fx.git(join(fx.clone, DOCS), "remote", "set-url", "origin", join(fx.root, "no-such-remote.git"));
+    spawnSync("git", ["update-ref", "-d", "refs/remotes/origin/main"], { cwd: join(fx.clone, DOCS) });
+    const { agg, warnings } = rollupWorkspace(fx.clone);
+    assert.equal(agg.run_count, 1);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /archived runs unavailable/);
+  });
+});
+
+test("a project without docs_repo rolls up exactly its local runs", () => {
+  const root = mkdtempSync(join(tmpdir(), "sdlc-rollup-plain-"));
+  try {
+    cpSync(FIXROOT, join(root, "docs", "plans"), { recursive: true });
+    const { agg, warnings } = rollupWorkspace(root);
+    assert.equal(agg.run_count, 3);
+    assert.deepEqual(warnings, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runGit kills a git call that outlives its timeout", () => {
+  const root = mkdtempSync(join(tmpdir(), "sdlc-hang-"));
+  const saved = process.env.PATH;
+  try {
+    mkdirSync(join(root, "bin"));
+    writeFileSync(join(root, "bin", "git"), "#!/bin/sh\nsleep 5\n", { mode: 0o755 });
+    process.env.PATH = `${join(root, "bin")}:${saved}`;
+    const t0 = Date.now();
+    const r = runGit(["fetch"], { cwd: root, timeout: 300 });
+    assert.notEqual(r.code, 0);
+    assert.ok(Date.now() - t0 < 3000);
+  } finally {
+    process.env.PATH = saved;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+describe("no git spawn without a docs_repo declaration", () => {
+  const sh = (cwd, ...a) => execFileSync("git", a, { cwd, stdio: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e" } });
+  function project(yaml) {
+    const root = mkdtempSync(join(tmpdir(), "sdlc-nodocs-"));
+    const main = join(root, "main");
+    mkdirSync(main);
+    sh(main, "init", "-q", "-b", "main");
+    sh(main, "commit", "-q", "--allow-empty", "-m", "i");
+    mkdirSync(join(main, ".sdlc"));
+    if (yaml !== null) writeFileSync(join(main, ".sdlc", "sdlc.local.yaml"), yaml);
+    const wt = join(root, "wt");
+    sh(main, "worktree", "add", "-q", wt, "-b", "feat/x");
+    return { root, main, wt };
+  }
+  for (const [name, yaml] of [["no yaml", null], ["yaml without docs_repo", "base_branch: main\n"], ["docs_repo only in a comment", "# docs_repo:\n  # path: x\nbase_branch: main\n"]]) {
+    test(`${name}: main checkout and linked worktree spawn nothing`, () => {
+      const p = project(yaml);
+      const spy = spyGit(p.root);
+      try {
+        assert.deepEqual(listArchivedRuns(p.main), []);
+        assert.deepEqual(listArchivedRuns(p.wt), []);
+        assert.deepEqual(spy.calls(), []);
+      } finally {
+        spy.restore();
+        rmSync(p.root, { recursive: true, force: true });
+      }
+    });
+  }
 });

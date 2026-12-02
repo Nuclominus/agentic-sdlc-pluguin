@@ -35,7 +35,20 @@ test("defaults applied", () => {
   assert.equal(c.worktreesDir, ".worktrees");
   assert.equal(c.baseBranch, "main");
   assert.equal(c.submoduleName, "docs-site");
+  assert.equal(c.runsArchive, "sdlc/runs");
 });
+
+test("runs_archive is read and normalised", () => {
+  assert.equal(load("docs_repo:\n  path: docs-site\nruns_archive: ./archive/runs/\n").runsArchive, "archive/runs");
+});
+
+for (const v of ["../runs", "/abs/runs", "a/../b", "-runs", "a/-b", ".", "''", "a b", "a/x.lock"]) {
+  test(`runs_archive rejected: ${v}`, () => {
+    const c = load(`docs_repo:\n  path: docs-site\nruns_archive: ${v}\n`);
+    assert.equal(c.enabled, false);
+    assert.match(c.warnings.join("\n"), /runs_archive/);
+  });
+}
 
 test("explicit values win over defaults and symbolic-ref", () => {
   const c = load("docs_repo:\n  path: ./docs-site/\n  main_branch: trunk\n  remote: upstream\nworktrees_dir: wt\nbase_branch: dev\n");

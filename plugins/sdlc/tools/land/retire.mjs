@@ -1,4 +1,4 @@
-import { cpSync, existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext } from "./git.mjs";
@@ -6,6 +6,7 @@ import { loadDocsRepoConfig } from "./config.mjs";
 import { readState, writeState, transition, stateKey, IllegalTransition } from "./state.mjs";
 import { acquireLock } from "./lock.mjs";
 import { Refusal, LockBusy, gitFail } from "./errors.mjs";
+import { stashRun, setRunStatus, archiveRun, hasInterimRuns } from "./archive.mjs";
 import {
   isRepo, docsLosses, unpushedDocsBranch, otherDocsRefs, codeLosses, docsRepoFor, refuseIfDocsOnMain,
 } from "./guards.mjs";
@@ -29,11 +30,11 @@ function loadState(ctx, branch) {
 }
 
 function withLock(ctx, branch, locked, fn) {
-  if (locked) return fn();
+  if (locked) return fn(null);
   const lock = acquireLock(ctx.commonDir, { branch });
   if (!lock.ok) throw new LockBusy(lock.holder);
   try {
-    return fn();
+    return fn(lock);
   } finally {
     lock.release();
   }
@@ -43,20 +44,38 @@ function withLock(ctx, branch, locked, fn) {
 function preserveRuns(ctx, state, warnings) {
   const plans = join(state.worktree, "docs", "plans");
   if (!existsSync(plans)) return;
-  for (const d of readdirSync(plans, { withFileTypes: true }).filter((e) => e.isDirectory())) {
-    const first = join(ctx.commonDir, "sdlc", "runs", stateKey(state.branch), d.name);
-    let target = first;
-    for (let n = 2; existsSync(target); n += 1) target = `${first}.${n}`;
-    if (target !== first) warnings.push(`run record ${d.name} already preserved at ${first}; not overwritten`);
+  for (const d of readdirSync(plans, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== "rollup")) {
+    let target;
     try {
-      cpSync(join(plans, d.name), target, { recursive: true });
+      target = stashRun(ctx.commonDir, state.branch, d.name, join(plans, d.name), warnings);
     } catch (e) {
-      try {
-        rmSync(target, { recursive: true, force: true });
-      } catch {}
-      throw refuse(`could not preserve run record ${d.name} at ${target}: ${e.message}\nnothing was removed`);
+      throw refuse(`could not preserve run record ${d.name} at ${e.message}\nnothing was removed`);
     }
     warnings.push(`preserved run record ${d.name} at ${target}`);
+  }
+}
+
+export function markRuns(ctx, state, status, lock, warnings) {
+  const runs = state.runs ?? [];
+  if (!runs.length) return null;
+  try {
+    return setRunStatus({ cwd: ctx.mainRoot, slugs: runs, status, branch: state.branch, lock: lock ?? null, waitSec: 0 });
+  } catch (e) {
+    warnings.push(`run archive status not set to ${status} for ${runs.join(", ")}: ${e.message}`);
+    return null;
+  }
+}
+
+// Removing a worktree stashes its runs; publishing them here keeps the interim store empty.
+export function drainRuns(ctx, lock, warnings) {
+  try {
+    if (!hasInterimRuns(ctx.commonDir)) return null;
+    const r = archiveRun({ cwd: ctx.mainRoot, lock: lock ?? null, waitSec: 0 });
+    for (const w of r.warnings) if (!warnings.includes(w)) warnings.push(w);
+    return r.deferred ? null : r;
+  } catch (e) {
+    warnings.push(`run archive not drained: ${e.message}`);
+    return null;
   }
 }
 
@@ -164,7 +183,7 @@ function report(state, extra) {
 
 export async function abandonBranch({ cwd, branch, keepWorktree = false, discardDocs = false, discardChanges = false }, { locked = false, report: out = {} } = {}) {
   const { ctx, cfg } = load(cwd);
-  return withLock(ctx, branch, locked, () => {
+  return withLock(ctx, branch, locked, (lock) => {
     let state = loadState(ctx, branch);
     const warnings = [...cfg.warnings];
     transition(state, "abandoned");
@@ -180,6 +199,8 @@ export async function abandonBranch({ cwd, branch, keepWorktree = false, discard
     if (!keepWorktree) worktreeRemoved = removeWorktree(ctx, state, warnings);
     deleteLandRef(ctx, cfg, state, branch, warnings);
     state = writeState(ctx.commonDir, branch, transition(state, "abandoned"));
+    markRuns(ctx, state, "abandoned", lock, warnings);
+    drainRuns(ctx, lock, warnings);
     Object.assign(out, report(state, { worktreeRemoved, warnings }));
     return state;
   });
@@ -187,7 +208,7 @@ export async function abandonBranch({ cwd, branch, keepWorktree = false, discard
 
 export async function cleanupBranch({ cwd, branch }, { locked = false, report: out = {} } = {}) {
   const { ctx, cfg } = load(cwd);
-  return withLock(ctx, branch, locked, () => {
+  return withLock(ctx, branch, locked, (lock) => {
     let state = loadState(ctx, branch);
     const warnings = [...cfg.warnings];
     if (state.stage !== "landed") throw refuse(`cleanup requires stage landed; ${branch} is at ${state.stage}`);
@@ -207,6 +228,7 @@ export async function cleanupBranch({ cwd, branch }, { locked = false, report: o
       }
     }
     const worktreeRemoved = removeWorktree(ctx, state, warnings);
+    if (!locked) drainRuns(ctx, lock, warnings);
     let branchDeleted = false;
     if (hasBranch) {
       const wl = runGit(["worktree", "list", "--porcelain"], { cwd: ctx.mainRoot });

@@ -5,6 +5,7 @@
 // builtins only). Deterministic: no Date.now()/new Date()/Math.random(). The
 // dev/CI copy at tools/sdlc-lint/lib/rollup.mjs re-exports from here.
 import { computeMetrics } from "../aar/metrics.mjs";
+import { listArchivedRuns } from "../land/archive-read.mjs";
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -355,6 +356,15 @@ export function rollupWorkspace(root) {
     } catch (err) {
       warnings.push(`skipped ${e.name}: unparseable _telemetry.json (${err.message})`);
     }
+  }
+  const local = runs.map((r) => ({ slug: r.slug, started: r.telemetry.started_at ?? null }));
+  const seen = new Set();
+  for (const a of listArchivedRuns(root, { warn: (w) => warnings.push(w) })) {
+    const same = local.some((l) => l.slug === a.slug && (l.started === null || a.started_at === null || l.started === a.started_at));
+    const key = a.started_at === null ? null : `${a.slug}\0${a.started_at}`;
+    if (same || (key !== null && seen.has(key))) continue;
+    if (key !== null) seen.add(key);
+    runs.push({ slug: a.slug, telemetry: a.telemetry });
   }
   const agg = computeRollup(runs);
   const text = renderRollupText(agg);

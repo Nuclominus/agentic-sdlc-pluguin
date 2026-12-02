@@ -79,6 +79,8 @@ function probeDocsRepo(cwd) {
         in_main_checkout: cmp(worktree) === cmp(realOr(ctx.mainRoot)), can_start_run: canStart,
         plans_outside: outside, plans_ignored: isDirIgnored(worktree, "docs/plans"),
         plans_tracked: Boolean(runGit(["ls-files", "--", "docs/plans"], { cwd: worktree }).stdout),
+        main_plans_tracked: Boolean(runGit(["ls-files", "--", "docs/plans"], { cwd: ctx.mainRoot }).stdout),
+        base: `${cfg.remote}/${cfg.baseBranch}`,
         state_worktree: live && state.worktree && !managed ? state.worktree : null,
         rules: `Docs repo: commit documentation only in ${worktree}/${p} on branch ${branch ?? "(detached)"} as 'docs: <slug>' commits (docs main branch: ${cfg.remote}/${cfg.mainBranch}; code base branch: ${cfg.remote}/${cfg.baseBranch}); never push the docs branch. Stage code with git -C "${worktree}" add -A -- . ':(exclude)${p}'; never commit the ${p} gitlink.`,
       },
@@ -110,8 +112,11 @@ function docsRepoStartHalt(docsRepo, guard, slug) {
   const outside = docsRepo.plans_outside ?? (guard?.active ? guard.plans_real : null);
   if (outside) {
     const head = "⛔ docs_repo: docs/plans must be a plain git-ignored directory in the task worktree (D31)";
+    if (docsRepo.plans_tracked && !docsRepo.in_main_checkout && docsRepo.main_plans_tracked === false) {
+      return `${head}; here it is tracked by git and resolves to ${outside} (the legacy committed layout), but the main checkout is already migrated.\n   Merge ${docsRepo.base ?? "the base branch"} (it carries the commit that removed the docs/plans symlink) into ${docsRepo.branch}, then re-run.`;
+    }
     return docsRepo.plans_tracked
-      ? `${head}; here it is tracked by git and resolves to ${outside} (the legacy committed layout).\n   Run /sdlc:doctor to migrate it, then re-run.`
+      ? `${head}; here it is tracked by git and resolves to ${outside} (the legacy committed layout).\n   Run /sdlc:doctor: it shows the /sdlc:land migrate-runs dry run and migrates after your approval; then re-run.`
       : `${head}; here it resolves to ${outside}.\n   Replace the docs/plans link with a plain directory, then re-run.`;
   }
   if (docsRepo.plans_tracked) {

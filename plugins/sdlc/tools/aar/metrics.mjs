@@ -12,6 +12,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { listArchivedRuns, pickArchivedRun } from "../land/archive-read.mjs";
 
 const num = (n) => (typeof n === "number" && isFinite(n) ? n : 0);
 
@@ -138,6 +139,11 @@ export function computeMetricsFile(dirOrSlug, root = process.cwd()) {
   const dir = existsSync(join(direct, "_telemetry.json")) ? direct : join(root, "docs", "plans", dirOrSlug);
   const telPath = join(dir, "_telemetry.json");
   if (!existsSync(telPath)) {
+    const pick = pickArchivedRun(listArchivedRuns(root), dirOrSlug, root);
+    if (pick) {
+      const { entry, note } = pick;
+      return { ...computeMetrics(entry.telemetry), archived_from: { name: entry.name, branch: entry.branch, started_at: entry.started_at, ...(note ? { note } : {}) } };
+    }
     throw new Error(`_telemetry.json not found under ${dir}`);
   }
   return computeMetrics(JSON.parse(readFileSync(telPath, "utf8")));

@@ -134,7 +134,9 @@ control neither, a constraint stated in Step 0a-1 and enforced doc-wide by sdlc-
 - `plugins/sdlc/tools/land/` (docs-repo mode: per-branch state machine, global merge lock,
   `docs_repo` config, verb dispatcher; every verb is implemented, `status` with the per-branch
   handoff and `gh` PR state, and `/sdlc:land` (`commands/land.md`) is the user-facing command;
-  the orchestrator and document-writer drive it from the run plan's `docs_repo` field, see
+  the orchestrator and document-writer drive it from the run plan's `docs_repo` field; `archive`
+  publishes sealed runs to the docs repo's `runs_archive` and `migrate-runs` moves the legacy
+  layout, see
   [[architecture/docs-repo-worktrees]])
 - `tools/sdlc-lint/lib/read-discipline.mjs`
 - `tools/sdlc-lint/lib/plugin-paths.mjs`

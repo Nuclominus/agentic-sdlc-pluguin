@@ -12,6 +12,8 @@ export const VERBS = {
   abandon: "retire.mjs",
   cleanup: "retire.mjs",
   doctor: "doctor.mjs",
+  archive: "archive.mjs",
+  "migrate-runs": "migrate-runs.mjs",
 };
 
 export function render(out, json) {

@@ -225,12 +225,14 @@ docs_repo:
   remote: origin           # default: origin
 worktrees_dir: .worktrees  # default: .worktrees
 base_branch: develop       # default: the branch origin/HEAD points to, else main
+runs_archive: sdlc/runs    # default: sdlc/runs, inside the docs repo
 ```
 
 The feature is active only when `docs_repo` is present and valid. Otherwise it is disabled and
 `tools/land` prints the reason as a warning; an absent key is silent.
 
-`tools/land` implements `setup`, `mark`, `land`, `abandon`, `cleanup`, `doctor` and `status`.
+`tools/land` implements `setup`, `mark`, `land`, `abandon`, `cleanup`, `doctor`, `status`,
+`archive` and `migrate-runs`.
 `/sdlc:init` scaffolds a commented `docs_repo:` block when `.gitmodules` exists, and
 `/sdlc:doctor` runs the doctor verb. The minimum git version is
 2.33.0, the lowest version the probe tests were run on; doctor flags anything older.
@@ -250,8 +252,109 @@ The configuration rules:
   directory in the task worktree and must never sit inside the submodule.
 - `worktrees_dir` must be a relative path inside the repository, and must be git-ignored
   (add `.worktrees/` to `.gitignore`); `setup` refuses otherwise.
+- `runs_archive` must be a relative, ref-safe path inside the docs repo (no `..`, no segment
+  starting with `-`); otherwise docs_repo is disabled with a warning.
 - An explicit `base_branch`, `main_branch` or `remote` always wins over the derived default.
 - Unparseable YAML or a `docs_repo` that is not a mapping disables the feature with a warning.
+
+Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
+
+- `run/cli.mjs finish` archives every sealed run it seals: the run's top-level `*.md` and `*.json`
+  files (no dotfiles, no subdirectories) are copied to
+  `<docs_repo.path>/<runs_archive>/<YYYY-MM-DD>-<slug>/` (date from the telemetry's `started_at`)
+  with a generated `run.md`, committed straight onto the docs `main_branch` and pushed. The commit
+  is made in the `_integration` worktree's docs checkout under the merge lock, never in your
+  checkout; archive fetches and resets only that docs checkout, never the code side.
+- The docs repo's `.gitignore` applies: an ignored optional file is left out with a warning (when
+  its run is drained from the interim store, the file is kept under
+  `.git/sdlc/runs-kept/<encodeURIComponent(branch)>/<slug>/` and the warning names that path), but
+  when it ignores the archive directory, `run.md` or `_telemetry.json`, archive refuses and names
+  the rule (nothing is stashed: retrying cannot help until the rule changes). Only the run being
+  archived is refused that way: a run waiting in the interim store that is blocked (an ignored
+  path, a symlinked target) stays there with its own warning and recorded error, and every other
+  run still archives. A preserved directory with no `_telemetry.json` and no
+  `.checkpoint/_started_at` (a `/sdlc:report` rollup, a leftover, a lone `_aar.md`) is not a run:
+  `land`, `abandon` and `cleanup` never stash `docs/plans/rollup/`, and a drain moves such a
+  directory to `.git/sdlc/runs-kept/…` (an empty one is removed) instead of archiving it. `cleanup`
+  drains like `land` and `abandon`. The integration docs checkout uses `core.autocrlf=false`, and
+  `run.md` with CRLF line endings is read correctly.
+- Each run is published in its own commit and push: the run being archived first, then each run
+  waiting in the interim store. A commit hook or the docs remote rejecting one run (secret push
+  protection, a pre-receive hook) blocks only that run: it stays in the store, its reason is saved
+  in `.git/sdlc/runs/<encodeURIComponent(branch)>/.<run>.error.json`, `/sdlc:doctor` names it under
+  `archive-pending`, and the other runs still publish. To recover a blocked run, edit or remove the
+  offending file in its copy under `.git/sdlc/runs/…/<run>/` (or move the whole copy to
+  `.git/sdlc/runs-kept/`), then run `/sdlc:land archive`. Status flips go in a separate small
+  commit; the journal note rides with the first run published.
+- An archived run's directory is `<date>-<slug>`, or `<date>-<slug>.<n>` for a different run with
+  the same slug and date; a second copy of the same run (same `started_at`) is reconciled into its
+  existing directory, never published twice.
+- A symlink committed in the docs repo on the way to the archive (for example `sdlc -> /elsewhere`)
+  or as the journal note is refused, naming the symlink; nothing is written through it.
+- Unattended archives (`--quick`) give `git commit` 20 s: a commit hook or a signing prompt that
+  waits for input defers the run instead of holding the merge lock. Fetch and push get 20 s; only a
+  first clone of the docs submodule gets 300 s.
+- `run.md` has flat frontmatter for Dataview (`slug, branch, date, status, stack, workflow, phases,
+  cost_usd, wall_clock_seconds, pr_url, change_note, started_at`). `status` is `sealed`, then
+  `landed` or `abandoned` once `land` or `abandon` finishes the branch (one extra commit);
+  `migrate-runs` writes `migrated`. A status flip touches only the run whose `started_at` matches a
+  local copy of that branch's run, never a same-named run of another clone or an earlier use of the
+  branch name.
+- Re-archiving regenerates only `run.md`'s generated keys and the block between its
+  `<!-- sdlc-run:begin … -->` / `<!-- sdlc-run:end -->` markers, and overwrites only the files the
+  run publishes. Other frontmatter keys, text outside the markers and any other file in the run
+  directory (a teammate's notes, a migrated run's `report.html`) are kept.
+- The first archive commit adds `<dirname(runs_archive)>/_journal.md` (default `sdlc/_journal.md`),
+  a Dataview query over the archive. In docs_repo mode it replaces `docs/plans/_journal.md`; the
+  session-recorder writes its note to `docs/plans/<slug>/_note.md` and re-archives the run.
+- Re-archiving an unchanged run commits nothing.
+- Archive, `/sdlc:report` and `/sdlc:aar` reach the docs remote without prompting
+  (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`; a configured non-interactive `GIT_ASKPASS` is
+  kept): your `GIT_SSH_COMMAND` or `core.sshCommand` is kept and only gets `-o BatchMode=yes` (left
+  as-is for plink). When several archived runs share a slug, `/sdlc:report <slug>` and `/sdlc:aar`
+  pick the one from this clone's branch (and run start), else the latest, with a note naming its
+  branch and date. Set `core.sshCommand` where the docs submodule reads it: your global config or the
+  submodule's own (`git -C <docs_repo.path> config core.sshCommand …`), not only the code repo's.
+- `land` (after cleanup) and `abandon` publish every run waiting in the interim store, after the
+  status flip, under the lock they hold; a failure there is a warning and never blocks them.
+- `finish` (and the Stop hook that seals a forgotten run) and the session-recorder archive with
+  `--quick`: when the `_integration` checkout does not exist yet or the merge lock is busy, they do
+  not set it up or wait. The run is copied to the interim store
+  `.git/sdlc/runs/<encodeURIComponent(branch)>/<slug>/` with a warning instead. Without `--quick`,
+  the same happens when the lock stays busy for `--wait` seconds (default 30) or the push fails
+  twice. The next `archive` call (with or without a slug) archives the copy and removes it only
+  after the push. For a run that is already archived, the copy brings every file that is new or
+  changed locally since it was archived (for example an `_aar.md` written later; the run's
+  `.checkpoint/_archived.manifest` records what was published; a drain that first publishes a run also
+  writes it into the run's worktree), never deleting archive files and never overwriting a
+  teammate's edit of a file the run did not change. A copy without that record never overwrites an
+  archived file that differs: the local version is kept under `.git/sdlc/runs-kept/…` with a
+  warning naming it, and `/sdlc:doctor` lists kept files as `archive-kept`. `abandon`,
+  `cleanup` and `land` copy runs there too before removing a worktree. `/sdlc:doctor` reports
+  waiting runs as `archive-pending` (count, oldest, last error).
+
+Legacy layout migration (`migrate-runs [--from <dir>] [--dry-run | --apply]`):
+
+- A project that kept run records inside the docs repo behind a committed `docs/plans` symlink is
+  halted by the resolver and flagged by `/sdlc:doctor` (`legacy-run-layout`). The default is a dry
+  run that lists every move and changes nothing; `--from <dir>` names the source directory in the
+  docs repo instead of following the symlink.
+- `--apply` moves each run directory to `<runs_archive>/<YYYY-MM-DD>-<slug>/`, adds a `run.md`
+  (date from `_telemetry.json`, else the directory's first commit date) and folds the legacy
+  `_journal.md` entries into it, in one pushed commit on the docs main branch. It then removes the
+  committed `docs/plans` symlink in a local commit on the main checkout's current branch (never
+  pushed: push it or open a PR yourself; a dirty main checkout is refused before anything changes),
+  and replaces a symlinked submodule (for example `.obsidian-vault`) in each clean worktree with a
+  real submodule checkout. Run it through `/sdlc:doctor` or `/sdlc:land migrate-runs`.
+- Each run directory moves whole (`git mv`, every tracked file). The legacy `_journal.md` is kept
+  when any part of it did not parse as a `## <date> · <slug>` entry or names a run that is not there.
+- Any staged change in the main checkout, including a staged submodule pointer, is refused. If the
+  process dies after the symlink is removed but before its commit, run
+  `git restore --staged --worktree -- docs/plans .gitignore` in the main checkout and `--apply`
+  again. If migrate-runs created `.gitignore` (it was not tracked before), restore only
+  `docs/plans` and remove the new file with `git rm --cached .gitignore && rm .gitignore`.
+- Migrated runs get `status: migrated`. When the docs repo would ignore a new `run.md`, `--apply`
+  refuses before changing anything, so the legacy journal is never removed without its runs.
 
 `setup` behaviour:
 
@@ -276,7 +379,7 @@ A typo used to be ignored in complete silence, which is how a dead `frameworks:`
 honoured for seven releases. The supported set is exactly: `active_policy`, `active_workflow`,
 `base_branch`, `convention_skills_extra`, `cost_caps`, `default_variant`, `docs_repo`,
 `extensions`, `extra_phase_prompts`, `frameworks`, `heal_checks`, `phase_command_overrides`,
-`post_pipeline_checks`, `skip_phases`, `worktrees_dir`.
+`post_pipeline_checks`, `runs_archive`, `skip_phases`, `worktrees_dir`.
 
 [#197]: https://github.com/Nuclominus/agentic-sdlc-pluguin/issues/197
 

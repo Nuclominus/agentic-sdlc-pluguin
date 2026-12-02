@@ -5,7 +5,9 @@ description: Cross-run cost rollup across all SDLC pipeline runs — total spend
 # /sdlc:report
 
 Aggregate every `docs/plans/*/_telemetry.json` in this project into a single cross-run
-rollup. Runs a deterministic, dependency-free script — no agents, no LLM tokens.
+rollup. Docs-repo projects also include runs archived on the docs repo's main branch. A run is
+identified by slug + `started_at`: the local `docs/plans/<slug>` copy wins only over the archived
+copy of the same run, and reruns of a slug (`<date>-<slug>.2`, …) each count. Runs a deterministic, dependency-free script — no agents, no LLM tokens.
 
 Run exactly this from the project root:
 
