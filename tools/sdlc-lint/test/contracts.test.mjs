@@ -353,3 +353,16 @@ test("second-review fixes are in the orchestrator prose (#288)", () => {
   assert.doesNotMatch(loop, /continuing with \{blocking\} blocking/);
   assert.match(loop, /`after` is exactly `\[security\]` loops/, "one gate rule, shared with the resolver");
 });
+
+test("third-review fixes are in the orchestrator prose (#288)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  assert.match(text, /run_id: plan\.run_id/, "3-checkpoint-init copies the machine-minted run id");
+  assert.match(text, /A resumed\s+run never rewrites `_run\.json`/, "resume behaviour is stated");
+  assert.match(text, /\| `run_id`[^|\n]*\| `CONTEXT\.run_id`/, "the plan key is mapped");
+  const qaAsk = text.slice(text.indexOf("**3-qa-ask."), text.indexOf("**3-delta."));
+  assert.match(qaAsk, /--from qa/, "a QA fix goes through the review re-entry");
+  assert.match(text, /--aspects \{N\}/, "aspect-aware rounds pass their expected line count");
+  assert.match(text, /share the review budget/, "re-entry passes share one budget");
+  const remediation = text.slice(text.indexOf("### remediation"), text.indexOf("### documentation"));
+  assert.doesNotMatch(remediation, /bypasses the review\s+loop/, "the remediation prompt holds under security.mode: loop");
+});

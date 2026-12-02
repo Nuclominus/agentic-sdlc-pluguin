@@ -9,6 +9,7 @@
 // Every step's own module does its own reading. This function owns the order and the assembly.
 
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { resolveRoots, pathLoadedRoots, selfPluginRoot, registryListsSdlc, PROJECT_DIR } from "./roots.mjs";
 import { readInstalledPlugins, readEnabledPlugins, loadInstalledManifests, loadManifestsFromTree, mergePathLoaded, withPathLoadedEnabled } from "./manifests.mjs";
@@ -275,6 +276,13 @@ function frontmatterTiers(installs, enabled) {
     }
   }
   return tiers;
+}
+
+function readRunId(checkpointDir) {
+  try {
+    const id = JSON.parse(readFileSync(join(checkpointDir, "_run.json"), "utf8"))?.run_id;
+    return typeof id === "string" && id ? id : null;
+  } catch { return null; }
 }
 
 /**
@@ -839,6 +847,8 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   }
   const resumeSlug = resolveResume({ cwd, args }).slug;
   const savedPolicy = resumeSlug ? readRunPolicy(join(cwd, "docs", "plans", resumeSlug, ".checkpoint")) : null;
+  // The run's identity is the machine's, not the model's: loop rounds are scoped to it (ADR-0045).
+  const runId = (resumeSlug && readRunId(join(cwd, "docs", "plans", resumeSlug, ".checkpoint"))) || randomUUID();
   const policyName = resolvePolicyName({ args, activePolicy: typeof activePolicy === "string" ? activePolicy : null, savedPolicy });
   if (policyName.halt) return { plan: null, prints, warnings, halt: policyName.halt };
   const locatedPolicy = locatePolicy(policyName.name, policies, { resumed: policyName.tier === "resume" });
@@ -889,6 +899,7 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
   if (multiplierPrint) prints.push(multiplierPrint);
 
   const plan = {
+    run_id: runId,
     brief: brief.requested ? { path: brief.path, title: brief.title, slug: brief.slug, narrative_language: brief.narrative_language } : null,
     roots,
     deps_preflight: deps.deps_preflight,

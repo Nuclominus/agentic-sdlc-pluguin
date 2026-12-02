@@ -525,7 +525,7 @@ test("review re-entry after a test return: delta --from opens a pass, and the pa
     assert.equal(d.round, 1);
     assert.match(readFileSync(d.fix_diff, "utf8"), /^\+fixed by the test round$/m);
     const r = recordRound({ checkpointDir: cpd, phase: "review", pass: d.pass, summary: "FINDINGS: critical=0 important=0 suggestion=1", cwd: root });
-    assert.deepEqual([r.round, r.pass, r.max_rounds, r.decision], [1, "after-test-1", 5, "return"], "a pass starts at round 1 under the review limit");
+    assert.deepEqual([r.round, r.pass, r.max_rounds, r.decision], [1, "after-test-1", 3, "return"], "a pass starts at round 1 with what the main loop left of the review limit (5 − 2)");
     writeFileSync(join(root, "a.txt"), "and again\n");
     const d2 = prepareDelta({ checkpointDir: cpd, phase: "review", pass: d.pass, report, cwd: root });
     assert.deepEqual([d2.pass, d2.round], ["after-test-1", 2]);
@@ -568,7 +568,7 @@ test("snapshotTree reads untracked names literally, never as pathspec magic", ()
 test("an aspect-aware phase is judged once, on the summed counts of every aspect", () => {
   const two = "TESTS: added=2 passing=2 failing=1 skipped=0\nAC: total=2 covered=1 waived=0 uncovered=1\n" +
     "TESTS: added=3 passing=1 failing=2 skipped=1\nAC: total=3 covered=3 waived=0 uncovered=0";
-  const { counts } = parseCounts("qa", two);
+  const { counts } = parseCounts("qa", two, 2);
   assert.deepEqual(counts.TESTS, { added: 5, passing: 3, failing: 3, skipped: 1 });
   assert.deepEqual(counts.AC, { total: 5, covered: 4, waived: 0, uncovered: 1 });
 });
@@ -578,4 +578,76 @@ test("a blocked clean review at the cap says it is unverified, not clean", () =>
   assert.equal(r.decision, "cap");
   assert.match(r.reason, /unverified/);
   assert.doesNotMatch(r.reason, /0 blocking/);
+});
+
+// ---------------------------------------------------------------- third review fixes (#288)
+
+test("rounds follow the machine-minted run_id: a resume that rewrites _run.json keeps counting", () => {
+  const dir = runDir();
+  try {
+    const s = "FINDINGS: critical=1 important=0 suggestion=0";
+    setRun(dir, { run_id: "run-a", written_at: "2026-12-01T10:00:00Z" });
+    recordRound({ checkpointDir: cp(dir), phase: "review", summary: s, snapshot: noSnap });
+    setRun(dir, { run_id: "run-a", written_at: "2026-12-02T12:00:00Z" });
+    assert.equal(recordRound({ checkpointDir: cp(dir), phase: "review", summary: s, snapshot: noSnap }).round, 2, "same run, rewritten manifest");
+    setRun(dir, { run_id: "run-b", written_at: "2026-12-02T12:00:00Z" });
+    assert.equal(recordRound({ checkpointDir: cp(dir), phase: "review", summary: s, snapshot: noSnap }).round, 1, "a fresh run with the same slug restarts");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a qa ask round snapshots, and its fix answer opens a review re-entry", () => {
+  const dir = runDir();
+  try {
+    const s = "TESTS: added=1 passing=0 failing=1 skipped=0 AC: total=1 covered=1 waived=0 uncovered=0";
+    const r = recordRound({ checkpointDir: cp(dir), phase: "qa", summary: s, snapshot: () => "c".repeat(40) });
+    assert.deepEqual([r.decision, r.snapshot], ["ask", "c".repeat(40)]);
+    assert.throws(() => prepareDelta({ checkpointDir: cp(dir), phase: "review", from: "qa", report: null, cwd: dir, snapshot: noSnap }), /did not loop back/, "no answer yet");
+    recordAnswer({ checkpointDir: cp(dir), phase: "qa", answer: "fix" });
+    assert.equal(prepareDelta({ checkpointDir: cp(dir), phase: "review", from: "qa", report: null, cwd: dir, snapshot: noSnap }).pass, "after-qa-1");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a qa ask answered accept does not open a review re-entry", () => {
+  const dir = runDir();
+  try {
+    recordRound({ checkpointDir: cp(dir), phase: "qa", summary: "TESTS: added=1 passing=0 failing=1 skipped=0 AC: total=1 covered=1 waived=0 uncovered=0", snapshot: noSnap });
+    recordAnswer({ checkpointDir: cp(dir), phase: "qa", answer: "accept", note: "known" });
+    assert.throws(() => prepareDelta({ checkpointDir: cp(dir), phase: "review", from: "qa", report: null, cwd: dir }), /did not loop back/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an aspect-aware round with one garbled or missing aspect line is unread, never clean", () => {
+  const good = "TESTS: added=1 passing=1 failing=0 skipped=0\nAC: total=1 covered=1 waived=0 uncovered=0";
+  assert.deepEqual(parseCounts("qa", `${good}\nTESTS: garbled\nAC: total=1 covered=1 waived=0 uncovered=0`, 2).missing, ["TESTS"]);
+  assert.deepEqual(parseCounts("qa", good, 2).missing, ["TESTS", "AC"], "one aspect's lines are missing");
+  assert.deepEqual(parseCounts("qa", `${good}\n${good}`, 2).missing, []);
+  const dir = runDir();
+  try {
+    const r = recordRound({ checkpointDir: cp(dir), phase: "qa", aspects: 2, summary: good, snapshot: noSnap });
+    assert.equal(r.blocking, null);
+    assert.notEqual(r.decision, "advance");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("cli loop takes --aspects", () => {
+  const dir = runDir();
+  try {
+    const one = "TESTS: added=1 passing=1 failing=0 skipped=0\nAC: total=1 covered=1 waived=0 uncovered=0";
+    const r = spawnSync(process.execPath, [CLI, "loop", dir, "--phase", "qa", "--aspects", "2", "--summary", `${one}\n${one}`, "--json"], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).decision, "advance");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("review re-entry passes share the review budget: a pass gets what the main loop left, at least 1", () => {
+  const dir = runDir();
+  try {
+    setRun(dir, { run_id: "r" });
+    const s = "FINDINGS: critical=1 important=0 suggestion=0";
+    for (let i = 0; i < 4; i++) recordRound({ checkpointDir: cp(dir), phase: "review", summary: s, snapshot: noSnap });
+    const p1 = recordRound({ checkpointDir: cp(dir), phase: "review", pass: "after-test-1", summary: s, snapshot: noSnap });
+    assert.deepEqual([p1.round, p1.max_rounds, p1.decision], [1, 1, "cap"], "5 rounds total, 4 used: one left");
+    const p2 = recordRound({ checkpointDir: cp(dir), phase: "review", pass: "after-qa-1", summary: s, snapshot: noSnap });
+    assert.deepEqual([p2.round, p2.max_rounds], [1, 1], "an exhausted budget still allows one review of the new code");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

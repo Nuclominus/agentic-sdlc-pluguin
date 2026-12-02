@@ -1926,3 +1926,16 @@ test("policy: every knob is enforced, so a strict policy resolves without a not-
     assert.ok(!prints.some((p) => /not act on|not enforced/.test(p)), prints.join("\n"));
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
+
+test("run_id: a fresh run gets a new one, a --resume gets the one its _run.json carries", () => {
+  const w = world({ recipe: REVIEWED_RECIPE });
+  try {
+    const a = resolvePlan({ cwd: w.proj, args: "add billing", env: w.env }).plan.run_id;
+    const b = resolvePlan({ cwd: w.proj, args: "add billing", env: w.env }).plan.run_id;
+    assert.match(a, /^[0-9a-f-]{36}$/);
+    assert.notEqual(a, b, "two fresh runs never share an id, even with the same slug");
+    write(join(w.proj, "docs", "plans", "add-billing", ".checkpoint", "_run.json"),
+      { task_slug: "add-billing", workflow: "demo-flow", run_id: "11111111-2222-3333-4444-555555555555", resolved_phases: [{ name: "development", kind: "plain" }] });
+    assert.equal(resolvePlan({ cwd: w.proj, args: "--resume=add-billing", env: w.env }).plan.run_id, "11111111-2222-3333-4444-555555555555");
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});

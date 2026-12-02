@@ -1,5 +1,5 @@
 // Policy loops (ADR-0045) are judged here from count lines, never from an agent's verdict prose.
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -54,21 +54,26 @@ export function parseCountLine(text, key) {
 export function sumCountLines(text, key) {
   const src = String(text ?? "");
   let total = null;
+  let matched = 0;
+  let parsed = 0;
   for (const m of src.matchAll(new RegExp(`(?:^|[^A-Za-z_])${key}:[ \\t]*([^\\n]*?)(?=\\s+[A-Z][A-Z_]*:|$)`, "gm"))) {
+    matched += 1;
     const one = parseCountLine(`${key}: ${m[1]}`, key);
     if (!one) continue;
+    parsed += 1;
     total ??= {};
     for (const [k, v] of Object.entries(one)) total[k] = (total[k] ?? 0) + v;
   }
-  return total;
+  return { total, matched, parsed };
 }
 
-export function parseCounts(kind, text) {
+// A garbled or missing aspect line makes the whole round unread: summing the rest would read clean.
+export function parseCounts(kind, text, aspects = 1) {
   const counts = {};
   const missing = [];
   for (const key of KIND_LINES[kind]) {
-    const c = sumCountLines(text, key);
-    if (c) counts[key] = c;
+    const { total, matched, parsed } = sumCountLines(text, key);
+    if (total && matched === parsed && parsed === aspects) counts[key] = total;
     else missing.push(key);
   }
   return { counts, missing };
@@ -155,8 +160,8 @@ function runIdentity(checkpointDir) {
   let text;
   try { text = readFileSync(join(checkpointDir, "_run.json"), "utf8"); } catch { return null; }
   try {
-    const at = JSON.parse(text)?.written_at;
-    if (typeof at === "string" && at) return at;
+    const id = JSON.parse(text)?.run_id;
+    if (typeof id === "string" && id) return id;
   } catch { /* unparsable manifest: fall through to its bytes */ }
   return `sha1:${createHash("sha1").update(text).digest("hex")}`;
 }
@@ -197,7 +202,12 @@ export function snapshotTree(cwd) {
     const real = git(["rev-parse", "--git-path", "index"]).trim();
     const index = join(tmp, "index");
     const realAbs = isAbsolute(real) ? real : join(cwd, real);
-    if (existsSync(realAbs)) copyFileSync(realAbs, index);
+    if (existsSync(realAbs)) {
+      copyFileSync(realAbs, index);
+      // Keep the index's own mtime: git's racy-entry check needs it to rehash files written in the same second.
+      const { atime, mtime } = statSync(realAbs);
+      utimesSync(index, atime, mtime);
+    }
     const env = { GIT_INDEX_FILE: index };
     const scope = ["--", ".", ":(exclude)docs/plans"];
     git(["add", "-u", ...scope], env);
@@ -213,27 +223,31 @@ export function snapshotTree(cwd) {
 }
 
 // The round number comes from disk, so a resumed run continues the count instead of restarting it.
-export function recordRound({ checkpointDir, phase, kind = phase, pass = null, summary, headless = false, blocked = false, maxRounds = null, cwd = process.cwd(), now = Date.now(), snapshot = snapshotTree }) {
+export function recordRound({ checkpointDir, phase, kind = phase, pass = null, summary, aspects = 1, headless = false, blocked = false, maxRounds = null, cwd = process.cwd(), now = Date.now(), snapshot = snapshotTree }) {
+  if (!Number.isInteger(aspects) || aspects < 1) throw new Error(`aspects must be a positive integer (got ${aspects})`);
   if (!KINDS.includes(kind)) throw new Error(`unknown loop kind '${kind}' (expected ${KINDS.join(" | ")})`);
   if (maxRounds != null && (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > 10)) throw new Error(`max_rounds must be an integer 1–10 (got ${maxRounds})`);
   const policy = readRunPolicyValues(checkpointDir);
   const loops = readLoops(checkpointDir);
   const mine = loops.rounds.filter((r) => r.phase === phase && (r.pass ?? null) === pass);
   const round = mine.length + 1;
+  // Re-entry passes share the review budget: a pass gets what earlier rounds left, and at least one review.
+  const base = maxRoundsFor(kind, policy.values, maxRounds);
+  const effectiveMax = pass ? Math.max(1, base - loops.rounds.filter((r) => r.phase === phase && (r.pass ?? null) !== pass).length) : maxRounds;
   const judged = mine.filter((r) => r.decision !== "repeat");
   const previous = judged.length ? judged[judged.length - 1].blocking : null;
   const last = mine[mine.length - 1];
   const retriedUnread = last?.decision === "repeat" && last.blocking == null;
-  const { counts, missing } = parseCounts(kind, summary);
+  const { counts, missing } = parseCounts(kind, summary, aspects);
   const blocking = blockingCount(kind, counts, policy.values);
-  const verdict = decide({ kind, round, blocking, previous, values: policy.values, headless, blocked, maxRounds, retriedUnread });
+  const verdict = decide({ kind, round, blocking, previous, values: policy.values, headless, blocked, maxRounds: effectiveMax, retriedUnread });
   const entry = {
     phase, ...(pass ? { pass } : {}), kind, round, max_rounds: verdict.max_rounds, counts, blocking, ...(blocked ? { blocked } : {}),
     decision: verdict.decision, action: verdict.action, reason: verdict.reason,
     at: new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z"),
   };
   // Every return snapshots: a review re-entry after a test, qa or security round diffs from it.
-  if (verdict.decision === "return") entry.snapshot = snapshot(cwd);
+  if (verdict.decision === "return" || verdict.decision === "ask") entry.snapshot = snapshot(cwd);
   writeLoops(checkpointDir, { run: loops.run, policy: policy.name ?? loops.policy, rounds: [...loops.rounds, entry] });
   const warnings = [];
   if (!policy.fromRun) warnings.push("WARN: .checkpoint/_run.json carries no policy_values — judged against the built-in defaults");
@@ -263,7 +277,8 @@ export function prepareDelta({ checkpointDir, phase, report, pass = null, from =
   if (from) {
     last = loops.rounds.findLast((r) => r.phase === from && !r.pass);
     if (!last) throw new Error(`no recorded round for phase '${from}'`);
-    if (last.decision !== "return") throw new Error(`round ${last.round} of '${from}' decided '${last.decision}' — it did not loop back, so there is no fix to review`);
+    const fixed = last.decision === "return" || (last.decision === "ask" && last.answer === "fix");
+    if (!fixed) throw new Error(`round ${last.round} of '${from}' decided '${last.decision}'${last.answer ? ` (answered ${last.answer})` : ""} — it did not loop back, so there is no fix to review`);
     pass = `after-${from}-${last.round}`;
     next = 1;
   } else {

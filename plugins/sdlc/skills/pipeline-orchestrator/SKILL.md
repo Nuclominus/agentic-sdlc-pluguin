@@ -245,6 +245,7 @@ that status is available to a wrapper script, but it is not the hosting session'
 | `availability_flags` | `CONTEXT.{plugin}_unavailable` | Step 3b-1 `availability_flags:` trailer |
 | `stack.*` | `CONTEXT.primary_profile`, `priority`, `aspects`, `additive_profiles`, `suppressed_profiles`, `profile_source` | Step 3, Step 5 |
 | `skip_rules.applied` | `CONTEXT.skip_rules_applied[]` *(**Step 0c**)* | Step 4 skip reporting, Step 5 |
+| `run_id` *(top of `plan`)* | `CONTEXT.run_id` | Step 3 `3-checkpoint-init` — copied into `_run.json`, never invented |
 | `workflow.name` | `CONTEXT.active_workflow` | Step 5 |
 | `workflow.autoselected` | `CONTEXT.workflow_autoselected` | Step 1d-2 preview |
 | `workflow.resolved_phases` | `CONTEXT.resolved_phases[]` | Step 3 — replaces any hardcoded list |
@@ -521,7 +522,7 @@ For each phase in order, first determine if the phase is **aspect-agnostic** or 
 **3-checkpoint-init.** Before dispatching any phase, create `docs/plans/{task_slug}/.checkpoint/`
 and write `.checkpoint/_run.json` — the resolved DAG, so `--resume` (and `sdlc-lint resume`) can
 compute the re-entry point without re-resolving the workflow. Shape (validated by
-`schemas/run.schema.json`): `{ task_slug, workflow: CONTEXT.active_workflow, policy: plan.policy.name,
+`schemas/run.schema.json`): `{ task_slug, workflow: CONTEXT.active_workflow, run_id: plan.run_id, policy: plan.policy.name,
 policy_values: {review, test, security, qa, global} copied verbatim from plan.policy, stack: primary_stack,
 branch_name: <current branch, resolved AFTER Step 2 item 5's worktree resolution — never before>,
 written_at: <now, ISO 8601>, resolved_phases: [ {name, kind: "plain"|"loop"|"parallel", aspects:
@@ -538,7 +539,12 @@ this is a pure lookup, not a dispatch. An aspect-agnostic phase sets `aspects: n
 deterministic synthesized string `"parallel:" + members joined by "+"` (e.g.
 `parallel:security+test`) — this is what `sdlc-lint resume`'s `reenter_at`/`remaining` print for
 the group, since they read each resolved-phase entry's `.name`. Write it
-atomically (`.tmp` → rename). This file is overwritten (not appended) on every fresh run.
+atomically (`.tmp` → rename). This file is overwritten (not appended) on every fresh run. A resumed
+run never rewrites `_run.json`: it keeps the one its first session wrote, so skip this write when
+`CONTEXT.resumed` is set (Resume mode's "start fresh" removed it, and is a fresh run). `run_id` is the
+resolver's — it mints one per fresh run and returns the saved one on `--resume` — and 3-judge scopes
+`.checkpoint/_loops.json` to it: a fresh run that reuses a slug starts its rounds at 1, a resume keeps
+counting. Copy it; never invent or edit one.
 `policy_values` is what 3-judge reads every loop threshold from: copy the five sections as the plan
 gave them and never edit a value — a round judged against a hand-edited threshold is the prose
 decision ADR-0045 removed.
@@ -700,7 +706,9 @@ else: `FINDINGS:` for review, `TESTS:` and `AC:` (on one line is fine) for `test
 `ISSUES_FOUND:` for security. Never paraphrase a line and never supply a missing one — the command
 reports a round without its line as `unread`, which is the honest answer. An **aspect-aware** phase
 (one agent per aspect, 3a) is judged ONCE, after its whole fan-out: pass every aspect's count lines
-in the one `--summary`, one aspect per line, and the command sums them. Judging per aspect would
+in the one `--summary`, one aspect per line, plus `--aspects {N}` with the number of aspects that ran;
+the command sums them, and reads the round as `unread` unless exactly N well-formed lines arrive for
+each key — a garbled or missing aspect line never sums into a clean round. Judging per aspect would
 spend a round per aspect, compare one aspect against another, and loop back before the remaining
 aspects ran.
 
@@ -729,8 +737,10 @@ closed. When the recipe has a review loop phase, review that delta before the ph
    `security`). It opens a review pass and prints its `pass` label, `previous_findings` and
    `fix_diff` (the diff since that `return`).
 2. Dispatch the review loop phase with them, exactly as a 3-delta round (plus any `wont_fix:`
-   lines), and judge it with `--phase {review_phase} --pass {pass}`. A pass counts its own rounds
-   under the review limits.
+   lines), and judge it with `--phase {review_phase} --pass {pass}`. A pass counts its own rounds,
+   but passes share the review budget: a pass may use what the main loop and earlier passes left of
+   the review limit, and always at least one round, so new code is reviewed even when the budget is
+   spent. The command applies this; print the `max_rounds` it returns.
 3. Run it as 3-loop step 2 does: a `return` goes to development, then
    `delta … --phase {review_phase} --pass {pass}` (no `--from`) and the next review round of the
    same pass; `cap` / `stall` / `unread` go to 3-escalate; `advance` ends the pass.
@@ -776,7 +786,9 @@ This replaces the old pause at `max_rounds` and the non-blocking continue after 
 `ask` (headless it is `abort`: go to 3-escalate). Ask with `AskUserQuestion`, naming the failing
 tests and uncovered criteria from the QA report, and three options:
 1. **Fix it** — `--answer fix`; development's implement pass gets the QA report as
-   `loop_findings:`, then `qa` runs and is judged again (bounded by `test.max_rounds`).
+   `loop_findings:`; when the recipe has a review loop, review that code first (3-judge's review
+   re-entry, opened with `delta … --from qa`); then `qa` runs and is judged again (bounded by
+   `test.max_rounds`). The other choices, here and in 3-escalate's QA exception, write no code.
 2. **Update the acceptance criterion** — the criterion was wrong, and changing it is an accepted
    mutation. Ask for the new wording, record `--answer update-ac --note '<AC id>: <new wording>'`,
    and advance.
@@ -2411,8 +2423,9 @@ Read these reports — they are your specification:
 Apply ONLY the remediations for findings at or above {remediation_min_severity}. Each
 report names the exact file, line, change, and affected sites — implement them as
 specified. Do NOT re-litigate the analysis, do NOT fix findings below that severity, and
-do NOT make unrelated changes: this pass runs after review, so anything you touch here bypasses the review
-loop that guarded every earlier change. Keep the diff minimal and auditable.
+do NOT make unrelated changes: this pass runs after the main review loop closed, so keep
+to what the reports prescribe — whatever review your change still gets is scoped to exactly this
+diff. Keep the diff minimal and auditable.
 
 If a prescribed remediation is wrong or infeasible, do NOT silently substitute your
 own design — implement what you safely can, and report the disagreement as a blocker.

@@ -26,7 +26,7 @@ function usage() {
   console.error("usage: finish <slug-or-dir> [--no-report] [--registry <models.json>] [--projects-root <dir>] [--json]");
   console.error("       seal-stale [--max-age-hours <n>] [--plans-root <dir>] [--registry <models.json>] [--no-report] [--json]");
   console.error("       resume-check <slug-or-dir> --branch <name> [--max-age-hours <n>] [--json]");
-  console.error("       loop <slug-or-dir> --phase <name> [--kind review|test|security|qa] [--max-rounds <n>] [--pass <label>] --summary <count lines> [--blocked] [--json]");
+  console.error("       loop <slug-or-dir> --phase <name> [--kind review|test|security|qa] [--max-rounds <n>] [--aspects <n>] [--pass <label>] --summary <count lines> [--blocked] [--json]");
   console.error("       loop <slug-or-dir> --phase <name> --answer <choice> [--pass <label>] [--note <text>] [--json]");
   console.error("       delta <slug-or-dir> --phase <name> --report <path> [--pass <label> | --from <phase>] [--json]");
   return 2;
@@ -59,7 +59,7 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta"].includes(cmd)) {
       const pass = opt("--pass");
       if (cmd === "delta") r = prepareDelta({ checkpointDir, phase, report: resolve(root, report), pass, from: opt("--from"), cwd: root });
       else if (answer != null) r = recordAnswer({ checkpointDir, phase, pass, answer, note: opt("--note") });
-      else r = recordRound({ checkpointDir, phase, kind: opt("--kind") || phase, pass, summary, headless: env === "true" || env === "1", blocked: args.includes("--blocked"), maxRounds: opt("--max-rounds") == null ? null : Number(opt("--max-rounds")), cwd: root });
+      else r = recordRound({ checkpointDir, phase, kind: opt("--kind") || phase, pass, summary, headless: env === "true" || env === "1", blocked: args.includes("--blocked"), maxRounds: opt("--max-rounds") == null ? null : Number(opt("--max-rounds")), aspects: opt("--aspects") == null ? 1 : Number(opt("--aspects")), cwd: root });
       if (jsonOut) {
         console.log(JSON.stringify({ command: cmd, ok: true, ...r }));
       } else if (cmd === "delta") {

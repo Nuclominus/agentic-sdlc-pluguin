@@ -9,6 +9,7 @@
   "properties": {
     "task_slug": { "type": "string", "minLength": 1 },
     "workflow": { "type": "string", "minLength": 1 },
+    "run_id": { "type": "string", "minLength": 1, "description": "plan.run_id, minted by the resolver on a fresh run and restored by it on --resume. Scopes .checkpoint/_loops.json to this run (ADR-0045)." },
     "policy": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "The orchestration policy the run started with (ADR-0045). --resume restores it instead of re-resolving active_policy." },
     "policy_values": {
       "type": "object",
