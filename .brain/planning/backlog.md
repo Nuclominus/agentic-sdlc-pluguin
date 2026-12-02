@@ -370,5 +370,8 @@ at the docs merge commit), and `cleanup`. The series was verified by unit, real-
 smoke tests. Status: the land path passed on 2026-12-02 in a local sandbox (bare code and docs remotes,
 vanilla stack, `feat/multiply`: run, archive deferred then published by `land`, `status: landed`,
 `cleaned`; the recorder's note reached `run.md`, and the handoff and "land now?" were shown); its
-observations are listed under K3-h. Still to do: the abandon path, and a PR
-on a real GitHub remote.
+observations are listed under K3-h. The abandon path passed the same day in the same sandbox
+(`feat/divide`: the run archived at the seal, as `_integration` already existed; `abandon` pushed the
+docs branch, kept the code branch, removed the worktree, left code main untouched, and the run reads
+`status: abandoned` on docs main). It showed the same empty interim-store key directory and the
+leftover remote code branch as the land path. Still to do: a PR on a real GitHub remote.
