@@ -465,3 +465,16 @@ test("plans-not-ignored is not reported while legacy-run-layout is (migrate-runs
   assert.equal(find(fs, "legacy-run-layout").length, 1);
   assert.deepEqual(find(fs, "plans-not-ignored"), []);
 });
+
+test("archive-kept: files kept out of the run archive are counted with the absolute path", () => {
+  writeConfig();
+  assert.deepEqual(find(doctorChecks(fx.clone), "archive-kept"), []);
+  const kept = join(common(), "sdlc", "runs-kept", "feat%2Fa", "r1");
+  mkdirSync(kept, { recursive: true });
+  writeFileSync(join(kept, "notes.private.md"), "x\n");
+  writeFileSync(join(kept, "01-analysis.md"), "y\n");
+  const [f] = find(doctorChecks(fx.clone), "archive-kept");
+  assert.equal(f.level, "ok");
+  assert.match(f.message, /2 files/);
+  assert.ok(f.message.includes(join(common(), "sdlc", "runs-kept")));
+});

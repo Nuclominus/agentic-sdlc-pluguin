@@ -267,8 +267,11 @@ Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
   twice. The next `archive` call (with or without a slug) archives the copy and removes it only
   after the push. For a run that is already archived, the copy brings every file that is new or
   changed locally since it was archived (for example an `_aar.md` written later; the run's
-  `.checkpoint/_archived.json` records what was published), never deleting archive files and never
-  overwriting a teammate's edit of a file the run did not change. `abandon`,
+  `.checkpoint/_archived.json` records what was published; a drain that first publishes a run also
+  writes it into the run's worktree), never deleting archive files and never overwriting a
+  teammate's edit of a file the run did not change. A copy without that record never overwrites an
+  archived file that differs: the local version is kept under `.git/sdlc/runs-kept/…` with a
+  warning naming it, and `/sdlc:doctor` lists kept files as `archive-kept`. `abandon`,
   `cleanup` and `land` copy runs there too before removing a worktree. `/sdlc:doctor` reports
   waiting runs as `archive-pending` (count, oldest, last error).
 

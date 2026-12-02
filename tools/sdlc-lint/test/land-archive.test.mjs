@@ -824,3 +824,52 @@ test("an unattended archive commit that hangs (a slow hook, a pinentry) times ou
   assert.equal(next.code, 0, next.text);
   assert.ok(hasOnMain("sdlc/runs/2026-11-30-hk/run.md"));
 });
+
+const quietFinish = (dir) => finishRun(dir, { enrich: () => ({}), renderReport: () => ({ htmlPath: "x.html" }), skillScope: () => null });
+
+test("a run first published by a drain gets a publish record in its worktree, so a later local edit reaches the archive at land", async () => {
+  const b = "feat/pr1";
+  await prepared(b);
+  writeState(common(), b, { ...readState(common(), b), runs: ["pr1"] });
+  const dir = sealedRun(b, "pr1", { sealed: false });
+  assert.equal(quietFinish(dir).archive.deferred, true);
+  const drained = await archive([], fx.clone);
+  assert.equal(drained.code, 0, drained.text);
+  assert.ok(existsSync(join(dir, ".checkpoint", "_archived.json")));
+  writeFileSync(join(dir, "01-analysis.md"), "edited\n");
+  writeFileSync(join(dir, "_aar.md"), "# AAR\n");
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(onMain("sdlc/runs/2026-11-30-pr1/01-analysis.md"), "edited");
+  assert.equal(onMain("sdlc/runs/2026-11-30-pr1/_aar.md"), "# AAR");
+});
+
+test("without a publish record, a changed file is kept under runs-kept, never dropped; a failed record write is a warning", { skip: process.getuid?.() === 0 }, async () => {
+  const b = "feat/pr2";
+  await prepared(b);
+  writeState(common(), b, { ...readState(common(), b), runs: ["pr2"] });
+  const dir = sealedRun(b, "pr2", { sealed: false });
+  assert.equal(quietFinish(dir).archive.deferred, true);
+  chmodSync(join(dir, ".checkpoint"), 0o500);
+  let drained;
+  try {
+    drained = await archive([], fx.clone);
+  } finally {
+    chmodSync(join(dir, ".checkpoint"), 0o755);
+  }
+  assert.equal(drained.code, 0, drained.text);
+  assert.ok(drained.result.warnings.some((w) => /_archived\.json/.test(w)), drained.result.warnings.join("\n"));
+  assert.equal(existsSync(join(dir, ".checkpoint", "_archived.json")), false);
+  writeFileSync(join(dir, "01-analysis.md"), "edited\n");
+  writeFileSync(join(dir, "_aar.md"), "# AAR\n");
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(onMain("sdlc/runs/2026-11-30-pr2/01-analysis.md"), "facts of pr2");
+  assert.equal(onMain("sdlc/runs/2026-11-30-pr2/_aar.md"), "# AAR");
+  const kept = join(common(), "sdlc", "runs-kept", stateKey(b), "pr2", "01-analysis.md");
+  assert.equal(readFileSync(kept, "utf8"), "edited\n");
+  assert.ok(r.result.warnings.some((w) => w.includes(kept)), r.result.warnings.join("\n"));
+  const [f] = doctorChecks(fx.clone).filter((x) => x.id === "archive-kept");
+  assert.match(f.message, /1 file/);
+  assert.ok(f.message.includes(join(common(), "sdlc", "runs-kept")));
+});

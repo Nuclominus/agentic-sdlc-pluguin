@@ -473,8 +473,11 @@ legacy run moved by `migrate-runs`, D36).
   local run dir records `.checkpoint/_archived.json` (sha256 of every published file). An interim
   copy of an archived run then brings every allowlisted file that is new to the archive or changed
   locally since that record (an `_aar.md` written later reaches the archive at land), and leaves a
-  file the run did not change alone, so a teammate's edit of it survives; without a record only new
-  files and the note are brought. The copy is removed only after the push, by inode re-check,
+  file the run did not change alone, so a teammate's edit of it survives. A drain that publishes a
+  run whose worktree copy still exists (same `started_at`) writes the record there too; a failed
+  record write is a warning. Without a record, new files and the note are brought, and a file that
+  differs from the archived one is copied to `runs-kept/` with a warning instead of overwriting or
+  dropping either version (R88); `/sdlc:doctor` reports kept files as `archive-kept` (count, path). The copy is removed only after the push, by inode re-check,
   rename to a `.old-*` name, then delete (R87). An unchanged run commits nothing. A copy at the
   target is used only when it is provably the same run: `run.md`'s `started_at` (else the archived
   telemetry's) equals the source telemetry's `started_at` (else its `.checkpoint/_started_at`

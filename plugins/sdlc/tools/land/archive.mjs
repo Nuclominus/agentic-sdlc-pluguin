@@ -341,11 +341,14 @@ function placeRun(I, cfg, item, warnings) {
   if (status === "sealed" && KEPT_STATUSES.includes(prior)) status = prior;
   const own = readdirSync(item.src, { withFileTypes: true }).filter((e) => e.isFile() && ARTIFACT.test(e.name) && e.name !== "run.md").map((e) => e.name);
   const manifest = readJson(join(item.src, ".checkpoint", MANIFEST))?.files ?? null;
+  const diverged = [];
   const wanted = own.filter((n) => {
     const there = join(dest, n);
     if (!existed || (!existsSync(there) && !isLink(there))) return true;
     if (manifest && typeof manifest === "object") return manifest[n] !== sha(join(item.src, n));
-    return !reconcileOnly || n === "_note.md";
+    if (!reconcileOnly || n === "_note.md") return true;
+    if (isLink(there) || sha(there) !== sha(join(item.src, n))) diverged.push(n);
+    return false;
   });
   const names = [...wanted, "run.md"];
   const ignored = ignoreRules(I.docs, names.map((n) => posix.join(rel, n)));
@@ -358,7 +361,11 @@ function placeRun(I, cfg, item, warnings) {
     warnings.push(`${path} not archived: the docs repo ignores it (${rule})`);
   }
   const placed = names.filter((n) => !ignored.has(posix.join(rel, n)));
-  const hashes = Object.fromEntries(own.filter((n) => !skipped.includes(n)).map((n) => [n, sha(join(item.src, n))]));
+  const hashes = Object.fromEntries(own.filter((n) => !skipped.includes(n) && !diverged.includes(n)).map((n) => [n, sha(join(item.src, n))]));
+  const kept = [
+    ...skipped.map((name) => ({ name, why: "the docs repo ignores it, so it is not in the run archive" })),
+    ...diverged.map((name) => ({ name, why: `it differs from ${posix.join(rel, name)} and the run has no publish record, so neither copy was overwritten` })),
+  ];
   mkdirSync(dest, { recursive: true });
   for (const n of placed) {
     unlinkIfLink(join(dest, n));
@@ -370,32 +377,42 @@ function placeRun(I, cfg, item, warnings) {
   const state = { ...(item.state ?? {}), branch: item.branch };
   const fresh = renderRunMd({ ...shown, started_at: id }, state, note, { slug: item.slug, date, status, docsPath: cfg.path });
   writeFileSync(join(dest, "run.md"), mergeRunMd(readText(join(dest, "run.md")), fresh));
-  return { rel, status, files: placed.map((n) => posix.join(rel, n)), skipped, hashes };
+  return { rel, status, files: placed.map((n) => posix.join(rel, n)), kept, hashes };
 }
 
-function keepIgnored(commonDir, item, names, warnings) {
-  if (!names.length) return true;
+function keepFiles(commonDir, item, kept, warnings) {
+  if (!kept.length) return true;
   const dir = join(commonDir, "sdlc", "runs-kept", stateKey(item.branch), item.name);
   try {
     mkdirSync(dir, { recursive: true });
-    for (const n of names) {
-      let target = join(dir, n);
-      for (let k = 2; existsSync(target); k += 1) target = join(dir, `${n}.${k}`);
-      copyFileSync(join(item.src, n), target);
-      warnings.push(`${target}: kept here because the docs repo ignores it, so it is not in the run archive`);
+    for (const { name, why } of kept) {
+      let target = join(dir, name);
+      for (let k = 2; existsSync(target); k += 1) target = join(dir, `${name}.${k}`);
+      copyFileSync(join(item.src, name), target);
+      warnings.push(`${target}: kept here because ${why}`);
     }
     return true;
   } catch (e) {
-    warnings.push(`run ${item.name} of ${item.branch} kept in the interim store: saving its ignored files to ${dir} failed (${e.message})`);
+    warnings.push(`run ${item.name} of ${item.branch} kept in the interim store: saving files to ${dir} failed (${e.message})`);
     return false;
   }
 }
 
-function writeManifest(src, hashes) {
+function writeManifest(src, hashes, warnings) {
+  const file = join(src, ".checkpoint", MANIFEST);
   try {
     mkdirSync(join(src, ".checkpoint"), { recursive: true });
-    writeFileSync(join(src, ".checkpoint", MANIFEST), `${JSON.stringify({ files: hashes }, null, 2)}\n`);
-  } catch {}
+    writeFileSync(file, `${JSON.stringify({ files: hashes }, null, 2)}\n`);
+  } catch (e) {
+    warnings.push(`could not record what was published in ${file} (${e.message}); a later drain of this run keeps its changed files under runs-kept instead of publishing them`);
+  }
+}
+
+function recordInWorktree(item, hashes, warnings) {
+  if (typeof item.state?.worktree !== "string") return;
+  const wt = join(item.state.worktree, "docs", "plans", item.slug);
+  const id = sourceId(item.src);
+  if (id !== null && existsSync(join(wt, "_telemetry.json")) && sourceId(wt) === id) writeManifest(wt, hashes, warnings);
 }
 
 function removeCopy(src) {
@@ -610,12 +627,13 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick
           warnings.push(`run ${p.it.name} of ${p.it.branch} was preserved again during the archive; kept for the next archive`);
           continue;
         }
-        if (!keepIgnored(ctx.commonDir, p.it, p.skipped, warnings)) continue;
+        if (!keepFiles(ctx.commonDir, p.it, p.kept, warnings)) continue;
+        recordInWorktree(p.it, p.hashes, warnings);
         if (inode(p.it.src) !== p.it.ino) continue;
         removeCopy(p.it.src);
         result.drained.push({ branch: p.it.branch, run: p.it.name, path: p.rel, status: p.status });
       } else {
-        writeManifest(p.it.src, p.hashes);
+        writeManifest(p.it.src, p.hashes, warnings);
         result.path = p.rel;
         result.status = p.status;
       }

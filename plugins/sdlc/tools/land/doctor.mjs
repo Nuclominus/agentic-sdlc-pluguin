@@ -129,6 +129,8 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
     }
     const pending = archivePending(ctx.commonDir);
     if (pending) findings.push(finding("archive-pending", "warn", pending, `${LAND_CLI} archive`));
+    const kept = archiveKept(ctx.commonDir);
+    if (kept) findings.push(finding("archive-kept", "ok", kept));
   }
 
   for (const w of cfg.warnings) {
@@ -168,6 +170,25 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
     }
   }
   return { findings, warnings: cfg.warnings };
+}
+
+function countFiles(dir) {
+  let n = 0;
+  let entries = [];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const e of entries) n += e.isDirectory() ? countFiles(join(dir, e.name)) : 1;
+  return n;
+}
+
+function archiveKept(commonDir) {
+  const root = join(commonDir, "sdlc", "runs-kept");
+  const n = countFiles(root);
+  if (!n) return null;
+  return `${n} file${n === 1 ? "" : "s"} kept out of the run archive in ${root} (ignored by the docs repo, or changed locally without a publish record); review them and move or delete them by hand`;
 }
 
 function archivePending(commonDir) {
