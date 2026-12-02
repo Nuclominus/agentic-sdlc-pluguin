@@ -461,11 +461,12 @@ test("cleanup refuses uncommitted code or docs work and stays landed", async () 
 });
 
 test("run records of two branches with the same slug are both preserved", async () => {
+  const now = Math.floor(Date.now() / 1000);
   await setup(["feat/a"]);
-  sealedRun("feat/a", "same", "a\n");
+  sealedRun("feat/a", "same", "a\n", now - 120);
   assert.equal((await abandon(["feat/a"])).code, 0);
   await setup(["feat/b"]);
-  sealedRun("feat/b", "same", "b\n", Math.floor(Date.now() / 1000) - 1);
+  sealedRun("feat/b", "same", "b\n", now - 60);
   assert.equal((await abandon(["feat/b"])).code, 0);
   assert.equal(onDocsMain(`sdlc/runs/${day()}-same/01-analysis.md`), "a");
   assert.equal(onDocsMain(`sdlc/runs/${day()}-same.2/01-analysis.md`), "b");
