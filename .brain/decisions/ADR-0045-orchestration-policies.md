@@ -210,7 +210,8 @@ act on it.
 
 ## Related
 
-- Implemented by: #281 (PR-1, resolution) and #288 (PR-2, enforcement). PR-3 pending.
+- Implemented by: #281 (PR-1, resolution), #288 (PR-2, enforcement) and #291 (PR-3, the `goal`
+  policy, reporting by policy, evals; open).
 - Relates to:
   - [[decisions/ADR-0018-reviewers-do-not-write-code]]: `security.mode: loop` amends its one-way
     hand-off.
