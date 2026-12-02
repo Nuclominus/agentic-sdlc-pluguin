@@ -154,6 +154,15 @@ Only when your per-call context carries `docs_repo_rules` (with `docs_repo_branc
 
 {anything from prior phases marked as blocking or unresolved}
 
+## Known issues
+
+{only when the per-call context carries `loop_record` (the run's judged loop rounds) or the review
+report has a "Withdrawn" section; omit the section otherwise}
+- Accepted as known issues: {each round answered `accept` — its note}
+- Acceptance criteria changed during the run: {each round answered `update-ac` — its note}
+- Left open at a cap or stall: {each `cap` / `stall` / `unread` round that continued — phase, round, report path}
+- Withdrawn review findings: {each one with the developer's WONT_FIX reason}
+
 ## Linked
 
 {Issue / ticket reference if mentioned in the brief}

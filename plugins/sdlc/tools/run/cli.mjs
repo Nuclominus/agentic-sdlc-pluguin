@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Dependency-free entry for sealing a finished run, shipped inside the sdlc plugin.
+// Dependency-free entry for sealing a finished run and judging policy loops (ADR-0045), shipped inside the sdlc plugin.
 // One command, invoked by pipeline-orchestrator Step 5b:
 //   node ${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs finish <slug-or-dir> [--no-report] [--json]
 // It replaces three separate invocations (the Step 5 `date` arithmetic, `usage/cli.mjs
@@ -11,6 +11,7 @@ import { existsSync } from "node:fs";
 import { finishRun } from "./finish.mjs";
 import { sealStale } from "./seal.mjs";
 import { resumePreflight } from "./reentry.mjs";
+import { recordRound, recordAnswer, prepareDelta } from "./loop.mjs";
 
 const args = process.argv.slice(2);
 const cmd = args[0];
@@ -25,14 +26,57 @@ function usage() {
   console.error("usage: finish <slug-or-dir> [--no-report] [--registry <models.json>] [--projects-root <dir>] [--json]");
   console.error("       seal-stale [--max-age-hours <n>] [--plans-root <dir>] [--registry <models.json>] [--no-report] [--json]");
   console.error("       resume-check <slug-or-dir> --branch <name> [--max-age-hours <n>] [--json]");
+  console.error("       loop <slug-or-dir> --phase <name> [--kind review|test|security|qa] [--max-rounds <n>] [--aspects <n>] [--pass <label>] --summary <count lines> [--blocked] [--json]");
+  console.error("       loop <slug-or-dir> --phase <name> --answer <choice> [--pass <label>] [--note <text>] [--json]");
+  console.error("       delta <slug-or-dir> --phase <name> --report <path> [--pass <label> | --from <phase>] [--json]");
   return 2;
 }
 function round2(n) { return Math.round(n * 100) / 100; }
 const money = (n) => (n == null ? "$—" : `$${n.toFixed(2)}`);
 
 let code = 0;
-if (cmd !== "finish" && cmd !== "seal-stale" && cmd !== "resume-check") {
+function runDirOf(target) {
+  const direct = resolve(root, target);
+  return existsSync(join(direct, ".checkpoint")) ? direct : join(root, "docs", "plans", target);
+}
+
+if (!["finish", "seal-stale", "resume-check", "loop", "delta"].includes(cmd)) {
   code = usage();
+} else if (cmd === "loop" || cmd === "delta") {
+  const target = args[1] && !args[1].startsWith("--") ? args[1] : null;
+  const phase = opt("--phase");
+  const summary = opt("--summary");
+  const answer = opt("--answer");
+  const report = opt("--report");
+  const shapeOk = cmd === "delta" ? report : (summary != null) !== (answer != null);
+  if (!target || !phase || !shapeOk) {
+    code = usage();
+  } else {
+    const checkpointDir = join(runDirOf(target), ".checkpoint");
+    const env = process.env.SDLC_NONINTERACTIVE;
+    try {
+      let r;
+      const pass = opt("--pass");
+      if (cmd === "delta") r = prepareDelta({ checkpointDir, phase, report: resolve(root, report), pass, from: opt("--from"), cwd: root });
+      else if (answer != null) r = recordAnswer({ checkpointDir, phase, pass, answer, note: opt("--note") });
+      else r = recordRound({ checkpointDir, phase, kind: opt("--kind") || phase, pass, summary, headless: env === "true" || env === "1", blocked: args.includes("--blocked"), maxRounds: opt("--max-rounds") == null ? null : Number(opt("--max-rounds")), aspects: opt("--aspects") == null ? 1 : Number(opt("--aspects")), cwd: root });
+      if (jsonOut) {
+        console.log(JSON.stringify({ command: cmd, ok: true, ...r }));
+      } else if (cmd === "delta") {
+        console.log(`delta: ${phase}${r.pass ? ` pass ${r.pass}` : ""} round ${r.round}  previous_findings=${r.previous_findings ?? "—"}  fix_diff=${r.fix_diff ?? "—"}`);
+      } else if (answer != null) {
+        console.log(`loop: ${phase} round ${r.round} answered ${r.answer}`);
+      } else {
+        console.log(`loop: ${phase}${r.pass ? ` pass ${r.pass}` : ""} round ${r.round}/${r.max_rounds}  blocking=${r.blocking ?? "?"}  decision=${r.decision}` +
+          (r.action ? `  action=${r.action}` : "") + `  (${r.reason})`);
+      }
+      for (const w of r.warnings ?? []) console.error(w);
+    } catch (e) {
+      if (jsonOut) console.log(JSON.stringify({ command: cmd, ok: false, error: e.message }));
+      else console.error(`✗ ${cmd}: ${e.message}`);
+      code = 2;
+    }
+  }
 } else if (cmd === "resume-check") {
   // Advisory query, not a gate itself — same split as `resolve/cli.mjs plan` only reporting:
   // SKILL.md's Resume-mode prose is what HALTs on branchOk===false or asks on stale===true.

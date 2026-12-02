@@ -31,7 +31,8 @@ compliance contract `3b-1a-skill-scope` and the AAR's scope-leak finding read th
 never blocks. Slash command: `/sdlc:start "<feature>"`. A run is recipe × **orchestration policy**
 ([[decisions/ADR-0045-orchestration-policies]], #281): the recipe picks the phases, the policy
 (`--policy=NAME` → `active_policy` → `standard`, from `policies/` or `.sdlc/sdlc-policies/`) sets how
-control passes between them, resolved by `resolve/policy.mjs` into `plan.policy`. Ships its own vanilla `manifest.yaml`
+control passes between them, resolved by `resolve/policy.mjs` into `plan.policy` and enforced at run
+time by `run/loop.mjs` (`run/cli.mjs loop` / `delta`). Ships its own vanilla `manifest.yaml`
 (`kind: foundation`, `priority: 0`) as the always-matching fallback profile when no specialized
 foundation claims the project, but the core pipeline logic itself never forks per stack — it
 reads whichever foundation manifest wins. Beyond the phase agents it ships `session-recorder`,
@@ -53,10 +54,14 @@ metrics, and the HTML report. Phase agents hand off through two channels:
 - a compact summary, whose machine lines the orchestrator parses;
 - a mandatory `detailed_output_path` file that later phases read.
 
-The orchestrator reads three summary lines into telemetry:
-- `REVIEW_STATUS` / `FINDINGS` drive the review loop;
-- `ITERATIONS_USED` / `STATUS` record the 3-attempt cap for both `qa` and `test`;
-- `BLOCKERS` from any phase lands in `phases[].blockers` (#244).
+The orchestrator reads these summary lines:
+- the count lines `FINDINGS` (review), `TESTS` + `AC` (test, qa) and `ISSUES_FOUND` (security)
+  are judged against `plan.policy` by `run/cli.mjs loop`, which decides every loop round and
+  records it in `.checkpoint/_loops.json` → `_telemetry.json` `loop_rounds` (ADR-0045, PR-2);
+- `ITERATIONS_USED` / `STATUS` record the agents' own 3-attempt cap on fixing a test's code, for
+  both `qa` and `test`;
+- `BLOCKERS` from any phase lands in `phases[].blockers` (#244);
+- `WONT_FIX` from development is forwarded to the reviewer, who withdraws or re-raises it.
 
 Every MANDATORY skill in a role's expertise block runs again on each loop round; one the role
 cannot invoke is a blocker, never a silent skip.
@@ -108,7 +113,9 @@ control neither, a constraint stated in Step 0a-1 and enforced doc-wide by sdlc-
   and it self-recovers the session from the run's `agent_id`s — never from the cwd)
 - `plugins/sdlc/tools/report/` (HTML run report; refuses to render a cap verdict on an unpriced run)
 - `plugins/sdlc/tools/run/` (`finish` — seals a run in one call: machine clock, enrichment, report;
-  the orchestrator's whole Step 5b, see [[decisions/ADR-0014-the-run-tail-is-one-command]])
+  the orchestrator's whole Step 5b, see [[decisions/ADR-0014-the-run-tail-is-one-command]]; `loop` /
+  `delta` — judge a policy loop round and prepare delta-review input, see
+  [[decisions/ADR-0045-orchestration-policies]])
 - `plugins/sdlc/tools/resolve/digest.mjs` (`plan --digest`, `block`, `digest --from`) and
   `plugins/sdlc/tools/resolve/guard.mjs` (the worktree-guard check)
 - `plugins/sdlc/tools/resolve/policy.mjs` + `schemas/policy.schema.json` + `plugins/sdlc/policies/`

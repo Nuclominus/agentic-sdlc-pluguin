@@ -5,3 +5,7 @@
 // that ships.
 export { sealRunClock } from "../../../plugins/sdlc/tools/run/clock.mjs";
 export { finishRun } from "../../../plugins/sdlc/tools/run/finish.mjs";
+export {
+  parseCountLine, parseCounts, blockingCount, isStall, capAction, decide,
+  recordRound, recordAnswer, prepareDelta, readLoops, snapshotTree,
+} from "../../../plugins/sdlc/tools/run/loop.mjs";

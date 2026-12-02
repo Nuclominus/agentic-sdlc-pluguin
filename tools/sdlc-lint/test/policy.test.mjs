@@ -8,7 +8,7 @@ import { join } from "node:path";
 import Ajv from "ajv/dist/2020.js";
 import {
   discoverPolicies, validatePolicy, resolvePolicyName, readRunPolicy, locatePolicy, checkPolicyName, checkRequiredPhases,
-  mergePolicy, applyPolicyToPhases, unenforcedKnobs, renderPolicyPrint, BUILTIN_DEFAULTS, DEFAULT_POLICY,
+  mergePolicy, applyPolicyToPhases, renderPolicyPrint, BUILTIN_DEFAULTS, DEFAULT_POLICY,
 } from "../../../plugins/sdlc/tools/resolve/policy.mjs";
 import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
 import { iterFiles } from "../../../plugins/sdlc/tools/resolve/fsglob.mjs";
@@ -79,6 +79,7 @@ const MALFORMED = {
   "test require negative": { name: "x-y", test: { require: { failing: -1 } } },
   "test allow_waived not boolean": { name: "x-y", test: { allow_waived: "yes" } },
   "security bad mode": { name: "x-y", security: { mode: "repeat" } },
+  "security loop with one round": { name: "x-y", security: { mode: "loop", max_rounds: 1 } },
   "qa bad on_findings": { name: "x-y", qa: { on_findings: "ignore" } },
   "global bad on_cap": { name: "x-y", global: { on_cap: "retry" } },
   "global zero multiplier": { name: "x-y", global: { cost_cap_multiplier: 0 } },
@@ -334,17 +335,28 @@ test("a knob aimed at a phase a skip removed says so", () => {
   assert.deepEqual(r.warnings, ["WARN: policy 'x-y' sets security.* but the 'security' phase is skipped this run (skip rule 'lightweight-no-db') — ignored"]);
 });
 
-test("unenforcedKnobs lists every set knob the orchestrator does not act on yet", () => {
-  assert.deepEqual(unenforcedKnobs({ name: "standard" }), []);
-  assert.deepEqual(unenforcedKnobs({ name: "x-y", review: { max_rounds: 4 }, security: { min_severity: "low" }, global: { cost_cap_multiplier: 2 } }), []);
-  assert.deepEqual(unenforcedKnobs(GOAL), [
-    "review.min_severity", "test.require", "security.mode", "qa.on_findings", "global.stall_detection",
-  ]);
+test("security.mode: loop needs a gate whose after is exactly [security], as 3-gate does", () => {
+  const doc = { name: "x-y", security: { mode: "loop" } };
+  const phases = [{ name: "development" }, { name: "review" }, { name: "security" },
+    { name: "remediation", gate: { after: ["review", "security"], min_severity: "high" } }];
+  const { values } = mergePolicy({ doc, phases });
+  assert.ok(applyPolicyToPhases(phases, { doc, values }).warnings.some((w) => /security\.mode: loop/.test(w)));
 });
 
-test("unenforcedKnobs stays quiet about a knob spelled out at its default", () => {
-  assert.deepEqual(unenforcedKnobs({ name: "x-y", security: { mode: "gate" }, qa: { on_findings: "record" }, global: { on_cap: "ask" } }), []);
-  assert.deepEqual(unenforcedKnobs({ name: "x-y", test: { require: { failing: 0 } } }), ["test.require"], "require has no non-null default");
+test("security.mode: loop with one round is refused; gate mode does not care", () => {
+  assert.ok(validatePolicy({ name: "x-y", security: { mode: "loop", max_rounds: 1 } }).some((e) => /max_rounds must be at least 2/.test(e)));
+  assert.deepEqual(validatePolicy({ name: "x-y", security: { mode: "gate", max_rounds: 1 } }), []);
+  assert.equal(ajvValidate({ name: "x-y", security: { mode: "gate", max_rounds: 1 } }), true);
+});
+
+test("security.mode: loop with no gate on security says there is nothing to loop through", () => {
+  const doc = { name: "x-y", security: { mode: "loop" } };
+  const phases = [{ name: "development" }, { name: "security" }, { name: "documentation" }];
+  const { values } = mergePolicy({ doc, phases });
+  const r = applyPolicyToPhases(phases, { doc, values });
+  assert.deepEqual(r.warnings, ["WARN: policy 'x-y' sets security.mode: loop but no phase in this workflow is gated on 'security' alone (gate.after: [security]) — nothing to loop through, ignored"]);
+  const gated = [...phases, { name: "remediation", gate: { after: ["security"], min_severity: "high" } }];
+  assert.deepEqual(applyPolicyToPhases(gated, { doc, values }).warnings, []);
 });
 
 test("requires_phases with one phase skipped and another absent names both and the way out", () => {

@@ -172,9 +172,11 @@ flowchart LR
     QA --> DOCS["documentation<br/>document-writer (Haiku)<br/>PR + optional vault"]
 ```
 
-- **review** is a *loop phase*: if `reviewer` requests changes, the orchestrator re-runs
-  `development` (implement pass only — the plan was already approved) with the review findings injected,
-  up to 3 rounds, then escalates to the user.
+- **review** is a *loop phase*: while the reviewer's `FINDINGS:` counts hold a blocking finding
+  under the run's policy (Critical or Important under `standard`), the orchestrator re-runs
+  `development` (implement pass only — the plan was already approved) with the review findings
+  injected, up to the loop's `max_rounds`, then acts on the policy's `on_cap` (ask by default).
+  The decision is `tools/run/cli.mjs loop`'s, never a verdict word (ADR-0045).
 - **[security ‖ test]** is a *parallel group*: both agents are dispatched in a single message and must
   return before the gate is evaluated.
 - **remediation** is a *gated phase*. `security-analyst` is READ-ONLY — it has no `Edit` tool and
@@ -182,7 +184,7 @@ flowchart LR
   parallel group has returned, the orchestrator parses security's `ISSUES_FOUND:` line: on a
   Critical or High finding it dispatches `developer` with the security report to apply the
   fixes; otherwise the phase is skipped at zero cost. It is a one-way hand-off — security does not
-  re-run afterwards.
+  re-run afterwards, unless the run's policy sets `security.mode: loop` (ADR-0045).
 - `debugger` is read-only for the same reason: it diagnoses and prescribes, and the
   `android-debug` / `android-bugfix` recipes route the fix to `developer` in the next
   phase, where it passes through the normal review loop.

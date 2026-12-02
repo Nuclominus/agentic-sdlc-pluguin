@@ -63,8 +63,19 @@ their own report under `docs/plans/{task_slug}/`. Their findings reach the codeb
 development agent: via the review loop, or via the **gated `remediation` phase**
 (`gate: {after: [security], min_severity: high}`, orchestrator step 3-gate), which parses the
 reporting phase's `ISSUES_FOUND:` counts and dispatches only when there is something to fix —
-otherwise it is recorded `status: "skipped"` at zero cost. One-way hand-off, not a loop.
+otherwise it is recorded `status: "skipped"` at zero cost. One-way hand-off, not a loop — unless
+the run's policy sets `security.mode: loop`, which re-runs `security` after each remediation pass.
 See [[decisions/ADR-0018-reviewers-do-not-write-code]].
+
+**Loops are judged by counters (3-judge, ADR-0045).** After every review, test and qa dispatch (and
+every security dispatch under `security.mode: loop`) the orchestrator runs
+`run/cli.mjs loop {slug} --phase {phase} --summary "<count lines>"`. The command reads the
+thresholds from `.checkpoint/_run.json` `policy_values`, numbers the round from
+`.checkpoint/_loops.json`, applies the stall rule and `global.on_cap` (headless `ask` → `abort`),
+and answers `advance` / `return` / `repeat` / `ask` / `cap` / `stall` / `unread`. No verdict word
+decides a loop. From round 2 a review gets `run/cli.mjs delta`'s copy of its last report and the fix
+diff, plus the developer's `WONT_FIX` lines. `finish` copies `policy` and `loop_rounds` into
+telemetry. See [[decisions/ADR-0045-orchestration-policies]].
 
 **Token telemetry (Step 3d-1 + Step 5).** Per-phase usage is read from the Agent result envelope in
 three shapes: a split input/output/cached triple (`usage_source: reported`), an aggregate-only
