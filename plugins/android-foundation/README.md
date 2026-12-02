@@ -27,7 +27,7 @@ business_analysis → development → review ──approved──→ [ security 
                          └──changes──┘  (loop, max 3 rounds)
 ```
 
-- **review** is a loop phase: changes-requested → re-run `development` (implement pass only, findings injected), up to 3 rounds, then escalate.
+- **review** is a loop phase: blocking findings under the run's policy → re-run `development` (implement pass only, findings injected), up to the loop's `max_rounds`, then the policy's `on_cap` applies (ADR-0045).
 - **[security ‖ test]** is a parallel group (one message, two Agent calls).
 - **remediation** is a gated phase — see "Who may write code" below. It dispatches `developer` with the security report, and only when `security-analyst` reported a Critical or High finding; otherwise it is skipped at zero cost.
 - `android-bugfix` is the same minus BA: `development → review(⇄dev) → [security ‖ test] → remediation? → qa`.

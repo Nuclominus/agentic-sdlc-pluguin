@@ -245,6 +245,7 @@ that status is available to a wrapper script, but it is not the hosting session'
 | `availability_flags` | `CONTEXT.{plugin}_unavailable` | Step 3b-1 `availability_flags:` trailer |
 | `stack.*` | `CONTEXT.primary_profile`, `priority`, `aspects`, `additive_profiles`, `suppressed_profiles`, `profile_source` | Step 3, Step 5 |
 | `skip_rules.applied` | `CONTEXT.skip_rules_applied[]` *(**Step 0c**)* | Step 4 skip reporting, Step 5 |
+| `run_id` *(top of `plan`)* | `CONTEXT.run_id` | Step 3 `3-checkpoint-init` — copied into `_run.json`, never invented |
 | `workflow.name` | `CONTEXT.active_workflow` | Step 5 |
 | `workflow.autoselected` | `CONTEXT.workflow_autoselected` | Step 1d-2 preview |
 | `workflow.resolved_phases` | `CONTEXT.resolved_phases[]` | Step 3 — replaces any hardcoded list |
@@ -521,7 +522,8 @@ For each phase in order, first determine if the phase is **aspect-agnostic** or 
 **3-checkpoint-init.** Before dispatching any phase, create `docs/plans/{task_slug}/.checkpoint/`
 and write `.checkpoint/_run.json` — the resolved DAG, so `--resume` (and `sdlc-lint resume`) can
 compute the re-entry point without re-resolving the workflow. Shape (validated by
-`schemas/run.schema.json`): `{ task_slug, workflow: CONTEXT.active_workflow, policy: plan.policy.name, stack: primary_stack,
+`schemas/run.schema.json`): `{ task_slug, workflow: CONTEXT.active_workflow, run_id: plan.run_id, policy: plan.policy.name,
+policy_values: {review, test, security, qa, global} copied verbatim from plan.policy, stack: primary_stack,
 branch_name: <current branch, resolved AFTER Step 2 item 5's worktree resolution — never before>,
 written_at: <now, ISO 8601>, resolved_phases: [ {name, kind: "plain"|"loop"|"parallel", aspects:
 <ordered aspect list or null>, members?: [{name, aspects}] } ] }`. Derive each entry from
@@ -537,7 +539,15 @@ this is a pure lookup, not a dispatch. An aspect-agnostic phase sets `aspects: n
 deterministic synthesized string `"parallel:" + members joined by "+"` (e.g.
 `parallel:security+test`) — this is what `sdlc-lint resume`'s `reenter_at`/`remaining` print for
 the group, since they read each resolved-phase entry's `.name`. Write it
-atomically (`.tmp` → rename). This file is overwritten (not appended) on every fresh run.
+atomically (`.tmp` → rename). This file is overwritten (not appended) on every fresh run. A resumed
+run never rewrites `_run.json`: it keeps the one its first session wrote, so skip this write when
+`CONTEXT.resumed` is set (Resume mode's "start fresh" removed it, and is a fresh run). `run_id` is the
+resolver's — it mints one per fresh run and returns the saved one on `--resume` — and 3-judge scopes
+`.checkpoint/_loops.json` to it: a fresh run that reuses a slug starts its rounds at 1, a resume keeps
+counting. Copy it; never invent or edit one.
+`policy_values` is what 3-judge reads every loop threshold from: copy the five sections as the plan
+gave them and never edit a value — a round judged against a hand-edited threshold is the prose
+decision ADR-0045 removed.
 `branch_name` is read once via `git branch --show-current` **after** Step 2 item 5 has already
 resolved the correct worktree/checkout — recording it before that resolution would capture the
 orchestrator's own starting branch instead of the run's actual one.
@@ -550,7 +560,9 @@ A resolved phase entry is one of three shapes. All are generic; the active profi
   3e-heal when the phase carries a `heal:` block).
 - **Gated phase** — `{name, gate: {after, min_severity}}`. Executed per 3-gate: a plain phase whose
   dispatch is conditional on severity counts reported by earlier phases.
-- **Loop phase** — `{name, loop: {return_to, max_rounds}}`. Executed per 3-loop.
+- **Loop phase** — `{name, loop: {return_to, max_rounds}}`. Executed per 3-loop, each round judged
+  per 3-judge. A `test`, `qa` or (under `security.mode: loop`) `security` phase is a plain phase
+  whose rounds 3-judge also judges: the policy, not the recipe, decides whether it loops.
 - **Parallel group** — `{parallel: [phaseA, phaseB, ...]}`. Executed per 3-parallel.
 
 `{total}` in the progress banners counts top-level resolved entries (a parallel group is one slot; loop re-runs do not inflate the total — they print as `round k/N`).
@@ -570,6 +582,9 @@ For `{parallel: [pA, pB, ...]}`:
    **A `gate:` downstream reads `CONTEXT.{member}_output` directly** — skip 3d here and the gate
    sees nothing to parse and fails open on every run. If a listed phase is itself aspect-aware, run
    its aspect fan-out within its slot; the group as a whole is still dispatched concurrently.
+5. Then judge each member 3-judge covers, one at a time in member order. A member that loops
+   re-runs alone, never the whole group. `security` under `mode: loop` is judged at the gate that
+   follows it (3-gate), not here.
 
 Parallel members are bare phase-name strings in `schemas/workflow.schema.json` — they cannot carry
 a `loop` or `heal` block; a phase needing either must run outside a parallel group.
@@ -607,6 +622,21 @@ A gated phase is a **one-way hand-off, not a loop**: it never re-runs the phases
 findings must be re-verified after remediation, that is a separate `loop:` phase — say so
 explicitly in the recipe rather than assuming this step re-checks anything.
 
+**Under `plan.policy.security.mode: loop`** — the one exception, and an amendment to ADR-0018's
+hand-off, not its principle (ADR-0045 §8): a gate whose `after` is exactly `[security]` loops; a
+gate that also lists another phase stays a one-way gate (the resolver warns about it). Findings
+still reach code only through the developer; what changes is that `security` re-checks the result.
+1. Judge the security round per 3-judge (`--phase security`, `--summary` = its `ISSUES_FOUND:`
+   line) instead of steps 1–2. `advance` is a closed gate (step 3); `return` is an open gate
+   (step 4); `cap` / `stall` / `unread` go to 3-escalate.
+2. After the gated phase completes (its 3d–3e and 3d-3, as on any open gate), and after the
+   review re-entry below when the recipe has a review loop, re-dispatch `security` **alone**: a plain dispatch with its own `.checkpoint/security.json`, even when it
+   first ran inside a parallel group — the other members are not re-run. Print
+   `↻ security round {round}/{max_rounds}` from the command's output, and judge it again.
+3. Repeat from 1 until `advance` or an escalation. Each `return` re-dispatches the gated phase with
+   the latest security report as its `gate_findings`.
+Under `gate` (the default) none of this applies and steps 1–4 above stand unchanged.
+
 Because a closed gate writes a `status: "skipped"` checkpoint, resume treats a gated phase exactly
 like any other plain phase (`status ∈ {completed, skipped}` ⇒ done) — no change to
 `tools/sdlc-lint/lib/resume.mjs` is required, and none should be made.
@@ -619,20 +649,31 @@ For a phase carrying `loop: {return_to, max_rounds}` (e.g. a review phase that b
    Every dispatch of the loop phase carries `loop_round: {round}/{max_rounds}` in its per-call
    context — that line, not `loop_findings` (which only the `return_to` phase receives), is how
    the loop phase knows it is on a later round.
-2. Read the loop phase agent's COMPACT summary for an explicit verdict:
-   - **approved / no findings** (e.g. "LGTM", empty findings list) → loop satisfied; advance to the next phase.
-   - **changes requested / non-empty findings** → if `round < max_rounds`: re-dispatch the
+2. Judge the round per 3-judge (`--phase {loop_phase}`, `--summary` = the agent's `FINDINGS:`
+   line; when the loop phase is not named `review`, add `--kind review --max-rounds {loop.max_rounds}`
+   with that phase's own resolved limit; add `--blocked` when 3d-2b found a MANDATORY skill named in
+   its `BLOCKERS`) and act on its `decision`:
+   - **`advance`** → loop satisfied; advance to the next phase.
+   - **`repeat`** → the round cannot stand (a clean count that skipped a MANDATORY skill, or a first
+     unread round): re-dispatch the loop phase itself (no development round, no 3-delta);
+     `round += 1`; repeat from step 2.
+   - **`cap` / `stall` / `unread`** → 3-escalate.
+   - **`return`** → re-dispatch the
      `return_to` phase — running its FULL 3a-3e path exactly as a first-time dispatch would,
      including a fresh 3b-0 pre-dispatch snapshot and 3e-heal if `return_to` carries a `heal:` block
      (every round is a fresh dispatch with its own heal budget — same rule as loop-phase step 1
      above), and writing its own 3d-3 checkpoint — with the loop phase's findings injected into its
-     per-call context as a `loop_findings:` block. **This is the shape that matters in practice: in
+     per-call context as a `loop_findings:` block, and every `WONT_FIX:` line it returns kept
+     for 3-delta. **This is the shape that matters in practice: in
      every shipped recipe the guarded phase IS the `return_to` target (e.g. `development`), never
      the loop phase itself** (e.g. `review`), so this bullet — not loop-phase step 1 — is what fires
-     3e-heal on a review/iterate cycle. Then re-run the loop phase; `round += 1`; print `↻
-     {loop_phase} round {round}/{max_rounds}`; repeat from step 2. The one exception: development's
-     planning gate is NOT re-opened on this re-dispatch (see below).
-3. If `round == max_rounds` and still not approved: stop the loop, record a blocker `"{loop_phase} exceeded max_rounds ({max_rounds}) without approval — escalate to human"` in telemetry, print it, and PAUSE for user direction (do not silently continue).
+     3e-heal on a review/iterate cycle. Then prepare the delta input (3-delta) and re-run the loop
+     phase with it; `round += 1`; print `↻ {loop_phase} round {round}/{max_rounds}`; repeat from
+     step 2. The one exception: development's planning gate is NOT re-opened on this re-dispatch
+     (see below).
+
+`max_rounds` is the loop's resolved value (`plan.policy` already applied); the command reports it,
+so print the one it returns.
 
 If `return_to` is a multi-pass phase with an approval gate (e.g. development's plan→approve→implement), loop re-runs go straight to the implement pass with `loop_findings` applied — the plan was already approved, so do NOT re-open the planning gate each round.
 
@@ -647,7 +688,133 @@ none of its three mandatory skills. The triggers were rewritten to be per-dispat
 (`sdlc-lint roster` now rejects a run-scoped one); this line removes the contradiction the loop text
 itself was creating.
 
-The verdict contract (approved vs changes-requested) is read from the loop phase agent's compact summary — review-role agents state their verdict explicitly. The orchestrator keys off "findings present?" only; it stays platform-agnostic.
+**Counters, not prose.** No verdict word decides a loop — not "LGTM", not "approved", not a
+`REVIEW_STATUS`. The round is decided by its count line against the policy, and 3-judge's command
+does the comparison. A round whose count line says Suggestions only is therefore `advance` under
+`standard` (blocks at `high`) and `return` under a policy whose `review.min_severity` is `low`: one
+rule, read the same way every time. The orchestrator stays platform-agnostic.
+
+**3-judge. Judge a round against the policy (ADR-0045).** Right after a judged dispatch's 3d
+bookkeeping, ONE command:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" loop {task_slug} --phase {phase} --summary "<count lines>"
+```
+
+`--summary` carries the agent's count lines copied verbatim from its compact summary and nothing
+else: `FINDINGS:` for review, `TESTS:` and `AC:` (on one line is fine) for `test` and `qa`,
+`ISSUES_FOUND:` for security. Never paraphrase a line and never supply a missing one — the command
+reports a round without its line as `unread`, which is the honest answer. An **aspect-aware** phase
+(one agent per aspect, 3a) is judged ONCE, after its whole fan-out: pass every aspect's count lines
+in the one `--summary`, one aspect per line, plus `--aspects {N}` with the number of aspects that ran;
+the command sums them, and reads the round as `unread` unless exactly N well-formed lines arrive for
+each key — a garbled or missing aspect line never sums into a clean round. Judging per aspect would
+spend a round per aspect, compare one aspect against another, and loop back before the remaining
+aspects ran.
+
+| Phase | Judged | A `return` re-dispatches |
+|---|---|---|
+| the loop phase of 3-loop | every round | its `return_to`, then the loop phase |
+| `test` | every dispatch | development's implement pass, then `test` |
+| `qa` | every dispatch | development's implement pass, then `qa` |
+| `security` | every dispatch, only under `security.mode: loop` (3-gate) | the gated phase, then `security` |
+
+The command reads the thresholds from `.checkpoint/_run.json`'s `policy_values` and the round
+history from `.checkpoint/_loops.json`; it numbers the round, applies the stall rule, reads
+`SDLC_NONINTERACTIVE` itself and records the round for telemetry. Print its output line verbatim.
+The round number, the threshold sums and the stall are its values, not yours (`MACHINE-VALUES.md`):
+never compute or override one. A `test` or `qa` `return` re-dispatches development exactly as a
+3-loop return does (implement pass, no planning gate, fresh 3b-0 and 3e-heal), with a
+`loop_findings:` block naming the phase's report and its failing tests and uncovered criteria; the
+phase then runs again and is judged again. If the command itself fails, print its error and
+escalate as `unread` with `ask` (`abort` headless).
+
+**Review re-entry — no code reaches the PR unreviewed.** Development rounds started by a `test` or
+`qa` `return`, and by the gated phase of a `security.mode: loop`, write code after the review loop
+closed. When the recipe has a review loop phase, review that delta before the phase re-runs. Every
+`loop` call of a pass, `--answer` included, carries `{review_flags}`: empty when the loop phase is
+named `review`, otherwise `{review_flags}` is `--kind review --max-rounds {loop.max_rounds}` with that
+phase's own resolved limit, exactly as in 3-loop step 2 (plus `--blocked` when 3d-2b calls for it):
+1. `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" delta {task_slug} --phase {review_phase} --from {phase} --report "docs/plans/{task_slug}/0X-{review_phase}.md"`
+   — `{phase}` is the one whose `return` started the development round (`test`, `qa` or
+   `security`). It opens a review pass and prints its `pass` label, `previous_findings` and
+   `fix_diff` (the diff since that `return`).
+2. Dispatch the review loop phase with them, exactly as a 3-delta round (plus any `wont_fix:`
+   lines), and judge it with `--phase {review_phase} --pass {pass} {review_flags}`. A pass counts its own rounds,
+   but passes share the review budget: a pass may use what the main loop and earlier passes left of
+   the review limit, and always at least one round, so new code is reviewed even when the budget is
+   spent. The command applies this; print the `max_rounds` it returns.
+3. Run it as 3-loop step 2 does: a `return` goes to development, then
+   `delta … --phase {review_phase} --pass {pass}` (no `--from`) and the next review round of the
+   same pass; `cap` / `stall` / `unread` go to 3-escalate; `advance` ends the pass.
+4. Then re-run the phase that started it (`test`, `qa`, or `security` per 3-gate) and judge it.
+This is policy-driven: under `standard` a `test` or `qa` round never returns and `security` is a
+one-way gate, so no re-entry ever starts and the run is unchanged.
+
+Decisions:
+- **`advance`** — move on. Under `standard` every `test` and `qa` round advances: the policy sets
+  no `test.require` and `qa.on_findings` is `record`, so the round is only recorded.
+- **`return`** — loop back per the table.
+- **`repeat`** — redo the round: re-dispatch the same phase (alone, never its parallel group) and
+  judge it again, with no development round in between. It comes from a clean review round passed
+  `--blocked`, or from a first unread round of any judged phase — one redo recovers a summary that
+  dropped its count line; a second unread round in a row escalates as `unread`.
+- **`ask`** — only from `qa` under `qa.on_findings: ask` → 3-qa-ask.
+- **`cap`, `stall`, `unread`** → 3-escalate.
+
+**3-escalate. A loop that cannot go on by itself.** The command's `action` is `global.on_cap` as it
+applies to this run — a headless run has no one to ask, so `ask` arrives as `abort`:
+- **`continue`** — advance with the findings still open. Print `⚠️ {phase} {decision} at round
+  {round}/{max_rounds} — {reason} — continuing (on_cap: continue)`, quoting the command's `reason`
+  (never a bare count: a capped review with a skipped MANDATORY skill reports 0 blocking and is
+  unverified, not clean), and record that line under `blockers` in the phase's `phases[]` entry
+  (3d-2b), so the PR and the report carry it.
+- **`abort`** — stop the run before the next dispatch. Print `⛔ {phase} {decision} at round
+  {round}/{max_rounds} — {reason}. Run aborted (on_cap: abort).` with the report path holding the
+  open findings, set `aborted_at_phase` to the phase that would have run next, and go to Step 5 —
+  the same honest partial-telemetry path as a cost abort.
+- **`ask`** — `AskUserQuestion` with the reason and two options: **Continue** (the findings stay
+  open) and **Abort the run**. Record the answer with
+  `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" loop {task_slug} --phase {phase} --answer continue|abort`
+  (add `--pass {pass} {review_flags}` inside a review re-entry), then act as the matching bullet above. **Exception — `qa` under `qa.on_findings: ask`:** a capped
+  or stalled QA round keeps 3-qa-ask's non-fix choices, because an acceptance criterion that cannot
+  be met may be the one that is wrong. Offer **Update the acceptance criterion**, **Accept as a
+  known issue**, **Continue** and **Abort the run**, and record the answer with
+  `--answer update-ac|accept|continue|abort` (a `--note` as in 3-qa-ask for the first two).
+
+This replaces the old pause at `max_rounds` and the non-blocking continue after an agent's
+3-attempt cap: both are now a policy decision, made the same way for every judged phase.
+
+**3-qa-ask. QA found something and the policy says ask.** The decision is `ask` and `action` is
+`ask` (headless it is `abort`: go to 3-escalate). Ask with `AskUserQuestion`, naming the failing
+tests and uncovered criteria from the QA report, and three options:
+1. **Fix it** — `--answer fix`; development's implement pass gets the QA report as
+   `loop_findings:`; when the recipe has a review loop, review that code first (3-judge's review
+   re-entry, opened with `delta … --from qa`); then `qa` runs and is judged again (bounded by
+   `test.max_rounds`). The other choices, here and in 3-escalate's QA exception, write no code.
+2. **Update the acceptance criterion** — the criterion was wrong, and changing it is an accepted
+   mutation. Ask for the new wording, record `--answer update-ac --note '<AC id>: <new wording>'`,
+   and advance.
+3. **Accept as a known issue** — `--answer accept --note '<the finding, one line>'`, and advance.
+   The PR lists it.
+
+A `--note` carries the user's words, so wrap it in single quotes and write any apostrophe inside
+it as `’`: in double quotes a `$` or a backtick from the user would run as shell.
+
+**3-delta. Delta review from round 2.** Before every re-dispatch of a review loop phase (round 2
+onward), ONE command:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" delta {task_slug} --phase {loop_phase} --report "docs/plans/{task_slug}/0X-{loop_phase}.md"
+```
+
+It copies the previous round's report and writes the diff of the fix since the tree that round
+reviewed (taken by 3-judge when it decided `return`). Pass its non-null `previous_findings` and
+`fix_diff` paths into the loop phase's per-call context, plus a `wont_fix:` block holding every
+`WONT_FIX: <finding> — <reason>` line the development round returned, verbatim. The reviewer
+withdraws a finding it accepts as won't-fix (it then counts as closed and is listed for the PR) or
+raises it again. A null path means the piece is unavailable (no git, no earlier report): omit that
+key and the reviewer falls back to a full review.
 
 For each phase:
 
@@ -758,6 +925,13 @@ availability_flags:
   {csv of CONTEXT.{plugin}_unavailable=true flags, or "all dependencies available"}
 {IF loop phase (3-loop):}
 loop_round: {round}/{max_rounds}
+{IF 3-delta returned them (review round 2+):}
+previous_findings: {path}
+fix_diff: {path}
+wont_fix: |
+  {each WONT_FIX line from the development round, verbatim — omit the key when none}
+{IF documentation phase AND docs/plans/{task_slug}/.checkpoint/_loops.json exists:}
+loop_record: docs/plans/{task_slug}/.checkpoint/_loops.json
 {IF aspect-aware:}
 aspect_constraint: |
   Your scope is limited to '{aspect}'. Do NOT touch other aspects' files
@@ -1200,7 +1374,7 @@ gate as a measured zero. Step 5b re-derives the same numbers from the same trans
 the run, so this step never competes with it: it moves the identical computation earlier, where the
 gate can still act on it.
 
-**3d-2. Test-cap telemetry** — when running the `qa` OR `test` phase (both carry the 3-attempt cap), parse the agent's compact summary for the lines `ITERATIONS_USED: N` (max 3, hard cap from the agent prompt) and `STATUS: complete | incomplete-blocked`. Record:
+**3d-2. Test-cap telemetry** — when running the `qa` OR `test` phase (both carry the agent's own 3-attempt cap on fixing a test's code), parse the agent's compact summary for the lines `ITERATIONS_USED: N` (max 3, hard cap from the agent prompt) and `STATUS: complete | incomplete-blocked`. Record:
 
 - `qa_iterations_used: N`
 - `qa_status: "completed"` when STATUS is `complete`, or `"capped"` when STATUS is `incomplete-blocked`.
@@ -1208,13 +1382,14 @@ gate can still act on it.
 Both fields go into that phase's entry of `phases[]` (the `qa_` prefix is historical — on a `test`
 entry they mean the same capped test-writing loop). When `qa_status` is `"capped"`, print
 `⚠️ {phase} hit the 3-attempt cap — unresolved failures: see {output_file}` so the cap is visible
-before the next phase runs, not only in the Step 4 report.
+before the next phase runs, not only in the Step 4 report. This step records and prints; it does
+not decide whether the run moves on. That is 3-judge's call, from the `TESTS:` and `AC:` lines.
 
 **3d-2b. Blockers** — for EVERY phase, parse the compact summary for a `BLOCKERS:` line. When it is
 present and non-empty, print `⚠️ {phase} blockers: {items}` and record them as `blockers: [...]`
 (one string per item) in that phase's `phases[]` entry. A blocker naming a MANDATORY skill that
 could not be invoked is a compliance miss the role reported about itself: record it, and on a loop
-phase never treat that round as approved, whatever its verdict line says.
+phase pass `--blocked` to that round's 3-judge call, so a clean count cannot advance it.
 
 **3d-cap. Cost-cap gate (real runs)** — enforce `caps.max_total_cost_usd` from the active
 workflow recipe. This check sits at the **end of Step 3d, gating the next iteration of the
@@ -1642,6 +1817,8 @@ their checkpoints, not lost). Then write `docs/plans/{task_slug}/_telemetry.json
 {
   "task_slug": "...",
   "workflow": "<CONTEXT.active_workflow — the recipe this run executed, the SAME value .checkpoint/_run.json carries. Never omit it: a run's phase list is only interpretable against the recipe that produced it, and two runs of different recipes are not comparable rows in a rollup>",
+  "policy": "<written by Step 5b's finish from .checkpoint/_run.json — do NOT write it>",
+  "loop_rounds": "<written by Step 5b's finish from .checkpoint/_loops.json: every judged round with its counts, blocking count, decision, action and answer — do NOT write or summarise it>",
   "stack": "android",
   "primary_profile": "android",
   "priority": 300,
@@ -2115,9 +2292,12 @@ RETURN ONLY a COMPACT summary (≤3K tokens):
 Review the changes described in: docs/plans/{task_slug}/02-development.md
 Scope and acceptance criteria: docs/plans/{task_slug}/01-business-analysis.md
 Read the actual changed files via the file system; the diff is not in this prompt and any
-copy of it would be stale. When loop_round below is 2 or later, read your own earlier report
-at detailed_output_path first, review only what changed since it, and say for each earlier
-finding whether it is resolved — then overwrite the report with this round's.
+copy of it would be stale. When loop_round below is 2 or later, this is a delta review: read
+previous_findings (your last round's report) and fix_diff (what changed since that round), review
+that diff, and say for each earlier finding whether it is resolved. For each wont_fix line, either
+withdraw the finding (it then counts as closed — list it under "Withdrawn" with the developer's
+reason) or raise it again with why the reason does not hold. Without previous_findings or fix_diff,
+review the full change. Overwrite the report with this round's.
 
 You are READ-ONLY on production code: report findings with file:line and a concrete
 suggestion; the development phase applies them in the next round. Security is the
@@ -2130,9 +2310,9 @@ cannot invoke goes under BLOCKERS, and that round is not an approval.
 Write the review report to the detailed_output_path below.
 
 RETURN ONLY the compact summary exactly as your agent definition's "Return value" block
-specifies. Its REVIEW_STATUS and FINDINGS lines are a machine contract the review loop
-(3-loop) reads, and its BLOCKERS line is read by 3d-2b: emit them verbatim, with explicit
-zeros when you find nothing.
+specifies. Its FINDINGS line is the machine contract the review loop judges (3-judge), and
+its BLOCKERS line is read by 3d-2b: emit them verbatim, with explicit zeros when you find
+nothing. Report every finding at its true severity; the policy, not you, decides which block.
 ```
 
 ### test
@@ -2152,14 +2332,16 @@ neither is a gap to close before you return.
 In-pipeline scope: fast, host-independent tests only (the Stack expertise block names the
 task to run). Instrumentation / UI / on-device tests are the qa phase's or CI's.
 
-🛑 HARD LIMIT: You have a maximum of 3 ATTEMPTS to fix failing tests.
-After attempt #3, STOP and report unresolved failures. Do NOT iterate further.
+🛑 HARD LIMIT: You have a maximum of 3 ATTEMPTS to fix a failing test's own code.
+After attempt #3, STOP and report unresolved failures. Do NOT iterate further. A failure the
+implementation causes is not yours to fix: report it and stop.
 
 Write the test report, including its "AC traceability" section, to the detailed_output_path below.
 
 RETURN ONLY the compact summary exactly as your agent definition's "Return value" block
-specifies. Its ITERATIONS_USED and STATUS lines are read by 3d-2, its BLOCKERS line (if any)
-by 3d-2b — emit them verbatim.
+specifies. Its TESTS and AC lines are judged by 3-judge (they decide whether development gets
+another round), its ITERATIONS_USED and STATUS lines are read by 3d-2, its BLOCKERS line (if
+any) by 3d-2b — emit them verbatim, with explicit zeros.
 ```
 
 ### qa
@@ -2176,17 +2358,19 @@ unit tests, and a compile-check. Slow or host-bound verification (full release b
 instrumentation / UI / on-device tests) is CI-deferred: note it as a follow-up for CI, do not run
 it here. The active stack profile names the concrete tools.
 
-🛑 HARD LIMIT: You have a maximum of 3 ATTEMPTS to fix failing tests.
-After attempt #3, STOP and report unresolved failures. Do NOT iterate further.
+Check the acceptance criteria in docs/plans/{task_slug}/01-business-analysis.md: count each one
+your verification covers, waives with a stated reason, or leaves uncovered.
+
+🛑 HARD LIMIT: You have a maximum of 3 ATTEMPTS to fix a failing test's own code.
+After attempt #3, STOP and report unresolved failures. Do NOT iterate further. A failure the
+implementation causes is not yours to fix: report it and stop.
 This is non-negotiable — runaway iterations are the #1 cost incident.
 
 Write detailed test report to: docs/plans/{task_slug}/03-qa.md
 
-RETURN ONLY a COMPACT summary (≤2K tokens):
-- Tests added (count)
-- Tests passing / failing / skipped
-- Coverage % (estimated if exact figure unavailable)
-- Open issues for next phase
+RETURN ONLY the compact summary exactly as your agent definition's "Return value" block
+specifies. Its TESTS and AC lines are judged by 3-judge against the policy's qa.on_findings, its
+ITERATIONS_USED and STATUS lines are read by 3d-2 — emit them verbatim, with explicit zeros.
 ```
 
 ### security
@@ -2213,38 +2397,47 @@ block names. If none was supplied, use this platform-neutral baseline:
 You are READ-ONLY on production code. Do NOT edit implementation, tests, or
 configuration — you have no Edit tool. Write ONLY your own report file below.
 Applying fixes is the development agent's job: the gated `remediation` phase
-dispatches it with your report whenever you report a Critical or High finding.
+dispatches it with your report whenever you report a finding at or above
+{remediation_min_severity}.
 
-For each Critical and High finding, write a remediation the developer can apply
-without re-deriving your analysis: exact file, exact line, exact change, every
-affected site on the path, and what to verify once applied.
-For Medium issues, document them as recommendations — not for this run.
-Skip Low/Info (note them under "Out of scope").
+For each finding at or above {remediation_min_severity}, write a remediation the
+developer can apply without re-deriving your analysis: exact file, exact line, exact
+change, every affected site on the path, and what to verify once applied.
+Document the findings below it as recommendations — not for this run (Low/Info may go
+briefly under "Out of scope") — and count every finding in ISSUES_FOUND at its true
+severity, Low included.
 
 Write detailed security report to: docs/plans/{task_slug}/04-security.md
 
 RETURN ONLY a COMPACT summary (≤2K tokens), ending with these lines VERBATIM:
 ISSUES_FOUND: critical=N high=N medium=N low=N
-REMEDIATION_REQUIRED: [file:line for each Critical+High, max 10 items]
+REMEDIATION_REQUIRED: [file:line for each finding at or above {remediation_min_severity}, max 10 items]
 STATUS: clean | remediation-required | blocked
 
-The ISSUES_FOUND line is a machine contract — the `remediation` gate parses it.
-Emit explicit zeros when clean; never omit the line.
+The ISSUES_FOUND line is a machine contract — the `remediation` gate parses it, and under
+`security.mode: loop` 3-judge judges it every round. Emit explicit zeros when clean; never
+omit the line.
 ```
+
+`{remediation_min_severity}` is the `gate.min_severity` of the phase gated on `security` in
+`CONTEXT.resolved_phases` (the policy already applied), written as words: `critical` → "Critical",
+`high` → "Critical or High", `medium` → "Critical, High or Medium", `low` → "any severity". With
+no gated phase, use "Critical or High".
 
 ### remediation
 
 ```
-A prior reporting phase found Critical or High severity issues. Apply the fixes.
+A prior reporting phase found issues at or above {remediation_min_severity}. Apply the fixes.
 
 Read these reports — they are your specification:
 {for each gate.after phase that reported findings: docs/plans/{task_slug}/0X-{phase}.md}
 
-Apply ONLY the remediations for Critical and High findings. Each report names the
-exact file, line, change, and affected sites — implement them as specified. Do NOT
-re-litigate the analysis, do NOT fix Medium/Low findings, and do NOT make unrelated
-changes: this pass runs after review, so anything you touch here bypasses the review
-loop that guarded every earlier change. Keep the diff minimal and auditable.
+Apply ONLY the remediations for findings at or above {remediation_min_severity}. Each
+report names the exact file, line, change, and affected sites — implement them as
+specified. Do NOT re-litigate the analysis, do NOT fix findings below that severity, and
+do NOT make unrelated changes: this pass runs after the main review loop closed, so keep
+to what the reports prescribe — whatever review your change still gets is scoped to exactly this
+diff. Keep the diff minimal and auditable.
 
 If a prescribed remediation is wrong or infeasible, do NOT silently substitute your
 own design — implement what you safely can, and report the disagreement as a blocker.
@@ -2266,7 +2459,7 @@ Inputs: every prior phase output listed under inputs_available below — read ea
 exists. Typically:
 - 01-business-analysis.md (scope)
 - 02-development.md (implementation)
-- the review report (final verdict and any finding left open)
+- the review report (final round's counts, any finding left open, and its Withdrawn section)
 - the test report (including its "AC traceability" table)
 - the qa report (tests / verification)
 - the security report (security review) and the remediation report, if they ran
@@ -2278,6 +2471,10 @@ PR description must include:
 - What changed (bulleted, file-grouped)
 - Testing notes (how to verify; acceptance-criteria coverage from the AC traceability table, when present)
 - Security notes (any reviewed concerns)
+- Known issues — when loop_record is set below, read it: a round answered `accept` is a known
+  issue (its note), `update-ac` an acceptance-criterion change (its note), and a `cap`, `stall`
+  or `unread` round answered or acted on as `continue` left findings open (name the report).
+  Add the review report's withdrawn findings with their reasons. Omit the section when all are empty.
 - Linked issue (if mentioned in $ARGUMENTS)
 
 Follow project conventions in CLAUDE.md (commit message format, branch naming).
@@ -2320,6 +2517,8 @@ You **never**:
 - Run more than the post-pipeline checks via Bash. Delegate to agents.
 - Skip phases except per Step 0c skip-rules.
 - Continue past a failed phase validation without user input.
+- Decide a loop from an agent's verdict words, or compute a round, a threshold or a stall
+  yourself. 3-judge's command decides every judged round.
 - Modify files inside `{PLUGIN_CACHE_ROOT}/**`.
 - Run a land CLI verb outside Step 2 items 2b/2c, the documentation-phase marks and Step 6b, or
   `land` without a **Land now** answer.

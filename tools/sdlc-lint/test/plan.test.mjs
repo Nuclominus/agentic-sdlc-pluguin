@@ -656,7 +656,7 @@ const runPlan = (w, argv) => JSON.parse(execFileSync("node", [RESOLVE_CLI, "plan
 }));
 
 const OWED = ["roots", "deps_preflight", "availability_flags", "stack", "skip_rules", "workflow", "models",
-              "cost_cap", "cost_cap_source", "headless", "plugin_version", "brief", "worktree_guard", "docs_repo"];
+              "cost_cap", "cost_cap_source", "headless", "plugin_version", "brief", "worktree_guard", "docs_repo", "run_id"];
 
 test("--digest prints a small plan whole, so blocks need no extra call per dispatch", () => {
   const w = world({ roleExpertise: true });
@@ -666,7 +666,10 @@ test("--digest prints a small plan whole, so blocks need no extra call per dispa
     assert.equal(full.plan_file, undefined, "--json alone keeps its envelope unchanged");
     assert.ok(JSON.stringify(full).length <= INLINE_LIMIT, "the fixture plan must be small, or this test measures the other branch");
     assert.equal(digest.plan_file, null);
-    assert.deepEqual(digest.plan, full.plan);
+    const { run_id: digestRun, ...digestRest } = digest.plan;
+    const { run_id: fullRun, ...fullRest } = full.plan;
+    assert.deepEqual(digestRest, fullRest);
+    assert.ok(digestRun && fullRun && digestRun !== fullRun, "each fresh invocation mints its own run_id");
     assert.ok(digest.plan.profile.prompt_blocks.developer?.expertise, "the fixture must render a block, or this test proves nothing");
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
@@ -1939,13 +1942,35 @@ test("policy: a file whose name: differs from its file name halts", () => {
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
 
-test("policy: knobs the orchestrator does not act on yet are warned about", () => {
+test("policy: every knob is enforced, so a strict policy resolves without a not-enforced warning", () => {
   const w = world({ recipe: REVIEWED_RECIPE });
   try {
     write(join(w.proj, ".sdlc", "sdlc-policies", "goal.yaml"), GOAL_YAML);
-    const { prints } = resolvePlan({ cwd: w.proj, args: "--policy=goal", env: w.env });
-    assert.ok(prints.some((p) => /policy 'goal' sets .*qa\.on_findings.* does not act on them yet/.test(p)));
-    const std = resolvePlan({ cwd: w.proj, args: "", env: w.env });
-    assert.ok(!std.prints.some((p) => /does not act on them yet/.test(p)));
+    const { plan, prints } = resolvePlan({ cwd: w.proj, args: "--policy=goal", env: w.env });
+    assert.equal(plan.policy.qa.on_findings, "ask");
+    assert.ok(!prints.some((p) => /not act on|not enforced/.test(p)), prints.join("\n"));
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("run_id: a fresh run gets a new one, a --resume gets the one its _run.json carries", () => {
+  const w = world({ recipe: REVIEWED_RECIPE });
+  try {
+    const a = resolvePlan({ cwd: w.proj, args: "add billing", env: w.env }).plan.run_id;
+    const b = resolvePlan({ cwd: w.proj, args: "add billing", env: w.env }).plan.run_id;
+    assert.match(a, /^[0-9a-f-]{36}$/);
+    assert.notEqual(a, b, "two fresh runs never share an id, even with the same slug");
+    write(join(w.proj, "docs", "plans", "add-billing", ".checkpoint", "_run.json"),
+      { task_slug: "add-billing", workflow: "demo-flow", run_id: "11111111-2222-3333-4444-555555555555", resolved_phases: [{ name: "development", kind: "plain" }] });
+    assert.equal(resolvePlan({ cwd: w.proj, args: "--resume=add-billing", env: w.env }).plan.run_id, "11111111-2222-3333-4444-555555555555");
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("run_id: a dry run mints none, so two previews are identical", () => {
+  const w = world({ recipe: REVIEWED_RECIPE });
+  try {
+    const a = resolvePlan({ cwd: w.proj, args: "add billing --dry-run", env: w.env }).plan;
+    const b = resolvePlan({ cwd: w.proj, args: "add billing --dry-run", env: w.env }).plan;
+    assert.equal(a.run_id, null);
+    assert.deepEqual(a, b);
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });

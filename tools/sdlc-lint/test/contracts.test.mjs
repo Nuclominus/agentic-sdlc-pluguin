@@ -297,3 +297,81 @@ test("the R72 fixes: no duplicate PR after a squash merge, a safe PR URL recover
   assert.match(s6b, /gh repo view --json nameWithOwner/, "N3: or a URL of this repository");
   assert.doesNotMatch(s6b, /holds a PR URL\s+\(`https:\/\/…\/pull\/N`\)/, "N3: never any /pull/N in the body");
 });
+
+test("loops are judged by counters through run/cli.mjs, never by verdict prose (ADR-0045 PR-2)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  const loop = text.slice(text.indexOf("**3-loop."), text.indexOf("**3-resume-skip"));
+  assert.match(loop, /run\/cli\.mjs"?\s+loop \{task_slug\} --phase \{phase\} --summary/, "3-judge runs the command");
+  assert.match(loop, /run\/cli\.mjs"?\s+delta \{task_slug\} --phase \{loop_phase\} --report/, "3-delta runs the command");
+  assert.match(loop, /--answer continue\|abort/, "3-escalate records the ask answer");
+  for (const d of ["advance", "return", "repeat", "ask", "cap", "stall", "unread"]) assert.match(loop, new RegExp(`\`${d}\``), `decision ${d} is handled`);
+  for (const a of ["fix", "update-ac", "accept"]) assert.match(loop, new RegExp(`--answer ${a}`), `3-qa-ask records ${a}`);
+  assert.match(loop, /`wont_fix:` block/, "WONT_FIX lines reach the reviewer");
+  assert.doesNotMatch(text, /keys off "findings present\?"/, "no prose verdict");
+  assert.doesNotMatch(text, /PAUSE for user direction \(do not silently continue\)/, "the old max_rounds pause is gone");
+  assert.match(text, /policy_values: \{review, test, security, qa, global\} copied verbatim from plan\.policy/, "3-checkpoint-init stores the thresholds");
+  const gate = text.slice(text.indexOf("**3-gate."), text.indexOf("**3-loop."));
+  assert.match(gate, /Under `plan\.policy\.security\.mode: loop`/, "security loop amends the gate");
+  assert.match(gate, /re-dispatch\s+`security` \*\*alone\*\*/, "a parallel group is not re-run");
+});
+
+test("agents report counts; the orchestrator owns thresholds and round limits (ADR-0045 PR-2)", () => {
+  const read = (a) => readFileSync(join(REPO, `plugins/sdlc/agents/${a}.md`), "utf8");
+  const reviewer = read("reviewer");
+  assert.doesNotMatch(reviewer, /Loop cap|exceeded 3 rounds/, "no reviewer-owned cap");
+  assert.doesNotMatch(reviewer, /approved` requires|Blocks approval|REVIEW_STATUS/, "no reviewer-owned approval rule");
+  assert.match(reviewer, /FINDINGS: critical=N important=N suggestion=N withdrawn=N/);
+  assert.match(reviewer, /## Withdrawn/);
+  for (const sev of ["**Critical**", "**Important**", "**Suggestion**"]) assert.ok(reviewer.includes(sev), `severity ${sev} kept`);
+  assert.match(read("developer"), /WONT_FIX: <finding> — <reason>/);
+  for (const a of ["tester", "qa-engineer"]) {
+    const t = read(a);
+    assert.match(t, /3 ATTEMPTS to fix a failing test's own code/, `${a} keeps only the hygiene cap`);
+    assert.doesNotMatch(t, /next pipeline run/, `${a} does not decide what happens next`);
+    assert.match(t, /AC: total=N covered=N waived=N uncovered=N/, `${a} returns the AC count line`);
+  }
+});
+
+test("WONT_FIX is offered only where something consumes it: review-loop rounds (#288 review)", () => {
+  const dev = readFileSync(join(REPO, "plugins/sdlc/agents/developer.md"), "utf8");
+  assert.match(dev, /`WONT_FIX` only in a review-loop round/, "developer.md scopes WONT_FIX to review rounds");
+  assert.match(dev, /test, qa or security round[^]*under `BLOCKERS`/, "elsewhere a disagreement is a blocker");
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  assert.match(text, /--max-rounds \{loop\.max_rounds\}/, "a custom loop phase passes its own limit");
+  assert.match(text, /`repeat`[^]{0,240}first\s+unread round/, "an unread round is redone once");
+  assert.match(text, /--answer update-ac\|accept\|continue\|abort/, "a stalled qa ask keeps the AC choices");
+});
+
+test("second-review fixes are in the orchestrator prose (#288)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  const loop = text.slice(text.indexOf("**3-gate."), text.indexOf("**3-resume-skip"));
+  assert.match(loop, /run\/cli\.mjs"?\s+delta \{task_slug\} --phase \{review_phase\} --from \{phase\}/, "review re-entry opens a pass on the delta");
+  assert.match(loop, /--phase \{review_phase\} --pass \{pass\}/, "the pass is judged under its own label");
+  assert.match(loop, /no re-entry ever starts and the run is unchanged/, "standard is untouched");
+  assert.match(loop, /\*\*aspect-aware\*\* phase[^]{0,200}judged ONCE, after its whole fan-out/, "aspects are judged once, summed");
+  assert.match(loop, /\{reason\} — continuing \(on_cap: continue\)/, "3-escalate prints the reason, not a bare count");
+  assert.doesNotMatch(loop, /continuing with \{blocking\} blocking/);
+  assert.match(loop, /`after` is exactly `\[security\]` loops/, "one gate rule, shared with the resolver");
+});
+
+test("third-review fixes are in the orchestrator prose (#288)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  assert.match(text, /run_id: plan\.run_id/, "3-checkpoint-init copies the machine-minted run id");
+  assert.match(text, /A resumed\s+run never rewrites `_run\.json`/, "resume behaviour is stated");
+  assert.match(text, /\| `run_id`[^|\n]*\| `CONTEXT\.run_id`/, "the plan key is mapped");
+  const qaAsk = text.slice(text.indexOf("**3-qa-ask."), text.indexOf("**3-delta."));
+  assert.match(qaAsk, /--from qa/, "a QA fix goes through the review re-entry");
+  assert.match(text, /--aspects \{N\}/, "aspect-aware rounds pass their expected line count");
+  assert.match(text, /share the review budget/, "re-entry passes share one budget");
+  const remediation = text.slice(text.indexOf("### remediation"), text.indexOf("### documentation"));
+  assert.doesNotMatch(remediation, /bypasses the review\s+loop/, "the remediation prompt holds under security.mode: loop");
+});
+
+test("every review re-entry loop call carries the loop phase's kind and limit (#288 fourth review)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  const reentry = text.slice(text.indexOf("**Review re-entry"), text.indexOf("Decisions:", text.indexOf("**Review re-entry")));
+  assert.match(reentry, /--phase \{review_phase\} --pass \{pass\} \{review_flags\}/, "the judge call");
+  assert.match(reentry, /`\{review_flags\}` is `--kind review --max-rounds \{loop\.max_rounds\}`/, "defined once");
+  const escalate = text.slice(text.indexOf("**3-escalate."), text.indexOf("**3-qa-ask."));
+  assert.match(escalate, /--pass \{pass\} \{review_flags\}/, "the answer inside a pass carries them too");
+});

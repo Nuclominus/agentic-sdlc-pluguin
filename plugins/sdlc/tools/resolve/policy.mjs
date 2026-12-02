@@ -20,7 +20,6 @@ export const BUILTIN_DEFAULTS = Object.freeze({
 });
 
 const SECTION_PHASE = { review: "review", test: "test", security: "security", qa: "qa" };
-const ENFORCED = new Set(["review.max_rounds", "security.min_severity", "global.cost_cap_multiplier"]);
 
 function yamlFiles(dir) {
   try { return readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).map((f) => join(dir, f)); }
@@ -94,6 +93,7 @@ export function validatePolicy(doc) {
   section("security", ["mode", "max_rounds", "min_severity"], (s, b) => {
     oneOf(s.mode, "mode", ["gate", "loop"], b);
     rounds(s.max_rounds, "max_rounds", b);
+    if (s.mode === "loop" && isInt(s.max_rounds) && s.max_rounds === 1) b("max_rounds must be at least 2 when mode is loop — one round can never re-check a remediation");
     severity(s.min_severity, "min_severity", b);
   });
   section("qa", ["on_findings"], (s, b) => oneOf(s.on_findings, "on_findings", ["record", "ask", "loop"], b));
@@ -259,20 +259,12 @@ export function applyPolicyToPhases(phases, { doc = {}, values, skipped = new Ma
   if (doc.security?.min_severity !== undefined && present.has("security") && !securityGated) {
     warnings.push(`WARN: policy '${doc.name}' sets security.min_severity but no phase in this workflow is gated on 'security' — ignored`);
   }
-  return { phases: out, warnings };
-}
-
-// Knobs the orchestrator does not act on yet still resolve into plan.policy; saying so beats a silent promise.
-export function unenforcedKnobs(doc = {}) {
-  const set = [];
-  for (const section of Object.keys(BUILTIN_DEFAULTS)) {
-    if (!isPlainObject(doc[section])) continue;
-    for (const [knob, value] of Object.entries(doc[section])) {
-      if (ENFORCED.has(`${section}.${knob}`) || JSON.stringify(value) === JSON.stringify(BUILTIN_DEFAULTS[section][knob])) continue;
-      set.push(`${section}.${knob}`);
-    }
+  // Same rule as orchestrator 3-gate: only a gate on security alone can loop it.
+  const hasSecurityLoopGate = phases.some((p) => Array.isArray(p.gate?.after) && p.gate.after.length === 1 && p.gate.after[0] === "security");
+  if (doc.security?.mode === "loop" && present.has("security") && !hasSecurityLoopGate) {
+    warnings.push(`WARN: policy '${doc.name}' sets security.mode: loop but no phase in this workflow is gated on 'security' alone (gate.after: [security]) — nothing to loop through, ignored`);
   }
-  return set;
+  return { phases: out, warnings };
 }
 
 const describe = (v) => {

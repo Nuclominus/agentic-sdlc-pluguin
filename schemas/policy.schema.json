@@ -89,7 +89,9 @@
           "$ref": "#/$defs/severity",
           "description": "Lowest security severity that opens remediation. Overrides the recipe gate's own min_severity."
         }
-      }
+      },
+      "if": { "required": ["mode"], "properties": { "mode": { "const": "loop" } } },
+      "then": { "properties": { "max_rounds": { "minimum": 2, "description": "A loop needs a second round to re-check the remediation." } } }
     },
     "qa": {
       "type": "object",

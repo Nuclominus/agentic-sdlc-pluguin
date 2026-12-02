@@ -92,6 +92,14 @@ opens the gate and warns. One needless dispatch is cheaper than a Critical findi
   `tools:` still inherits everything, and `sdlc.local.yaml` can bind one to a phase via
   `agents_per_phase`. That gap is the project owner's to close.
 
+## Amendment — `security.mode: loop` (ADR-0045)
+
+[[decisions/ADR-0045-orchestration-policies]] §8 amends the hand-off, not the principle. Under a
+policy that sets `security.mode: loop`, the gate after `security` loops: remediation runs, then
+`security` re-checks the result, until the policy's threshold is clean or `security.max_rounds` is
+reached. Reviewers still never write code; findings still reach code only through the developer.
+`gate` (the default, and `standard`) is this ADR's one-way hand-off unchanged.
+
 ## Related
-- Implemented by: #110
+- Implemented by: #110; amended by #288 (ADR-0045 `security.mode: loop`)
 - Relates to: [[decisions/ADR-0010-self-healing-micro-loop]] / [[architecture/pipeline-orchestrator]]

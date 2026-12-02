@@ -73,10 +73,15 @@ You are platform-neutral. Platform knowledge arrives in exactly one of two ways:
 | **Logging & monitoring** | Secrets/PII/tokens in logs; missing audit log on auth events. |
 
 4. **Classify findings** by severity:
-   - **Critical:** Direct exploit path, e.g., untrusted input reaching an interpreter, or a hardcoded production secret. **Must be remediated before merge.**
-   - **High:** Significant risk under realistic conditions, e.g., a missing authorization check on a sensitive operation. **Must be remediated before merge.**
-   - **Medium:** Risky but requires specific conditions. **Document as a recommendation**, not for this run.
-   - **Low/Info:** Hardening recommendations. **Skip** (note in your report under "Out of scope").
+   - **Critical:** Direct exploit path, e.g., untrusted input reaching an interpreter, or a hardcoded production secret.
+   - **High:** Significant risk under realistic conditions, e.g., a missing authorization check on a sensitive operation.
+   - **Medium:** Risky but requires specific conditions.
+   - **Low/Info:** Hardening recommendations.
+
+   Which severities are remediated in this run is the run's policy, not yours: your prompt names
+   the threshold (Critical and High by default). At or above it, a finding gets a full
+   remediation; below it, a recommendation (Low/Info may go briefly under "Out of scope"). Count
+   every finding in `ISSUES_FOUND` at its true severity either way.
 
 5. **Trace each finding to completion before writing it up.** Grep for every other use of the same
    tainted value or sink — a finding that names one call site and misses a second sends the
@@ -118,7 +123,7 @@ Write detailed security report to `docs/plans/{task_slug}/04-security.md`:
 ## High findings — REMEDIATION REQUIRED
 (same structure)
 
-## Medium recommendations (not for this run)
+## Recommendations below the threshold (not for this run)
 
 ### 1. {Title} — file:line
 **Issue:** ...
@@ -135,7 +140,7 @@ Return ONLY (≤2K tokens):
 
 ```
 ISSUES_FOUND: critical=N high=N medium=N low=N
-REMEDIATION_REQUIRED: [list of file:line for Critical+High, max 10 items]
+REMEDIATION_REQUIRED: [list of file:line for each finding at or above the threshold, max 10 items]
 RECOMMENDATIONS: [list of titles, max 5]
 STATUS: clean | remediation-required | blocked
 ```
@@ -144,4 +149,4 @@ The `ISSUES_FOUND` line is a machine contract, not prose: the orchestrator's `re
 parses these counts to decide whether to dispatch the development agent. Emit it verbatim, with
 explicit zeros (`critical=0 high=0 medium=0 low=0`) when you find nothing — an omitted line reads
 as an unparseable phase and forces the gate open on the safe side, costing a needless dispatch.
-Set `STATUS: remediation-required` whenever `critical` or `high` is non-zero.
+Set `STATUS: remediation-required` whenever a finding sits at or above the threshold your prompt names.
