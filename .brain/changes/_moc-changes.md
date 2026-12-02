@@ -4,6 +4,9 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-01 | #286 | `docs` | — | [[changes/2026-12-01-PR-286-enrich-change-notes-for-281-and-282]] |
+| 2026-12-01 | #282 | `chore` | — | [[changes/2026-12-01-PR-282-mute-the-antigravity-host-package-adr-0046]] |
+| 2026-12-01 | #281 | `feat` | — | [[changes/2026-12-01-PR-281-orchestration-policies-the-resolution-layer-adr-0045]] |
 | 2026-12-01 | #280 | `feat` | — | [[changes/2026-12-01-PR-280-docs-repo-mode-in-the-pipeline]] |
 | 2026-12-01 | #278 | `feat` | — | [[changes/2026-12-01-PR-278-status-per-branch-handoff-and-the-sdlc-land-command]] |
 | 2026-12-01 | #276 | `feat` | — | [[changes/2026-12-01-PR-276-land-abandon-and-cleanup-for-docs-repo-worktrees]] |

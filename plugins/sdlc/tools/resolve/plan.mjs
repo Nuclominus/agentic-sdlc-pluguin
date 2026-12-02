@@ -22,7 +22,8 @@ import {
   mergeRoleExpertise, renderRoleExpertiseBlock, renderSkillsBlock,
 } from "./profile.mjs";
 import { discoverRecipes, resolveWorkflowName, locateRecipe, validateWorkflow, normalizePhases, validateAcyclic, buildResolvedPhases, renderWorkflowPrint, availableNames } from "./workflow.mjs";
-import { resolveCostCap, renderCapOverridePrint, expandRows, estimate, renderDryRun, renderHeadlessDryRun } from "./caps.mjs";
+import { resolveCostCap, renderCapOverridePrint, renderCapMultiplierPrint, expandRows, estimate, renderDryRun, renderHeadlessDryRun } from "./caps.mjs";
+import { discoverPolicies, resolvePolicyName, readRunPolicy, locatePolicy, validatePolicy, checkPolicyName, checkRequiredPhases, mergePolicy, applyPolicyToPhases, unenforcedKnobs, renderPolicyPrint, DEFAULT_POLICY } from "./policy.mjs";
 import { loadCheckpoints, doneUnitIds } from "../run/reentry.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { scanLegacyLocation } from "../migrate/migrate.mjs";
@@ -830,10 +831,66 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
     }
   }
 
+  // ---- Step 1c-policy (ADR-0045)
+  const policies = discoverPolicies({ projectRoot: cwd, installs, enabled });
+  const activePolicy = local?.active_policy;
+  if (activePolicy !== undefined && activePolicy !== null && typeof activePolicy !== "string") {
+    warn(`WARN: ${PROJECT_DIR}/sdlc.local.yaml: active_policy must be a policy name — ignored, using --policy or '${DEFAULT_POLICY}'`);
+  }
+  const resumeSlug = resolveResume({ cwd, args }).slug;
+  const savedPolicy = resumeSlug ? readRunPolicy(join(cwd, "docs", "plans", resumeSlug, ".checkpoint")) : null;
+  const policyName = resolvePolicyName({ args, activePolicy: typeof activePolicy === "string" ? activePolicy : null, savedPolicy });
+  if (policyName.halt) return { plan: null, prints, warnings, halt: policyName.halt };
+  const locatedPolicy = locatePolicy(policyName.name, policies, { resumed: policyName.tier === "resume" });
+  if (!locatedPolicy.policy) return { plan: null, prints, warnings, halt: locatedPolicy.halt };
+  if (locatedPolicy.policy.error) {
+    return { plan: null, prints, warnings, halt: `❌ Policy '${policyName.name}' could not be parsed.\n   ${locatedPolicy.policy.error}\n   File: ${locatedPolicy.policy.file}` };
+  }
+  const policyDoc = locatedPolicy.policy.doc;
+  const policyErrors = validatePolicy(policyDoc);
+  if (policyErrors.length) {
+    return { plan: null, prints, warnings, halt: `❌ Policy '${policyName.name}' failed schema validation.\n   Errors: ${policyErrors.join("; ")}\n   File: ${locatedPolicy.policy.file}` };
+  }
+  const nameHalt = checkPolicyName(locatedPolicy.policy);
+  if (nameHalt) return { plan: null, prints, warnings, halt: nameHalt };
+  const skippedPhases = new Map([
+    ...(effective.skip_phases ?? []).map((p) => [p, "skip_phases"]),
+    ...skip.applied.map((a) => [a.phase_skipped, `skip rule '${a.rule}'`]),
+  ]);
+  const requiredHalt = checkRequiredPhases({
+    policyName: policyName.name, required: policyDoc.requires_phases ?? [], phases: built.phases, workflowName: resolvedName.name, recipes, skipped: skippedPhases,
+  });
+  if (requiredHalt) return { plan: null, prints, warnings, halt: requiredHalt };
+  const mergedPolicy = mergePolicy({ doc: policyDoc, phases: built.phases });
+  const appliedPolicy = applyPolicyToPhases(built.phases, { doc: policyDoc, values: mergedPolicy.values, skipped: skippedPhases });
+  warnAll(appliedPolicy.warnings);
+  const unenforced = unenforcedKnobs(policyDoc);
+  if (unenforced.length) {
+    warn(`WARN: policy '${policyName.name}' sets ${unenforced.join(", ")} — resolved into plan.policy, but this version of the orchestrator does not act on them yet (ADR-0045)`);
+  }
+  const resolvedPhases = appliedPolicy.phases;
+  const policyBlock = {
+    name: policyName.name,
+    tier: policyName.tier,
+    origin: locatedPolicy.policy.origin,
+    file: locatedPolicy.policy.file,
+    shadowed: locatedPolicy.shadowed,
+    requires_phases: policyDoc.requires_phases ?? [],
+    ...mergedPolicy.values,
+    sources: mergedPolicy.sources,
+  };
+  const policyPrint = renderPolicyPrint(policyBlock);
+  if (policyPrint) prints.push(policyPrint);
+
   // ---- Step 1d: cap
-  const cap = resolveCostCap({ recipe: located.recipe.doc, workflowName: resolvedName.name, costCaps: effective.cost_caps });
+  const cap = resolveCostCap({
+    recipe: located.recipe.doc, workflowName: resolvedName.name, costCaps: effective.cost_caps,
+    multiplier: mergedPolicy.values.global.cost_cap_multiplier,
+  });
   const capPrint = renderCapOverridePrint(cap, located.recipe.doc);
   if (capPrint) prints.push(capPrint);
+  const multiplierPrint = renderCapMultiplierPrint(cap, policyName.name);
+  if (multiplierPrint) prints.push(multiplierPrint);
 
   const plan = {
     brief: brief.requested ? { path: brief.path, title: brief.title, slug: brief.slug, narrative_language: brief.narrative_language } : null,
@@ -872,8 +929,9 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
       // which recipes this machine actually has.
       available: availableNames(recipes),
       shadowed: located.shadowed,
-      resolved_phases: built.phases,
+      resolved_phases: resolvedPhases,
     },
+    policy: policyBlock,
     profile: {
       agents_per_phase: effective.agents_per_phase,
       convention_skills: effective.convention_skills,
@@ -918,7 +976,7 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
     const tiers = frontmatterTiers(installs, enabled);
     const resume = resolveResume({ cwd, args });
     warnAll(resume.warnings);
-    const rows = expandRows(built.phases, { agentsPerPhase: effective.agents_per_phase, modelOverrides: models.overrides, frontmatterTiers: tiers, resumedDone: resume.done });
+    const rows = expandRows(resolvedPhases, { agentsPerPhase: effective.agents_per_phase, modelOverrides: models.overrides, frontmatterTiers: tiers, resumedDone: resume.done });
     // One registry per dispatcher (ADR-0029 decision 7). A host whose file carries no
     // `estimation_baselines` — because none were ever measured there — yields no preview
     // rather than a fabricated one.
@@ -940,10 +998,11 @@ export function resolvePlan({ cwd = process.cwd(), args: rawArgs = "", env = pro
         worst_total: est.worst_total,
         ...(anyResumed ? { resumed: true, resume_slug: resume.slug, reenter_at: reenterAt } : {}),
       };
+      const shownPolicy = policyName.name === DEFAULT_POLICY ? null : policyName.name;
       prints.push(headless
-        ? renderHeadlessDryRun({ estimate: est, slots: built.phases.length, workflow: resolvedName.name, cap: cap.cost_cap, resumed: anyResumed, reenterAt })
+        ? renderHeadlessDryRun({ estimate: est, slots: built.phases.length, workflow: resolvedName.name, cap: cap.cost_cap, resumed: anyResumed, reenterAt, policy: shownPolicy })
         : renderDryRun({
-          estimate: est, slots: built.phases.length, stack: stack.foundation, workflow: resolvedName.name,
+          estimate: est, slots: built.phases.length, stack: stack.foundation, workflow: resolvedName.name, policy: shownPolicy,
           autoselected: resolvedName.autoselected, skipRules: skip.applied, skipWithheld: skip.withheld, cap: cap.cost_cap,
           healEnabled, healBlocks: rows.filter((r) => r.heal).length, resume,
         }));

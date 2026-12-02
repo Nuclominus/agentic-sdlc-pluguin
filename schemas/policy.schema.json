@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/AratKruglik/claude-sdlc/schemas/policy.schema.json",
+  "title": "OrchestrationPolicy",
+  "description": "How control passes between a recipe's phases (ADR-0045). A recipe decides WHICH phases run; a policy decides thresholds, round limits, test requirements and what happens on a cap or a stall. Every knob is optional: an unset knob falls back to the recipe's own value, then to the built-in default, so a policy that sets nothing (`standard`) reproduces the pre-policy behaviour exactly.",
+  "type": "object",
+  "required": ["name"],
+  "additionalProperties": false,
+  "$defs": {
+    "severity": {
+      "enum": ["critical", "high", "medium", "low"],
+      "description": "One scale for every phase. The reviewer maps Critical→critical, Important→high, Suggestion→low; it reports no medium, so a review threshold of `medium` behaves as `high`."
+    },
+    "rounds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10,
+      "description": "Cap on iterations before `global.on_cap` applies. Same ceiling as a recipe's loop.max_rounds."
+    },
+    "tolerance": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The highest count tolerated before the phase hands back to development. 0 means none."
+    }
+  },
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Unique identifier (kebab-case). Used as the --policy=NAME argument value and as active_policy in .sdlc/sdlc.local.yaml.",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "minLength": 2,
+      "maxLength": 40
+    },
+    "description": {
+      "type": "string",
+      "description": "Human-readable purpose of this policy."
+    },
+    "requires_phases": {
+      "type": "array",
+      "description": "Phases the resolved recipe must contain (after stack extra phases and skips). The resolver refuses a run whose recipe lacks one, rather than applying a strict policy to a phase that never runs.",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "review": {
+      "type": "object",
+      "description": "The review ⇄ development loop.",
+      "additionalProperties": false,
+      "properties": {
+        "max_rounds": { "$ref": "#/$defs/rounds" },
+        "min_severity": {
+          "$ref": "#/$defs/severity",
+          "description": "Lowest reviewer severity that sends the round back to development. Default `high` (Critical + Important block, Suggestions do not)."
+        }
+      }
+    },
+    "test": {
+      "type": "object",
+      "description": "The test phase's exit condition. Absent `require` means the phase is not gated (the pre-policy behaviour).",
+      "additionalProperties": false,
+      "properties": {
+        "max_rounds": { "$ref": "#/$defs/rounds" },
+        "require": {
+          "type": "object",
+          "description": "Tolerated counts from the tester's TESTS: and AC: lines. A count above its tolerance hands back to development.",
+          "additionalProperties": false,
+          "properties": {
+            "failing": { "$ref": "#/$defs/tolerance" },
+            "uncovered": { "$ref": "#/$defs/tolerance" },
+            "skipped": { "$ref": "#/$defs/tolerance" }
+          }
+        },
+        "allow_waived": {
+          "type": "boolean",
+          "description": "Whether a waived acceptance criterion (one with a stated reason) counts as covered."
+        }
+      }
+    },
+    "security": {
+      "type": "object",
+      "description": "Security findings and the remediation hand-off (ADR-0018).",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": ["gate", "loop"],
+          "description": "`gate` (default): one remediation pass, ADR-0018 unchanged. `loop`: security re-runs after each remediation pass until clean or `max_rounds`."
+        },
+        "max_rounds": { "$ref": "#/$defs/rounds" },
+        "min_severity": {
+          "$ref": "#/$defs/severity",
+          "description": "Lowest security severity that opens remediation. Overrides the recipe gate's own min_severity."
+        }
+      }
+    },
+    "qa": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on_findings": {
+          "enum": ["record", "ask", "loop"],
+          "description": "`record` (default): report and continue. `ask`: pause and let the user fix, update the acceptance criteria, or accept as a known issue. `loop`: hand back to development."
+        }
+      }
+    },
+    "global": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on_cap": {
+          "enum": ["ask", "continue", "abort"],
+          "description": "What a loop does when it hits max_rounds or stalls. Default `ask`. In a headless run `ask` becomes `abort`."
+        },
+        "stall_detection": {
+          "type": "boolean",
+          "description": "Stop a loop early when its blocking-finding count does not strictly decrease over two consecutive rounds."
+        },
+        "cost_cap_multiplier": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 10,
+          "description": "Scales the resolved cost cap (after any cost_caps override). Default 1."
+        }
+      }
+    }
+  }
+}

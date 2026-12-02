@@ -23,3 +23,6 @@ bench/campaign.log
 !.claude/rules/
 !.claude/commands/
 plugins/sdlc/evals/results/
+
+# Host packages are `sdlc-lint emit` output and are no longer committed (ADR-0046).
+dist/
