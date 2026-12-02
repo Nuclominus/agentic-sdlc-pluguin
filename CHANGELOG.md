@@ -14,8 +14,10 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
   installed (`none installed` otherwise). Preview with
   `--dry-run`.
 - **`/sdlc:report` breaks runs down by policy** (sdlc): run count, cost, cap breaches and the
-  loop-round distribution per policy. A run with no recorded policy counts as `standard`. The run
-  journal names the policy on any run that is not `standard`.
+  loop-round distribution per policy. A run with no recorded policy counts as `standard`. The local
+  run journal names the policy on any run that is not `standard`. In docs_repo mode the archived
+  `run.md` gains a `policy` key (`null` for `standard`) and a new journal note gets a policy column;
+  an existing journal note is not rewritten.
 - **Two `--policy=goal` dry-run evals** (sdlc): `12-goal-dry-run-reviewed-recipe` checks that the
   preview echoes the resolved `goal` values and the doubled cap, and `13-goal-refuses-default` checks
   that the `requires_phases` halt is relayed and not worked around.

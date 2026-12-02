@@ -35,8 +35,8 @@ control passes between them, resolved by `resolve/policy.mjs` into `plan.policy`
 time by `run/loop.mjs` (`run/cli.mjs loop` / `delta`). The core ships two policies: `standard`, which
 sets nothing, and the strict `goal` (`/sdlc:start --policy=goal`, ADR-0045 PR-3). `goal` requires
 `review` and `test`, so it refuses on core `default` and runs on the Android recipes at a ×2 cap.
-`/sdlc:report` breaks runs down by policy, and the run journal names any policy that is not
-`standard`. Ships its own vanilla `manifest.yaml`
+`/sdlc:report` breaks runs down by policy. The local run journal names any policy that is not
+`standard`; in docs_repo mode the archived `run.md` carries `policy` (`null` for `standard`). Ships its own vanilla `manifest.yaml`
 (`kind: foundation`, `priority: 0`) as the always-matching fallback profile when no specialized
 foundation claims the project, but the core pipeline logic itself never forks per stack — it
 reads whichever foundation manifest wins. Beyond the phase agents it ships `session-recorder`,

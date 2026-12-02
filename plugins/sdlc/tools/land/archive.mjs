@@ -92,6 +92,8 @@ export function renderRunMd(telemetry, state, note, { slug, date, status = "seal
     ["status", RENDERED.includes(status) ? status : "sealed"],
     ["stack", scalar(typeof tel.stack === "string" ? tel.stack : null)],
     ["workflow", scalar(typeof tel.workflow === "string" ? tel.workflow : null)],
+    // null, not omitted: mergeRunMd keeps any frontmatter key the render stops writing.
+    ["policy", scalar(typeof tel.policy === "string" && tel.policy && tel.policy !== "standard" ? tel.policy : null)],
     ["phases", scalar(Array.isArray(tel.phases) ? tel.phases.length : null)],
     ["cost_usd", scalar(typeof tel.total_cost_usd === "number" ? tel.total_cost_usd : null)],
     ["wall_clock_seconds", scalar(typeof tel.wall_clock_seconds === "number" ? tel.wall_clock_seconds : null)],
@@ -145,7 +147,7 @@ function journalNote(runsArchive) {
     "# SDLC run journal", "",
     "One row per archived pipeline run, newest first. Each run's `run.md` holds the data; nothing is appended here.", "",
     "```dataview",
-    "TABLE WITHOUT ID link(file.path, slug) AS run, date, branch, status, workflow, phases, cost_usd, wall_clock_seconds, pr_url",
+    "TABLE WITHOUT ID link(file.path, slug) AS run, date, branch, status, workflow, policy, phases, cost_usd, wall_clock_seconds, pr_url",
     `FROM "${runsArchive}"`,
     'WHERE file.name = "run"',
     "SORT date DESC, slug ASC",

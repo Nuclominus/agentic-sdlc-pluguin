@@ -17,7 +17,7 @@ import { loadCheckpoints } from "../../../plugins/sdlc/tools/run/reentry.mjs";
 
 const { fx, common, wtOf, docsR, commitFile, setup, prepared, land, abandon, mark, pushUnrelated, cleanup } = landHarness();
 
-const D33 = ["slug", "branch", "date", "status", "stack", "workflow", "phases", "cost_usd", "wall_clock_seconds", "pr_url", "change_note"];
+const D33 = ["slug", "branch", "date", "status", "stack", "workflow", "policy", "phases", "cost_usd", "wall_clock_seconds", "pr_url", "change_note"];
 const RECORDER = fileURLToPath(new URL("../../../plugins/sdlc/agents/session-recorder.md", import.meta.url));
 
 function sealedRun(b, slug, { started = "2026-11-30T10:00:00Z", note, sealed = true } = {}) {
@@ -107,6 +107,25 @@ test("renderRunMd is deterministic and defaults status to sealed", () => {
   assert.equal(fm.status, "sealed");
   assert.equal(fm.cost_usd, null);
   assert.equal(fm.phases, 0);
+});
+
+test("run.md names a non-standard policy and leaves standard or absent as null, like the local journal", () => {
+  const base = { task_slug: "p", started_at: "2026-01-02T03:04:05Z", phases: [] };
+  assert.equal(frontmatter(renderRunMd({ ...base, policy: "goal" }, { branch: "b" }, "")).policy, "goal");
+  assert.equal(frontmatter(renderRunMd({ ...base, policy: "standard" }, { branch: "b" }, "")).policy, null);
+  assert.equal(frontmatter(renderRunMd(base, { branch: "b" }, "")).policy, null);
+  assert.equal(frontmatter(renderRunMd({ ...base, policy: 7 }, { branch: "b" }, "")).policy, null);
+});
+
+test("the archived journal's table shows each run's policy", async () => {
+  await setup(["feat/pol"]);
+  const dir = sealedRun("feat/pol", "pol");
+  const telPath = join(dir, "_telemetry.json");
+  writeFileSync(telPath, JSON.stringify({ ...JSON.parse(readFileSync(telPath, "utf8")), policy: "goal" }));
+  const r = await archive(["pol"], wtOf("feat/pol"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-pol/run.md")).policy, "goal");
+  assert.match(onMain("sdlc/_journal.md"), /^TABLE WITHOUT ID .*\bworkflow, policy, phases\b/m);
 });
 
 test("archive works without a PR", async () => {

@@ -105,8 +105,10 @@ is an estimate until measured `goal` runs re-derive it. To tune it for one proje
 file to `.sdlc/sdlc-policies/goal.yaml`, where it shadows the shipped one.
 
 `/sdlc:report` breaks runs down by policy: run count, cost, cap breaches and the loop-round
-distribution. A run whose telemetry carries no `policy` counts as `standard`. The run journal
-names the policy on any run that is not `standard`.
+distribution. A run whose telemetry carries no `policy` counts as `standard`. The local run journal
+(`docs/plans/_journal.md`) names the policy on any run that is not `standard`. In docs_repo mode the
+archived `run.md` carries it as `policy` (`null` for `standard`), and the journal table has a policy
+column.
 
 ### Resolution and enforcement
 
@@ -294,8 +296,11 @@ Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
 - Unattended archives (`--quick`) give `git commit` 20 s: a commit hook or a signing prompt that
   waits for input defers the run instead of holding the merge lock. Fetch and push get 20 s; only a
   first clone of the docs submodule gets 300 s.
-- `run.md` has flat frontmatter for Dataview (`slug, branch, date, status, stack, workflow, phases,
-  cost_usd, wall_clock_seconds, pr_url, change_note, started_at`). `status` is `sealed`, then
+- `run.md` has flat frontmatter for Dataview (`slug, branch, date, status, stack, workflow, policy,
+  phases, cost_usd, wall_clock_seconds, pr_url, change_note, started_at`). `policy` is the
+  orchestration policy, or `null` for `standard` (ADR-0045). The journal note is written only when
+  it is missing, so one written before the policy column existed keeps its old table until you add
+  `policy` to it yourself. `status` is `sealed`, then
   `landed` or `abandoned` once `land` or `abandon` finishes the branch (one extra commit);
   `migrate-runs` writes `migrated`. A status flip touches only the run whose `started_at` matches a
   local copy of that branch's run, never a same-named run of another clone or an earlier use of the
