@@ -617,13 +617,14 @@ findings must be re-verified after remediation, that is a separate `loop:` phase
 explicitly in the recipe rather than assuming this step re-checks anything.
 
 **Under `plan.policy.security.mode: loop`** — the one exception, and an amendment to ADR-0018's
-hand-off, not its principle (ADR-0045 §8): a gate whose `after` is `[security]` loops. Findings
+hand-off, not its principle (ADR-0045 §8): a gate whose `after` is exactly `[security]` loops; a
+gate that also lists another phase stays a one-way gate (the resolver warns about it). Findings
 still reach code only through the developer; what changes is that `security` re-checks the result.
 1. Judge the security round per 3-judge (`--phase security`, `--summary` = its `ISSUES_FOUND:`
    line) instead of steps 1–2. `advance` is a closed gate (step 3); `return` is an open gate
    (step 4); `cap` / `stall` / `unread` go to 3-escalate.
-2. After the gated phase completes (its 3d–3e and 3d-3, as on any open gate), re-dispatch
-   `security` **alone**: a plain dispatch with its own `.checkpoint/security.json`, even when it
+2. After the gated phase completes (its 3d–3e and 3d-3, as on any open gate), and after the
+   review re-entry below when the recipe has a review loop, re-dispatch `security` **alone**: a plain dispatch with its own `.checkpoint/security.json`, even when it
    first ran inside a parallel group — the other members are not re-run. Print
    `↻ security round {round}/{max_rounds}` from the command's output, and judge it again.
 3. Repeat from 1 until `advance` or an escalation. Each `return` re-dispatches the gated phase with
@@ -697,7 +698,11 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" loop {task_slug} --phase {phase} 
 `--summary` carries the agent's count lines copied verbatim from its compact summary and nothing
 else: `FINDINGS:` for review, `TESTS:` and `AC:` (on one line is fine) for `test` and `qa`,
 `ISSUES_FOUND:` for security. Never paraphrase a line and never supply a missing one — the command
-reports a round without its line as `unread`, which is the honest answer.
+reports a round without its line as `unread`, which is the honest answer. An **aspect-aware** phase
+(one agent per aspect, 3a) is judged ONCE, after its whole fan-out: pass every aspect's count lines
+in the one `--summary`, one aspect per line, and the command sums them. Judging per aspect would
+spend a round per aspect, compare one aspect against another, and loop back before the remaining
+aspects ran.
 
 | Phase | Judged | A `return` re-dispatches |
 |---|---|---|
@@ -716,6 +721,23 @@ never compute or override one. A `test` or `qa` `return` re-dispatches developme
 phase then runs again and is judged again. If the command itself fails, print its error and
 escalate as `unread` with `ask` (`abort` headless).
 
+**Review re-entry — no code reaches the PR unreviewed.** Development rounds started by a `test` or
+`qa` `return`, and by the gated phase of a `security.mode: loop`, write code after the review loop
+closed. When the recipe has a review loop phase, review that delta before the phase re-runs:
+1. `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" delta {task_slug} --phase {review_phase} --from {phase} --report "docs/plans/{task_slug}/0X-{review_phase}.md"`
+   — `{phase}` is the one whose `return` started the development round (`test`, `qa` or
+   `security`). It opens a review pass and prints its `pass` label, `previous_findings` and
+   `fix_diff` (the diff since that `return`).
+2. Dispatch the review loop phase with them, exactly as a 3-delta round (plus any `wont_fix:`
+   lines), and judge it with `--phase {review_phase} --pass {pass}`. A pass counts its own rounds
+   under the review limits.
+3. Run it as 3-loop step 2 does: a `return` goes to development, then
+   `delta … --phase {review_phase} --pass {pass}` (no `--from`) and the next review round of the
+   same pass; `cap` / `stall` / `unread` go to 3-escalate; `advance` ends the pass.
+4. Then re-run the phase that started it (`test`, `qa`, or `security` per 3-gate) and judge it.
+This is policy-driven: under `standard` a `test` or `qa` round never returns and `security` is a
+one-way gate, so no re-entry ever starts and the run is unchanged.
+
 Decisions:
 - **`advance`** — move on. Under `standard` every `test` and `qa` round advances: the policy sets
   no `test.require` and `qa.on_findings` is `record`, so the round is only recorded.
@@ -730,16 +752,18 @@ Decisions:
 **3-escalate. A loop that cannot go on by itself.** The command's `action` is `global.on_cap` as it
 applies to this run — a headless run has no one to ask, so `ask` arrives as `abort`:
 - **`continue`** — advance with the findings still open. Print `⚠️ {phase} {decision} at round
-  {round}/{max_rounds} — continuing with {blocking} blocking (on_cap: continue)` and record that line
-  under `blockers` in the phase's `phases[]` entry (3d-2b), so the PR and the report carry it.
+  {round}/{max_rounds} — {reason} — continuing (on_cap: continue)`, quoting the command's `reason`
+  (never a bare count: a capped review with a skipped MANDATORY skill reports 0 blocking and is
+  unverified, not clean), and record that line under `blockers` in the phase's `phases[]` entry
+  (3d-2b), so the PR and the report carry it.
 - **`abort`** — stop the run before the next dispatch. Print `⛔ {phase} {decision} at round
   {round}/{max_rounds} — {reason}. Run aborted (on_cap: abort).` with the report path holding the
   open findings, set `aborted_at_phase` to the phase that would have run next, and go to Step 5 —
   the same honest partial-telemetry path as a cost abort.
 - **`ask`** — `AskUserQuestion` with the reason and two options: **Continue** (the findings stay
   open) and **Abort the run**. Record the answer with
-  `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" loop {task_slug} --phase {phase} --answer continue|abort`,
-  then act as the matching bullet above. **Exception — `qa` under `qa.on_findings: ask`:** a capped
+  `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" loop {task_slug} --phase {phase} --answer continue|abort`
+  (add `--pass {pass}` inside a review re-entry), then act as the matching bullet above. **Exception — `qa` under `qa.on_findings: ask`:** a capped
   or stalled QA round keeps 3-qa-ask's non-fix choices, because an acceptance criterion that cannot
   be met may be the one that is wrong. Offer **Update the acceptance criterion**, **Accept as a
   known issue**, **Continue** and **Abort the run**, and record the answer with

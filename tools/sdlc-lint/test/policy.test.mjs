@@ -79,6 +79,7 @@ const MALFORMED = {
   "test require negative": { name: "x-y", test: { require: { failing: -1 } } },
   "test allow_waived not boolean": { name: "x-y", test: { allow_waived: "yes" } },
   "security bad mode": { name: "x-y", security: { mode: "repeat" } },
+  "security loop with one round": { name: "x-y", security: { mode: "loop", max_rounds: 1 } },
   "qa bad on_findings": { name: "x-y", qa: { on_findings: "ignore" } },
   "global bad on_cap": { name: "x-y", global: { on_cap: "retry" } },
   "global zero multiplier": { name: "x-y", global: { cost_cap_multiplier: 0 } },
@@ -334,12 +335,26 @@ test("a knob aimed at a phase a skip removed says so", () => {
   assert.deepEqual(r.warnings, ["WARN: policy 'x-y' sets security.* but the 'security' phase is skipped this run (skip rule 'lightweight-no-db') — ignored"]);
 });
 
+test("security.mode: loop needs a gate whose after is exactly [security], as 3-gate does", () => {
+  const doc = { name: "x-y", security: { mode: "loop" } };
+  const phases = [{ name: "development" }, { name: "review" }, { name: "security" },
+    { name: "remediation", gate: { after: ["review", "security"], min_severity: "high" } }];
+  const { values } = mergePolicy({ doc, phases });
+  assert.ok(applyPolicyToPhases(phases, { doc, values }).warnings.some((w) => /security\.mode: loop/.test(w)));
+});
+
+test("security.mode: loop with one round is refused; gate mode does not care", () => {
+  assert.ok(validatePolicy({ name: "x-y", security: { mode: "loop", max_rounds: 1 } }).some((e) => /max_rounds must be at least 2/.test(e)));
+  assert.deepEqual(validatePolicy({ name: "x-y", security: { mode: "gate", max_rounds: 1 } }), []);
+  assert.equal(ajvValidate({ name: "x-y", security: { mode: "gate", max_rounds: 1 } }), true);
+});
+
 test("security.mode: loop with no gate on security says there is nothing to loop through", () => {
   const doc = { name: "x-y", security: { mode: "loop" } };
   const phases = [{ name: "development" }, { name: "security" }, { name: "documentation" }];
   const { values } = mergePolicy({ doc, phases });
   const r = applyPolicyToPhases(phases, { doc, values });
-  assert.deepEqual(r.warnings, ["WARN: policy 'x-y' sets security.mode: loop but no phase in this workflow is gated on 'security' — nothing to loop through, ignored"]);
+  assert.deepEqual(r.warnings, ["WARN: policy 'x-y' sets security.mode: loop but no phase in this workflow is gated on 'security' alone (gate.after: [security]) — nothing to loop through, ignored"]);
   const gated = [...phases, { name: "remediation", gate: { after: ["security"], min_severity: "high" } }];
   assert.deepEqual(applyPolicyToPhases(gated, { doc, values }).warnings, []);
 });

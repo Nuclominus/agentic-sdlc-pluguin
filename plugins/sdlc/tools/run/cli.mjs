@@ -26,9 +26,9 @@ function usage() {
   console.error("usage: finish <slug-or-dir> [--no-report] [--registry <models.json>] [--projects-root <dir>] [--json]");
   console.error("       seal-stale [--max-age-hours <n>] [--plans-root <dir>] [--registry <models.json>] [--no-report] [--json]");
   console.error("       resume-check <slug-or-dir> --branch <name> [--max-age-hours <n>] [--json]");
-  console.error("       loop <slug-or-dir> --phase <name> [--kind review|test|security|qa] [--max-rounds <n>] --summary <count lines> [--blocked] [--json]");
-  console.error("       loop <slug-or-dir> --phase <name> --answer <choice> [--note <text>] [--json]");
-  console.error("       delta <slug-or-dir> --phase <name> --report <path> [--json]");
+  console.error("       loop <slug-or-dir> --phase <name> [--kind review|test|security|qa] [--max-rounds <n>] [--pass <label>] --summary <count lines> [--blocked] [--json]");
+  console.error("       loop <slug-or-dir> --phase <name> --answer <choice> [--pass <label>] [--note <text>] [--json]");
+  console.error("       delta <slug-or-dir> --phase <name> --report <path> [--pass <label> | --from <phase>] [--json]");
   return 2;
 }
 function round2(n) { return Math.round(n * 100) / 100; }
@@ -56,17 +56,18 @@ if (!["finish", "seal-stale", "resume-check", "loop", "delta"].includes(cmd)) {
     const env = process.env.SDLC_NONINTERACTIVE;
     try {
       let r;
-      if (cmd === "delta") r = prepareDelta({ checkpointDir, phase, report: resolve(root, report), cwd: root });
-      else if (answer != null) r = recordAnswer({ checkpointDir, phase, answer, note: opt("--note") });
-      else r = recordRound({ checkpointDir, phase, kind: opt("--kind") || phase, summary, headless: env === "true" || env === "1", blocked: args.includes("--blocked"), maxRounds: opt("--max-rounds") == null ? null : Number(opt("--max-rounds")), cwd: root });
+      const pass = opt("--pass");
+      if (cmd === "delta") r = prepareDelta({ checkpointDir, phase, report: resolve(root, report), pass, from: opt("--from"), cwd: root });
+      else if (answer != null) r = recordAnswer({ checkpointDir, phase, pass, answer, note: opt("--note") });
+      else r = recordRound({ checkpointDir, phase, kind: opt("--kind") || phase, pass, summary, headless: env === "true" || env === "1", blocked: args.includes("--blocked"), maxRounds: opt("--max-rounds") == null ? null : Number(opt("--max-rounds")), cwd: root });
       if (jsonOut) {
         console.log(JSON.stringify({ command: cmd, ok: true, ...r }));
       } else if (cmd === "delta") {
-        console.log(`delta: ${phase} round ${r.round}  previous_findings=${r.previous_findings ?? "—"}  fix_diff=${r.fix_diff ?? "—"}`);
+        console.log(`delta: ${phase}${r.pass ? ` pass ${r.pass}` : ""} round ${r.round}  previous_findings=${r.previous_findings ?? "—"}  fix_diff=${r.fix_diff ?? "—"}`);
       } else if (answer != null) {
         console.log(`loop: ${phase} round ${r.round} answered ${r.answer}`);
       } else {
-        console.log(`loop: ${phase} round ${r.round}/${r.max_rounds}  blocking=${r.blocking ?? "?"}  decision=${r.decision}` +
+        console.log(`loop: ${phase}${r.pass ? ` pass ${r.pass}` : ""} round ${r.round}/${r.max_rounds}  blocking=${r.blocking ?? "?"}  decision=${r.decision}` +
           (r.action ? `  action=${r.action}` : "") + `  (${r.reason})`);
       }
       for (const w of r.warnings ?? []) console.error(w);

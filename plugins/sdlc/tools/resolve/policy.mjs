@@ -93,6 +93,7 @@ export function validatePolicy(doc) {
   section("security", ["mode", "max_rounds", "min_severity"], (s, b) => {
     oneOf(s.mode, "mode", ["gate", "loop"], b);
     rounds(s.max_rounds, "max_rounds", b);
+    if (s.mode === "loop" && isInt(s.max_rounds) && s.max_rounds === 1) b("max_rounds must be at least 2 when mode is loop — one round can never re-check a remediation");
     severity(s.min_severity, "min_severity", b);
   });
   section("qa", ["on_findings"], (s, b) => oneOf(s.on_findings, "on_findings", ["record", "ask", "loop"], b));
@@ -258,9 +259,10 @@ export function applyPolicyToPhases(phases, { doc = {}, values, skipped = new Ma
   if (doc.security?.min_severity !== undefined && present.has("security") && !securityGated) {
     warnings.push(`WARN: policy '${doc.name}' sets security.min_severity but no phase in this workflow is gated on 'security' — ignored`);
   }
-  const hasSecurityGate = phases.some((p) => Array.isArray(p.gate?.after) && p.gate.after.includes("security"));
-  if (doc.security?.mode === "loop" && present.has("security") && !hasSecurityGate) {
-    warnings.push(`WARN: policy '${doc.name}' sets security.mode: loop but no phase in this workflow is gated on 'security' — nothing to loop through, ignored`);
+  // Same rule as orchestrator 3-gate: only a gate on security alone can loop it.
+  const hasSecurityLoopGate = phases.some((p) => Array.isArray(p.gate?.after) && p.gate.after.length === 1 && p.gate.after[0] === "security");
+  if (doc.security?.mode === "loop" && present.has("security") && !hasSecurityLoopGate) {
+    warnings.push(`WARN: policy '${doc.name}' sets security.mode: loop but no phase in this workflow is gated on 'security' alone (gate.after: [security]) — nothing to loop through, ignored`);
   }
   return { phases: out, warnings };
 }

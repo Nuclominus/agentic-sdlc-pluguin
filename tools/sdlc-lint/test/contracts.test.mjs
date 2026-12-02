@@ -341,3 +341,15 @@ test("WONT_FIX is offered only where something consumes it: review-loop rounds (
   assert.match(text, /`repeat`[^]{0,240}first\s+unread round/, "an unread round is redone once");
   assert.match(text, /--answer update-ac\|accept\|continue\|abort/, "a stalled qa ask keeps the AC choices");
 });
+
+test("second-review fixes are in the orchestrator prose (#288)", () => {
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  const loop = text.slice(text.indexOf("**3-gate."), text.indexOf("**3-resume-skip"));
+  assert.match(loop, /run\/cli\.mjs"?\s+delta \{task_slug\} --phase \{review_phase\} --from \{phase\}/, "review re-entry opens a pass on the delta");
+  assert.match(loop, /--phase \{review_phase\} --pass \{pass\}/, "the pass is judged under its own label");
+  assert.match(loop, /no re-entry ever starts and the run is unchanged/, "standard is untouched");
+  assert.match(loop, /\*\*aspect-aware\*\* phase[^]{0,200}judged ONCE, after its whole fan-out/, "aspects are judged once, summed");
+  assert.match(loop, /\{reason\} — continuing \(on_cap: continue\)/, "3-escalate prints the reason, not a bare count");
+  assert.doesNotMatch(loop, /continuing with \{blocking\} blocking/);
+  assert.match(loop, /`after` is exactly `\[security\]` loops/, "one gate rule, shared with the resolver");
+});

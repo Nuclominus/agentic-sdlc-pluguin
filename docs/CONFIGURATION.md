@@ -91,7 +91,10 @@ each review, test, qa and (under `security.mode: loop`) security round it runs
 `ISSUES_FOUND:`) with the policy and answers advance, loop back, or escalate. A cap, a stall
 (`stall_detection`: the blocking count did not strictly fall from one round to the next) or a
 count line unreadable twice in a row escalates per `on_cap` (the first unreadable round is redone);
-a headless run turns `ask` into `abort`. Every round
+a headless run turns `ask` into `abort`. Code that development writes after the review closed (a
+`test` or `qa` loop-back, or a `security.mode: loop` remediation) goes through a review pass on that
+diff before the phase re-runs. `security.mode: loop` needs `max_rounds` ≥ 2 and a gate whose
+`after` is exactly `[security]`. Every round
 lands in `_telemetry.json` as `loop_rounds`, next to `policy`. A knob aimed at a phase this run
 does not include (absent from the recipe, removed by `skip_phases` or by a skip rule) is warned
 about and ignored.

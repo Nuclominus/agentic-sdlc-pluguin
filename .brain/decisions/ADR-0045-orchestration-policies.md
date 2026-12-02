@@ -123,6 +123,12 @@ act on it.
    `policy_values` (copied from `plan.policy` at run start), numbers the round from
    `.checkpoint/_loops.json`, reads `SDLC_NONINTERACTIVE` itself, and records the round. `finish`
    copies `policy` and `loop_rounds` into `_telemetry.json`, so the model writes neither.
+   - The rounds belong to one run. `_loops.json` carries the run's identity (`_run.json`
+     `written_at`, or the manifest's hash), and rounds from another identity are ignored. A fresh
+     run that reuses the slug rewrites `_run.json` and starts at round 1; a resume never rewrites
+     it and keeps counting.
+   - An aspect-aware phase is judged once, after its whole fan-out, on the summed count lines of
+     every aspect.
 2. **Blocking counts.**
    - Review: the `FINDINGS:` counts at or above `review.min_severity`.
    - Security: the `ISSUES_FOUND:` counts at or above `security.min_severity`.
@@ -149,8 +155,13 @@ act on it.
    round that then caps or stalls still offers `update-ac` and `accept`, besides continue or abort.
 7. **Limits.** A loop phase not named `review` passes its own `loop.max_rounds` to the command
    (`--max-rounds`), because `policy_values` holds only the review phase's limit.
-8. **The security loop runs at the gate.** Under `mode: loop`, the gate that follows `security` is
-   judged by the command. Each `return` runs the gated remediation, then `security` again on its
+   `security: {mode: loop}` needs `max_rounds` of at least 2 (schema and validator), because a
+   single round could never re-check a remediation and would be weaker than `gate`. A capped round
+   that skipped a MANDATORY skill is reported as unverified, never as a clean count of 0, and
+   escalation always prints the command's reason.
+8. **The security loop runs at the gate.** Under `mode: loop`, a gate whose `after` is exactly
+   `[security]` is judged by the command; a gate that lists another phase as well stays one-way, and
+   the resolver warns about it under the same rule. Each `return` runs the gated remediation, then `security` again on its
    own, outside the parallel group it first ran in. The gate's `min_severity` is the remediation
    threshold, and it is written into the security and remediation prompts.
 9. **Delta review.** On each `return`, a review records a git tree of the working tree, built
@@ -165,6 +176,15 @@ act on it.
    and is listed in the PR) or raises it again. `WONT_FIX` exists only in review-loop rounds; in a
    test, qa or security round nobody can withdraw a finding, so the developer reports a
    disagreement under `BLOCKERS`.
+   - The tree is built leniently. An untracked file that cannot be stat'ed (a broken symlink) is
+     skipped rather than failing the snapshot. Untracked names are read as literal pathspecs, so
+     `*`, `[` or a leading `:` in a file name is never a glob or pathspec magic.
+   - **Review re-entry.** Every `return` records a tree, not only a review's. A development round
+     started by a `test` or `qa` return, or by a security-loop remediation, writes code after the
+     review closed. When the recipe has a review loop, `delta --from <phase>` opens a review *pass*
+     on exactly that diff. The pass is judged under its own label with the review limits, and only
+     after it advances does the phase re-run. Under the `goal` policy, no code reaches the PR
+     unreviewed. Under `standard` no such round ever occurs, so no pass starts.
 10. **Agents report; the orchestrator decides.**
    - `reviewer.md` loses its approval rule, its 3-round cap and `REVIEW_STATUS`. It keeps the
      severity definitions and returns `FINDINGS: critical important suggestion withdrawn`.
@@ -175,7 +195,8 @@ act on it.
       A headless run cannot be asked, so it aborts there with the round recorded.
     - Test, gate-mode security and QA only record.
     - The resolver's "not enforced yet" warning is gone, because every knob is now enforced.
-    - `security.mode: loop` on a recipe with no gate after `security` is warned about and ignored.
+    - `security.mode: loop` on a recipe with no gate on `security` alone is warned about and
+      ignored.
 
 ## Related
 
