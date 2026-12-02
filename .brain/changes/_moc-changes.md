@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-02 | #289 | `feat` | — | [[changes/2026-12-02-PR-289-run-archive-in-the-docs-repo]] |
 | 2026-12-02 | #288 | `feat` | — | [[changes/2026-12-02-PR-288-the-orchestrator-enforces-orchestration-policies-adr-0045-pr]] |
 | 2026-12-01 | #286 | `docs` | — | [[changes/2026-12-01-PR-286-enrich-change-notes-for-281-and-282]] |
 | 2026-12-01 | #282 | `chore` | — | [[changes/2026-12-01-PR-282-mute-the-antigravity-host-package-adr-0046]] |
