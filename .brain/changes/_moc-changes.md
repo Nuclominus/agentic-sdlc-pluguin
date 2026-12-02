@@ -7,6 +7,7 @@
 | 2026-12-02 | #297 | `docs` | — | [[changes/2026-12-02-PR-297-record-the-first-live-docs-repo-run]] |
 | 2026-12-02 | #295 | `test` | — | [[changes/2026-12-02-PR-295-fix-the-same-slug-archive-test-flake]] |
 | 2026-12-02 | #293 | `docs` | — | [[changes/2026-12-02-PR-293-full-review-for-docs-repo-worktrees]] |
+| 2026-12-02 | #291 | `feat` | — | [[changes/2026-12-02-PR-291-ship-the-goal-policy-report-runs-by-policy-adr-0045-pr-3]] |
 | 2026-12-02 | #289 | `feat` | — | [[changes/2026-12-02-PR-289-run-archive-in-the-docs-repo]] |
 | 2026-12-02 | #288 | `feat` | — | [[changes/2026-12-02-PR-288-the-orchestrator-enforces-orchestration-policies-adr-0045-pr]] |
 | 2026-12-01 | #286 | `docs` | — | [[changes/2026-12-01-PR-286-enrich-change-notes-for-281-and-282]] |
