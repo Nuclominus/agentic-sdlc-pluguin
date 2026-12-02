@@ -344,29 +344,30 @@ follow-ups"). None loses data; each fails safe.
   frontmatter; a real run named `rollup` is set aside to `runs-kept`; a run with no start time gets
   a new `.N` directory on each archive; a SIGKILLed fetch can leave a ref `.lock`.
 - **Found in the first live run (2026-12-02).**
-  - The gitlink lags docs main by the run-archive commits. `land` bumps the gitlink to the docs
-    merge, then its status flip and drain add `docs(runs): archive <slug>` or
-    `docs(runs): mark <slug> landed` commits (one per waiting run) on docs main, so right after a
-    land the gitlink is behind docs main. Living docs match; only run records are ahead. The next
-    land with docs changes catches up; a land without docs changes skips the bump. The claim
-    "gitlink equal to docs main" in K3-i and "never lags behind docs main" in
-    [[architecture/docs-repo-worktrees]] (also in the #276 and #280 change notes) should say "as of
-    the bump" or exclude the run archive (ADR-0044 D30's separate stream).
+  - The gitlink lags docs main by the run-archive commits. `land` points the gitlink at the docs
+    merge commit. After that it adds at most one `docs(runs): mark <slug> landed` status commit,
+    then the drain adds at most one `docs(runs): archive <slug>` commit per waiting run, plus at
+    most one more for pending status flips or the journal note. A land that archives or marks a run
+    therefore leaves the gitlink behind docs main. Living docs match; only the run archive is ahead
+    (ADR-0044 D30's separate stream). The next land with docs changes catches up; a land without
+    docs changes skips the bump. K3-i and [[architecture/docs-repo-worktrees]] are worded
+    accordingly; the #276 and #280 change notes still say "equal to docs main" and stay as history.
   - An empty interim-store key directory (`.git/sdlc/runs/<branch-key>/`) is left after its copies
     drain.
   - The code branch the document-writer pushed for the PR stays on the code remote after `land`
     cleanup, which deletes only the local code branch (and the remote docs branch, if it was
     pushed and holds nothing beyond docs main).
-  - `agents/document-writer.md` pushes the code branch to a hard-coded `origin` where the rest of
-    the file uses `<remote>`, and its "create the PR as in step 3" points at a numbered sub-step
-    instead of the main step 3.
+- **Found in the review of #297.** `agents/document-writer.md` pushes the code branch to a
+  hard-coded `origin` where the rest of its "Docs repo mode" section uses `<remote>`, and its "as in
+  step 3" in the PR-creation lines reads as the numbered sub-step (the comment) rather than the main
+  step 3.
 
 ### K3-i — Release check: a live docs-repo run end to end *(standalone, release checklist; follows K3)*
 Before releasing the series, run one real `/sdlc:start` in docs-repo mode on a scratch project with
 a docs submodule: `setup`, the run (adopt, marks, `docs: <slug>` commit, PR), the seal's archive and
 the recorder's note in `run.md`, the Step 6b handoff and "land now?", `land` (docs main, code, gitlink
-equal to docs main as of the bump), and `cleanup`. The series was verified by unit, real-git probe and CLI smoke
-tests. Status: the land path passed on 2026-12-02 in a local sandbox (bare code and docs remotes,
+at the docs merge commit), and `cleanup`. The series was verified by unit, real-git probe and CLI
+smoke tests. Status: the land path passed on 2026-12-02 in a local sandbox (bare code and docs remotes,
 vanilla stack, `feat/multiply`: run, archive deferred then published by `land`, `status: landed`,
 `cleaned`; the recorder's note reached `run.md`, and the handoff and "land now?" were shown); its
 observations are listed under K3-h. Still to do: the abandon path, and a PR
