@@ -239,6 +239,14 @@ Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
   directory to `.git/sdlc/runs-kept/…` (an empty one is removed) instead of archiving it. `cleanup`
   drains like `land` and `abandon`. The integration docs checkout uses `core.autocrlf=false`, and
   `run.md` with CRLF line endings is read correctly.
+- Each run is published in its own commit and push: the run being archived first, then each run
+  waiting in the interim store. A commit hook or the docs remote rejecting one run (secret push
+  protection, a pre-receive hook) blocks only that run: it stays in the store, its reason is saved
+  in `.git/sdlc/runs/<encodeURIComponent(branch)>/.<run>.error.json`, `/sdlc:doctor` names it under
+  `archive-pending`, and the other runs still publish. To recover a blocked run, edit or remove the
+  offending file in its copy under `.git/sdlc/runs/…/<run>/` (or move the whole copy to
+  `.git/sdlc/runs-kept/`), then run `/sdlc:land archive`. Status flips go in a separate small
+  commit; the journal note rides with the first run published.
 - An archived run's directory is `<date>-<slug>`, or `<date>-<slug>.<n>` for a different run with
   the same slug and date; a second copy of the same run (same `started_at`) is reconciled into its
   existing directory, never published twice.
@@ -278,7 +286,7 @@ Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
   twice. The next `archive` call (with or without a slug) archives the copy and removes it only
   after the push. For a run that is already archived, the copy brings every file that is new or
   changed locally since it was archived (for example an `_aar.md` written later; the run's
-  `.checkpoint/_archived.json` records what was published; a drain that first publishes a run also
+  `.checkpoint/_archived.manifest` records what was published; a drain that first publishes a run also
   writes it into the run's worktree), never deleting archive files and never overwriting a
   teammate's edit of a file the run did not change. A copy without that record never overwrites an
   archived file that differs: the local version is kept under `.git/sdlc/runs-kept/…` with a

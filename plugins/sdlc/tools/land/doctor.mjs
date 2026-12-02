@@ -191,6 +191,14 @@ function archiveKept(commonDir) {
   return `${n} file${n === 1 ? "" : "s"} kept out of the run archive in ${root} (ignored by the docs repo, or changed locally without a publish record); review them and move or delete them by hand`;
 }
 
+function readJsonSafe(p) {
+  try {
+    return JSON.parse(readFileSync(p, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 function archivePending(commonDir) {
   const root = join(commonDir, "sdlc", "runs");
   const runs = [];
@@ -213,15 +221,18 @@ function archivePending(commonDir) {
     } catch {}
     for (const n of names) {
       try {
-        runs.push({ name: `${branch}/${n}`, mtime: statSync(join(root, k.name, n)).mtimeMs });
+        const blocked = readJsonSafe(join(root, k.name, `.${n}.error.json`));
+        runs.push({ name: `${branch}/${n}`, mtime: statSync(join(root, k.name, n)).mtimeMs, blocked: typeof blocked?.error === "string" ? blocked.error : null });
       } catch {}
     }
   }
   if (!runs.length) return null;
+  const blockedRuns = runs.filter((r) => r.blocked).map((r) => `${r.name}: ${r.blocked}`);
   const oldest = runs.reduce((a, b) => (b.mtime < a.mtime ? b : a));
   const err = readLastError(commonDir);
   const last = err && typeof err.error === "string" ? `; last archive error (${err.at ?? "unknown time"}): ${err.error}` : "";
-  return `${runs.length === 1 ? "1 run waits" : `${runs.length} runs wait`} in ${root} for the run archive (oldest: ${oldest.name}, ${new Date(oldest.mtime).toISOString().slice(0, 10)})${last}`;
+  const why = blockedRuns.length ? `; blocked: ${blockedRuns.join("; ")} (edit or remove that copy under ${root}, or move it to ${join(commonDir, "sdlc", "runs-kept")}, then run archive)` : "";
+  return `${runs.length === 1 ? "1 run waits" : `${runs.length} runs wait`} in ${root} for the run archive (oldest: ${oldest.name}, ${new Date(oldest.mtime).toISOString().slice(0, 10)})${why}${last}`;
 }
 
 function docsOnMainLocally(ctx, cfg, state) {

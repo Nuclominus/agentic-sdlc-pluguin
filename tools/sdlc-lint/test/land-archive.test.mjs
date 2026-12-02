@@ -13,6 +13,7 @@ import { acquireLock, LOCK_NAME } from "../../../plugins/sdlc/tools/land/lock.mj
 import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
 import { finishRun } from "../../../plugins/sdlc/tools/run/finish.mjs";
 import { doctorChecks } from "../../../plugins/sdlc/tools/land/doctor.mjs";
+import { loadCheckpoints } from "../../../plugins/sdlc/tools/run/reentry.mjs";
 
 const { fx, common, wtOf, docsR, commitFile, setup, prepared, land, abandon, mark, pushUnrelated, cleanup } = landHarness();
 
@@ -835,7 +836,7 @@ test("a run first published by a drain gets a publish record in its worktree, so
   assert.equal(quietFinish(dir).archive.deferred, true);
   const drained = await archive([], fx.clone);
   assert.equal(drained.code, 0, drained.text);
-  assert.ok(existsSync(join(dir, ".checkpoint", "_archived.json")));
+  assert.ok(existsSync(join(dir, ".checkpoint", "_archived.manifest")));
   writeFileSync(join(dir, "01-analysis.md"), "edited\n");
   writeFileSync(join(dir, "_aar.md"), "# AAR\n");
   const r = await land([b]);
@@ -858,8 +859,8 @@ test("without a publish record, a changed file is kept under runs-kept, never dr
     chmodSync(join(dir, ".checkpoint"), 0o755);
   }
   assert.equal(drained.code, 0, drained.text);
-  assert.ok(drained.result.warnings.some((w) => /_archived\.json/.test(w)), drained.result.warnings.join("\n"));
-  assert.equal(existsSync(join(dir, ".checkpoint", "_archived.json")), false);
+  assert.ok(drained.result.warnings.some((w) => /_archived\.manifest/.test(w)), drained.result.warnings.join("\n"));
+  assert.equal(existsSync(join(dir, ".checkpoint", "_archived.manifest")), false);
   writeFileSync(join(dir, "01-analysis.md"), "edited\n");
   writeFileSync(join(dir, "_aar.md"), "# AAR\n");
   const r = await land([b]);
@@ -1018,4 +1019,49 @@ test("an unreadable interim key dir never fails a successful land", { skip: proc
   } finally {
     chmodSync(bad, 0o755);
   }
+});
+
+function rejectSecretsOnDocsRemote() {
+  const hook = join(fx.docsRemote, "hooks", "pre-receive");
+  writeFileSync(hook, "#!/bin/sh\nwhile read old new ref; do\n  if git diff \"$old\" \"$new\" | grep -q AKIAFAKE; then echo \"push rejected: secret found\" >&2; exit 1; fi\ndone\nexit 0\n");
+  chmodSync(hook, 0o755);
+}
+
+test("each archived run is its own commit: a remote-rejected interim run blocks only itself", async () => {
+  rejectSecretsOnDocsRemote();
+  await setup(["feat/sec"]);
+  const bad = sealedRun("feat/sec", "sec");
+  writeFileSync(join(bad, "04-security.md"), "found key AKIAFAKE in config\n");
+  stashRun(common(), "feat/sec", "sec", bad);
+  await setup(["feat/clean"]);
+  sealedRun("feat/clean", "clean1");
+  const r = await archive(["clean1"], wtOf("feat/clean"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.deferred, false, r.text);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-clean1/run.md"));
+  assert.equal(hasOnMain("sdlc/runs/2026-11-30-sec/run.md"), false);
+  assert.ok(existsSync(interim("feat/sec", "sec")));
+  assert.ok(r.result.warnings.some((w) => /sec/.test(w) && /secret found/.test(w)), r.result.warnings.join("\n"));
+  const errFile = join(common(), "sdlc", "runs", stateKey("feat/sec"), ".sec.error.json");
+  assert.match(JSON.parse(readFileSync(errFile, "utf8")).error, /secret found/);
+  await setup(["feat/c2"]);
+  const c2 = sealedRun("feat/c2", "c2");
+  stashRun(common(), "feat/c2", "c2", c2);
+  const drain = await archive([], fx.clone);
+  assert.equal(drain.code, 0, drain.text);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-c2/run.md"));
+  assert.equal(existsSync(interim("feat/c2", "c2")), false);
+  assert.ok(existsSync(interim("feat/sec", "sec")));
+  const [pending] = doctorChecks(fx.clone).filter((f) => f.id === "archive-pending");
+  assert.match(pending.message, /feat\/sec\/sec/);
+  assert.match(pending.message, /secret found/);
+});
+
+test("the publish record is not a .json file, so resume never reads it as a unit checkpoint", async () => {
+  await setup(["feat/mf"]);
+  const dir = sealedRun("feat/mf", "mf");
+  assert.equal((await archive(["mf"], wtOf("feat/mf"))).code, 0);
+  assert.ok(existsSync(join(dir, ".checkpoint", "_archived.manifest")));
+  assert.deepEqual(readdirSync(join(dir, ".checkpoint")).filter((f) => f.endsWith(".json") && f.startsWith("_archived")), []);
+  assert.deepEqual(loadCheckpoints(join(dir, ".checkpoint")).warnings, []);
 });

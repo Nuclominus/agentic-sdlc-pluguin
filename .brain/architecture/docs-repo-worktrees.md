@@ -475,7 +475,7 @@ legacy run moved by `migrate-runs`, D36).
   generated frontmatter keys and the body block between `<!-- sdlc-run:begin … -->` and
   `<!-- sdlc-run:end -->`; other frontmatter keys, text outside the markers and every other file
   (a teammate's notes, a migrated run's `report.html` or `.checkpoint/`) survive. After each archive the
-  local run dir records `.checkpoint/_archived.json` (sha256 of every published file). An interim
+  local run dir records `.checkpoint/_archived.manifest` (not `.json`, so resume never reads it as a unit checkpoint; sha256 of every published file). An interim
   copy of an archived run then brings every allowlisted file that is new to the archive or changed
   locally since that record (an `_aar.md` written later reaches the archive at land), and leaves a
   file the run did not change alone, so a teammate's edit of it survives. A drain that publishes a
@@ -503,6 +503,16 @@ legacy run moved by `migrate-runs`, D36).
   reused branch name is never flipped. Every later archive call
   retries a missed flip: an archived run still `sealed` whose branch state is past landing and
   lists it in `runs` gets its status in the same commit.
+- **One run per commit (R92).** `archiveRun` publishes the caller's own run first, in its own
+  commit and push (fence and one retry, as before; a failure there still refuses or defers the
+  call). Then each interim run gets its own placement, commit and push, with the integration docs
+  checkout reset before each and `stillHeld` re-checked: a placement error, commit-hook rejection
+  or push rejection (secret push protection, a pre-receive hook) marks only that run blocked, so it
+  stays in the store with `<git-common-dir>/sdlc/runs/<branch-key>/.<run>.error.json` (cleared when
+  it publishes), a warning, and a line in doctor's `archive-pending`; the drain goes on with the
+  next run. Status flips go in a final small commit (the journal note rides with the first run
+  published). Manual recovery: edit or remove the offending file in the blocked copy, or move the
+  copy to `runs-kept/`, then `land archive`.
 - **CRLF (R91).** `prepareDocsIntegration`/`prepareIntegration` set `core.autocrlf=false` in the
   integration docs checkout (re-reading the index once when they change it), and `run.md`
   frontmatter is parsed after normalising `\r\n`, so a status flip never skips a CRLF `run.md`.

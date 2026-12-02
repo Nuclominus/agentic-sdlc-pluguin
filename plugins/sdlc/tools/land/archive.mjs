@@ -22,7 +22,7 @@ const REQUIRED = ["run.md", "_telemetry.json"];
 export class ArchiveRefused extends Refusal {}
 export class ArchiveIgnored extends ArchiveRefused {}
 const UNATTENDED_COMMIT_MS = 20000;
-const MANIFEST = "_archived.json";
+const MANIFEST = "_archived.manifest";
 const DATED = /^(\d{4}-\d{2}-\d{2})-(.+)$/;
 export const SLUG_SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export const ISO_DATE = /^\d{4}-\d{2}-\d{2}/;
@@ -617,6 +617,18 @@ const currentBranch = (cwd) => {
 };
 
 const lastErrorFile = (commonDir) => join(commonDir, "sdlc", "runs", ".last-error.json");
+export const itemErrorFile = (commonDir, branch, name) => join(commonDir, "sdlc", "runs", stateKey(branch), `.${name}.error.json`);
+const itemErrorPath = (it) => join(dirname(it.src), `.${it.name}.error.json`);
+
+function recordItemError(it, error) {
+  try {
+    writeFileSync(itemErrorPath(it), `${JSON.stringify({ at: new Date().toISOString(), error })}\n`);
+  } catch {}
+}
+
+function clearItemError(it) {
+  rmSync(itemErrorPath(it), { force: true });
+}
 
 function recordError(commonDir, error) {
   try {
@@ -665,64 +677,90 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick
   try {
     prepareDocsIntegration(I, NON_INTERACTIVE_CLONE, { create: !quick });
     const items = setAsideNonRuns(ctx.commonDir, [...interimItems(ctx.commonDir), ...(own ? [own] : [])], warnings);
-    let placed = [];
+    const opts = { commitTimeoutMs: quick ? (seams.commitTimeoutMs ?? UNATTENDED_COMMIT_MS) : 0 };
+    const note = (lines) => {
+      for (const n of lines) if (!warnings.includes(n)) warnings.push(n);
+    };
+    const publish = (it) => {
+      let placed = null;
+      let notes = [];
+      const out = commitAndPush(ctx, cfg, I, lock.raw, () => {
+        guardPath(I.docs, cfg.runsArchive);
+        notes = [];
+        placed = placeRun(I, cfg, it, notes);
+        const j = ensureJournal(I, cfg);
+        return [...placed.files, ...(j ? [j] : [])];
+      }, () => `docs(runs): archive ${it.slug}`, seams, opts);
+      note(notes);
+      if (out.changed) Object.assign(result, { changed: true, pushed: true, commit: out.commit });
+      else result.commit ??= out.commit;
+      return placed;
+    };
+    const ownItem = items.find((it) => !it.interim);
+    if (ownItem) {
+      const p = publish(ownItem);
+      writeManifest(ownItem.src, p.hashes, warnings);
+      result.path = p.rel;
+      result.status = p.status;
+    }
+    const heldBack = [];
+    const block = (it, why) => {
+      const msg = `run ${it.name} of ${it.branch} waits in ${it.src}: ${why}`;
+      warnings.push(msg);
+      heldBack.push(msg);
+      recordItemError(it, why);
+    };
+    for (const it of items.filter((x) => x.interim)) {
+      let p;
+      try {
+        resetDocs(I);
+        p = publish(it);
+      } catch (e) {
+        if (e instanceof StepFailed && e.message === LOCK_LOST) throw e;
+        if (!stillHeld(ctx.commonDir, lock.raw)) throw new StepFailed("docs-push", LOCK_LOST);
+        safeReset(I, e);
+        block(it, e?.message ?? String(e));
+        continue;
+      }
+      if (inode(it.src) !== it.ino) {
+        block(it, "it was preserved again during the archive; kept for the next archive");
+        continue;
+      }
+      if (!keepFiles(ctx.commonDir, it, p.kept, warnings)) {
+        block(it, "its files could not be saved to runs-kept");
+        continue;
+      }
+      recordInWorktree(it, p.hashes, warnings);
+      if (inode(it.src) !== it.ino) {
+        block(it, "it was preserved again during the archive");
+        continue;
+      }
+      removeCopy(it.src);
+      clearItemError(it);
+      result.drained.push({ branch: it.branch, run: it.name, path: p.rel, status: p.status });
+    }
     let flips = [];
     let journal = null;
-    let blocked = [];
-    const write = () => {
-      guardPath(I.docs, cfg.runsArchive);
-      const notes = [];
-      placed = [];
-      blocked = [];
-      for (const it of items) {
-        try {
-          placed.push({ it, ...placeRun(I, cfg, it, notes) });
-        } catch (e) {
-          if (!it.interim) throw e;
-          blocked.push(`run ${it.name} of ${it.branch} waits in ${it.src}: ${e.message}`);
-        }
-      }
-      flips = pendingFlips(ctx, I, cfg, new Set(placed.map((p) => p.rel)));
-      journal = ensureJournal(I, cfg);
-      for (const n of [...notes, ...blocked]) if (!warnings.includes(n)) warnings.push(n);
-      return [...placed.flatMap((p) => p.files), ...flips.map((f) => f.rel), ...(journal ? [journal] : [])];
-    };
-    const message = () => {
-      const parts = [];
-      if (placed.length) parts.push(`archive ${summary([...new Set(placed.map((p) => p.it.slug))])}`);
-      if (flips.length) parts.push(`mark ${summary(flips.map((f) => `${f.slug} ${f.status}`))}`);
-      if (!parts.length && journal) parts.push("add the run journal note");
-      return `docs(runs): ${parts.join("; ")}`;
-    };
-    const out = commitAndPush(ctx, cfg, I, lock.raw, write, message, seams, { commitTimeoutMs: quick ? (seams.commitTimeoutMs ?? UNATTENDED_COMMIT_MS) : 0 });
-    result.changed = out.changed;
-    result.pushed = out.changed;
-    result.commit = out.commit;
-    const heldBack = [...blocked];
-    for (const p of placed) {
-      if (p.it.interim) {
-        if (inode(p.it.src) !== p.it.ino) {
-          const why = `run ${p.it.name} of ${p.it.branch} was preserved again during the archive; kept for the next archive`;
-          warnings.push(why);
-          heldBack.push(why);
-          continue;
-        }
-        if (!keepFiles(ctx.commonDir, p.it, p.kept, warnings)) {
-          heldBack.push(`run ${p.it.name} of ${p.it.branch}: its files could not be saved to runs-kept`);
-          continue;
-        }
-        recordInWorktree(p.it, p.hashes, warnings);
-        if (inode(p.it.src) !== p.it.ino) {
-          heldBack.push(`run ${p.it.name} of ${p.it.branch} was preserved again during the archive`);
-          continue;
-        }
-        removeCopy(p.it.src);
-        result.drained.push({ branch: p.it.branch, run: p.it.name, path: p.rel, status: p.status });
-      } else {
-        writeManifest(p.it.src, p.hashes, warnings);
-        result.path = p.rel;
-        result.status = p.status;
-      }
+    try {
+      resetDocs(I);
+      const out = commitAndPush(ctx, cfg, I, lock.raw, () => {
+        guardPath(I.docs, cfg.runsArchive);
+        flips = pendingFlips(ctx, I, cfg, new Set());
+        journal = ensureJournal(I, cfg);
+        return [...flips.map((f) => f.rel), ...(journal ? [journal] : [])];
+      }, () => {
+        const parts = [];
+        if (flips.length) parts.push(`mark ${summary(flips.map((f) => `${f.slug} ${f.status}`))}`);
+        if (journal) parts.push("add the run journal note");
+        return `docs(runs): ${parts.join("; ")}`;
+      }, seams, opts);
+      if (out.changed) Object.assign(result, { changed: true, pushed: true, commit: out.commit });
+    } catch (e) {
+      if (e instanceof ArchiveRefused || (e instanceof StepFailed && e.message === LOCK_LOST) || (!ownItem && !result.drained.length && !heldBack.length)) throw e;
+      safeReset(I, e);
+      const msg = `run status flips and the journal note were not published: ${e?.message ?? e}`;
+      warnings.push(msg);
+      heldBack.push(msg);
     }
     if (slug !== null && result.path === null) {
       const hit = result.drained.find((d) => d.run === slug);
