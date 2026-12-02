@@ -342,7 +342,9 @@ branches answer **Later** here: the PRs still wait for review.
 
 ### Land the first branch
 
-After the PR is approved, from the main checkout:
+After the PR is approved, from the main checkout. `land` checks neither review nor CI, and it
+pushes straight to `develop` and to the docs `main`, so you need direct push rights to both (see
+[How it works](WORKFLOW.md#6-docs-repo-and-parallel-worktrees-opt-in)):
 
 ```
 /sdlc:land status

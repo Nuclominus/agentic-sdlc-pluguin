@@ -152,8 +152,9 @@ runs inside the docs submodule, but never escapes into an outer repo that merely
   push succeeded on the server but `docs-pushed` was never persisted. A failed fetch refuses as
   "cannot verify". Abandoning there would leave docs on main describing code that never lands.
 - `abandon` also deletes `refs/sdlc/land/<key>` in the integration docs repo if present.
-- An adopted worktree is never removed by either verb (R36): a warning names it, and `cleanup`
-  keeps the code branch while it is still checked out there.
+- An adopted worktree (`setup --adopt`) is never removed by `abandon`, `cleanup` or `land`'s own
+  cleanup (R36): a warning names it, and the code branch is kept while it is still checked out
+  there.
 - `cleanup` needs `landed`, fetches, and refuses unless the branch is an ancestor of
   `<remote>/<base>` (nothing removed). It also refuses (R39, R41, no override flag, state stays
   `landed`) while a non-adopted worktree holds work that removal would destroy: uncommitted code

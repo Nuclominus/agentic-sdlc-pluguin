@@ -304,6 +304,19 @@ Nothing here applies until `docs_repo` is set in `.sdlc/sdlc.local.yaml` (keys a
 `tools/land/cli.mjs`, owns the lifecycle; `/sdlc:land` is its front end. A worked example is in the
 [Walkthrough](WALKTHROUGH.md#parallel-tasks-with-a-docs-repo).
 
+**Before the first `setup`:**
+
+- **Direct push rights.** `land` pushes its merges straight to `<remote>/<base_branch>` and to the
+  docs repo's main branch, and every run archive pushes straight to docs main; no PR is merged. A
+  base branch that requires a pull request rejects the code push after the docs push has landed:
+  the branch sticks at `failed@docs-pushed` (doctor: `docs-without-code`), every other `land` is
+  refused and `abandon` is closed. `land` checks neither review nor CI, so landing only after
+  approval is your discipline. Protected-branch and PR-merge setups need the PR/hybrid landing
+  mode, which is not built yet (backlog K3-a).
+- **Committed ignore lines.** `/.worktrees/` (or your `worktrees_dir`) and `/docs/plans/` must be in
+  `.gitignore` on the base branch, committed and pushed: task worktrees are created from
+  `<remote>/<base_branch>`, and `setup` refuses while either path is not ignored.
+
 ```
 <project>/                          main checkout, never touched by land
   .worktrees/                       worktrees_dir, must be git-ignored
@@ -334,7 +347,9 @@ Nothing here applies until `docs_repo` is set in `.sdlc/sdlc.local.yaml` (keys a
 5. **Land or abandon,** at any later time: `/sdlc:land <branch>` or `/sdlc:land abandon <branch>`.
    A later run on the same branch is allowed until landing starts and returns it to `in-progress`.
 6. **Clean up.** `land` removes the worktree and the branches itself unless `--keep`;
-   `/sdlc:land cleanup <branch>` does it later for a `landed` branch.
+   `/sdlc:land cleanup <branch>` does it later for a `landed` branch. A worktree taken over with
+   `setup --adopt` is never removed by `land`, `abandon` or `cleanup`, and its code branch is kept
+   while it is still checked out there.
 
 ```mermaid
 flowchart TD

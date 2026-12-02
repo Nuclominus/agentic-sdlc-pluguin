@@ -180,7 +180,13 @@ numbered D1-D36 and are condensed below.
 - Run records no longer depend on a merge outcome, so cost and AAR analysis sees failed and
   abandoned runs as well.
 - Every CLI verb supports `--json` and exits `0` ok, `1` refused or failed with a reason, `2` usage
-  error, `3` lock busy.
+  error; `land`, `abandon`, `cleanup` and `migrate-runs` exit `3` on a busy lock, while `archive`
+  defers and exits `0`.
+- `land` and every `archive` push straight to `<remote>/<base_branch>` and the docs main branch, so
+  the user needs direct push rights to both. A base branch that requires a pull request rejects the
+  code push after docs are on main: the branch sticks at `failed@docs-pushed`, doctor reports
+  `docs-without-code`, other lands are refused and abandon is closed. `land` checks neither review
+  nor CI. Protected-branch and PR-merge setups wait for the PR/hybrid landing mode (backlog K3-a).
 - `/sdlc:batch` stays untouched; its repair is a backlog item.
 - Legacy layouts (a `docs/plans` symlink into the docs repo) are blocked until migrated through
   `/sdlc:doctor`, by design never silently.

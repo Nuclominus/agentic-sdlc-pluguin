@@ -156,7 +156,10 @@ minor version; every skill this marketplace declares exists at that pin.
 - Claude Code (latest).
 - API Tier 2+ or Claude Max — a medium feature uses a large token volume; lower tiers may be throttled.
 - A Git repository for `document-writer` (PR creation).
-- Docs repo mode (`docs_repo`, opt-in): git 2.33.0 or newer; `/sdlc:doctor` checks it.
+- Docs repo mode (`docs_repo`, opt-in): git 2.33.0 or newer (`/sdlc:doctor` checks it), and direct
+  push rights to the code base branch and the docs repo's main branch: `land` and the run archive
+  push to them without a PR. A base branch that requires pull requests is not supported yet
+  (backlog K3-a).
 - **Android:** JDK + Gradle wrapper. Builds (`assembleDebug`) and instrumented tests are CI-deferred; in-pipeline verification is detekt + JVM unit tests + Kotlin compile-check.
 
 ---

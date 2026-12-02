@@ -231,6 +231,11 @@ The configuration rules:
   directory in the task worktree and must never sit inside the submodule.
 - `worktrees_dir` must be a relative path inside the repository, and must be git-ignored
   (add `.worktrees/` to `.gitignore`); `setup` refuses otherwise.
+- Commit and push both ignore lines (`/docs/plans/`, `/.worktrees/`) to the base branch before
+  the first `setup`: task worktrees are created from `<remote>/<base_branch>`.
+- `land` and the run archive push straight to `<remote>/<base_branch>` and the docs main branch,
+  so both need direct push rights; a base branch that requires pull requests is not supported yet
+  (backlog K3-a).
 - `runs_archive` must be a relative, ref-safe path inside the docs repo (no `..`, no segment
   starting with `-`); otherwise docs_repo is disabled with a warning.
 - An explicit `base_branch`, `main_branch` or `remote` always wins over the derived default.

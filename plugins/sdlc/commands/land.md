@@ -96,7 +96,8 @@ a yes; add `--apply` yourself only then, and pass `--from` only when the user ty
   and its next step.
 - `2` usage error: show the usage line (under `--json` it comes back in `error`).
 - `3` lock busy: read `holder.branch`, `holder.pid`, `holder.host`, `holder.started_at` from the
-  JSON, show them, and suggest `--wait <sec>`.
+  JSON and show them. For `land` and `migrate-runs`, suggest `--wait <sec>`; `abandon` and
+  `cleanup` take no `--wait`, so suggest running them again once the holder is done.
 
 ## Non-interactive sessions
 
