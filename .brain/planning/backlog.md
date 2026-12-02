@@ -335,7 +335,9 @@ follow-ups"). None loses data; each fails safe.
   local copy over a teammate's edit (both versions survive in history and `runs-kept`). A teammate's
   `run.md` body is dropped when the generated markers were deleted. Stashed directories with dot or
   non-slug names are never drained or counted. A crash between keeping files and removing a copy
-  re-keeps them as `name.2`. A narrow stash/remove race exists on the deferral path.
+  re-keeps them as `name.2`. A narrow stash/remove race exists on the deferral path. Two runs on
+  different branches with the same slug that start in the same second are treated as one run (the
+  identity could also include the branch; found while fixing the test flake in #295).
 - **Cosmetics and reads.** `archived at …` printed when only waiting runs drained; a journal-only
   change committed under `archive <slug>`; flips rewrite a CRLF `run.md` to LF. Reading the local
   run follows a symlinked `_note.md` / `_telemetry.json`; `archive-read` does not normalise CRLF
