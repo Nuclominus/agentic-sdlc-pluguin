@@ -331,3 +331,13 @@ test("agents report counts; the orchestrator owns thresholds and round limits (A
     assert.match(t, /AC: total=N covered=N waived=N uncovered=N/, `${a} returns the AC count line`);
   }
 });
+
+test("WONT_FIX is offered only where something consumes it: review-loop rounds (#288 review)", () => {
+  const dev = readFileSync(join(REPO, "plugins/sdlc/agents/developer.md"), "utf8");
+  assert.match(dev, /`WONT_FIX` only in a review-loop round/, "developer.md scopes WONT_FIX to review rounds");
+  assert.match(dev, /test, qa or security round[^]*under `BLOCKERS`/, "elsewhere a disagreement is a blocker");
+  const text = readFileSync(join(REPO, "plugins/sdlc/skills/pipeline-orchestrator/SKILL.md"), "utf8");
+  assert.match(text, /--max-rounds \{loop\.max_rounds\}/, "a custom loop phase passes its own limit");
+  assert.match(text, /`repeat`[^]{0,240}first\s+unread round/, "an unread round is redone once");
+  assert.match(text, /--answer update-ac\|accept\|continue\|abort/, "a stalled qa ask keeps the AC choices");
+});

@@ -133,35 +133,46 @@ act on it.
      `qa.max_rounds` knob.
 3. **The stall rule, read literally.** Round *k* stalls when its blocking count is greater than or
    equal to round *k−1*'s. The count must strictly fall across every pair of consecutive rounds.
-4. **An unread round never passes.** When the count line is missing, the decision is `unread`,
-   which escalates per `on_cap`. The round neither advances nor loops.
+4. **An unread round never passes.** When the count line is missing, the phase is redone once
+   (`repeat`), which recovers a summary that dropped its line. A second unread round in a row is
+   `unread` and escalates per `on_cap`. The round never advances and never loops to development.
 5. **A review round that skipped a MANDATORY skill is redone.** A clean count with such a blocker
    (`--blocked`) returns `repeat`: the reviewer runs again, with no development round in between.
+   A `repeat` round is not a judged round for the stall rule: the next round is compared with the
+   last round that was judged.
 6. **Escalation.** `cap`, `stall` and `unread` resolve `on_cap` as follows:
    - `continue` advances and records the open findings;
    - `abort` stops with `aborted_at_phase`;
    - `ask` offers continue or abort, and becomes `abort` in a headless run.
    QA `on_findings: ask` offers three choices, each recorded with `--answer`: `fix`, `update-ac`
-   (the accepted AC mutation, with its new wording) and `accept` (a known issue for the PR).
-7. **The security loop runs at the gate.** Under `mode: loop`, the gate that follows `security` is
+   (the accepted AC mutation, with its new wording) and `accept` (a known issue for the PR). A QA
+   round that then caps or stalls still offers `update-ac` and `accept`, besides continue or abort.
+7. **Limits.** A loop phase not named `review` passes its own `loop.max_rounds` to the command
+   (`--max-rounds`), because `policy_values` holds only the review phase's limit.
+8. **The security loop runs at the gate.** Under `mode: loop`, the gate that follows `security` is
    judged by the command. Each `return` runs the gated remediation, then `security` again on its
    own, outside the parallel group it first ran in. The gate's `min_severity` is the remediation
    threshold, and it is written into the security and remediation prompts.
-8. **Delta review.** On each `return`, a review records a git tree of the working tree, built
-   through a private copy of the index so the user's staging area is untouched. From round 2,
+9. **Delta review.** On each `return`, a review records a git tree of the working tree, built
+   through a private copy of the index so the user's staging area is untouched. The tree leaves out
+   `docs/plans` and untracked files over 5 MB, so build and data artifacts are never hashed into
+   the object store. Only a tree id read back from `_loops.json` ever reaches `git diff`. From round 2,
    `run/cli.mjs delta` hands the reviewer:
    - a copy of the previous round's report;
    - the fix diff, excluding `docs/plans`;
    - every `WONT_FIX: <finding> — <reason>` line the developer returned.
    The reviewer withdraws each such finding (it then counts in `withdrawn`, not in its severity,
-   and is listed in the PR) or raises it again.
-9. **Agents report; the orchestrator decides.**
+   and is listed in the PR) or raises it again. `WONT_FIX` exists only in review-loop rounds; in a
+   test, qa or security round nobody can withdraw a finding, so the developer reports a
+   disagreement under `BLOCKERS`.
+10. **Agents report; the orchestrator decides.**
    - `reviewer.md` loses its approval rule, its 3-round cap and `REVIEW_STATUS`. It keeps the
      severity definitions and returns `FINDINGS: critical important suggestion withdrawn`.
    - `tester.md` and `qa-engineer.md` keep only the 3-attempt cap on fixing a test's own code.
    - `qa-engineer` gains an `AC:` line.
-10. **`standard` behaves as before.**
+11. **`standard` behaves as before.**
     - Review blocks on Critical and Important for the recipe's rounds, then asks: the old pause.
+      A headless run cannot be asked, so it aborts there with the round recorded.
     - Test, gate-mode security and QA only record.
     - The resolver's "not enforced yet" warning is gone, because every knob is now enforced.
     - `security.mode: loop` on a recipe with no gate after `security` is warned about and ignored.

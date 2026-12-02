@@ -1,5 +1,5 @@
 // Policy loops (ADR-0045) are judged here from count lines, never from an agent's verdict prose.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -11,6 +11,9 @@ export const ANSWERS = {
   qa: ["fix", "update-ac", "accept", "abort"],
 };
 export const LOOPS_FILE = "_loops.json";
+const TREE_ID = /^[0-9a-f]{40,64}$/;
+const SNAPSHOT_MAX_FILE_BYTES = 5 * 1024 * 1024;
+const QA_ESCALATION_ANSWERS = ["update-ac", "accept", "continue", "abort"];
 
 const LINES = {
   FINDINGS: ["critical", "important", "suggestion"],
@@ -82,7 +85,8 @@ export function blockingCount(kind, counts, values) {
   }
 }
 
-export function maxRoundsFor(kind, values) {
+export function maxRoundsFor(kind, values, override = null) {
+  if (override != null) return override;
   if (kind === "review") return values.review.max_rounds;
   if (kind === "security") return values.security.max_rounds;
   return values.test.max_rounds;
@@ -97,8 +101,8 @@ export function capAction(onCap, headless) {
   return onCap === "ask" && headless ? "abort" : onCap;
 }
 
-export function decide({ kind, round, blocking, previous = null, values, headless = false, blocked = false }) {
-  const maxRounds = maxRoundsFor(kind, values);
+export function decide({ kind, round, blocking, previous = null, values, headless = false, blocked = false, maxRounds: override = null, retriedUnread = false }) {
+  const maxRounds = maxRoundsFor(kind, values, override);
   const escalate = (decision, reason) => ({ decision, action: capAction(values.global.on_cap, headless), max_rounds: maxRounds, reason });
 
   if (kind === "test" && !values.test.require) {
@@ -116,7 +120,12 @@ export function decide({ kind, round, blocking, previous = null, values, headles
   if (kind === "qa" && values.qa.on_findings === "record") {
     return { decision: "advance", action: null, max_rounds: maxRounds, reason: "qa.on_findings is record — findings recorded, run continues" };
   }
-  if (blocking == null) return escalate("unread", `no parsable ${KIND_LINES[kind].join("/")} line — the round cannot be judged`);
+  if (blocking == null) {
+    const why = `no parsable ${KIND_LINES[kind].join("/")} line`;
+    // One redo recovers a format slip; a second unread round is not a slip.
+    if (!retriedUnread && round < maxRounds) return { decision: "repeat", action: null, max_rounds: maxRounds, reason: `${why} — the round is redone once` };
+    return escalate("unread", `${why} — the round cannot be judged`);
+  }
   if (values.global.stall_detection && isStall(previous, blocking)) {
     return escalate("stall", `blocking count ${previous} → ${blocking} did not strictly decrease`);
   }
@@ -154,28 +163,40 @@ export function readRunPolicyValues(checkpointDir) {
 export function snapshotTree(cwd) {
   const tmp = mkdtempSync(join(tmpdir(), "sdlc-snap-"));
   try {
-    const git = (args, env) => execFileSync("git", args, { cwd, env: { ...process.env, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    const real = git(["rev-parse", "--git-path", "index"]);
+    const git = (args, env = {}, input = undefined) => execFileSync("git", args,
+      { cwd, env: { ...process.env, ...env }, encoding: "utf8", input, stdio: [input == null ? "ignore" : "pipe", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+    const real = git(["rev-parse", "--git-path", "index"]).trim();
     const index = join(tmp, "index");
     const realAbs = isAbsolute(real) ? real : join(cwd, real);
     if (existsSync(realAbs)) copyFileSync(realAbs, index);
-    git(["add", "-A", "--", "."], { GIT_INDEX_FILE: index });
-    return git(["write-tree"], { GIT_INDEX_FILE: index }) || null;
+    const env = { GIT_INDEX_FILE: index };
+    const scope = ["--", ".", ":(exclude)docs/plans"];
+    git(["add", "-u", ...scope], env);
+    git(["rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", "docs/plans"], env);
+    // An untracked file this large is a build or data artifact, and hashing it would bloat the object store.
+    const untracked = git(["ls-files", "--others", "--exclude-standard", "-z", ...scope]).split("\0")
+      .filter((f) => f && statSync(join(cwd, f)).size <= SNAPSHOT_MAX_FILE_BYTES);
+    if (untracked.length) git(["add", "--pathspec-from-file=-", "--pathspec-file-nul"], env, untracked.join("\0"));
+    return git(["write-tree"], env).trim() || null;
   } catch { return null; }
   finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
 // The round number comes from disk, so a resumed run continues the count instead of restarting it.
-export function recordRound({ checkpointDir, phase, kind = phase, summary, headless = false, blocked = false, cwd = process.cwd(), now = Date.now(), snapshot = snapshotTree }) {
+export function recordRound({ checkpointDir, phase, kind = phase, summary, headless = false, blocked = false, maxRounds = null, cwd = process.cwd(), now = Date.now(), snapshot = snapshotTree }) {
   if (!KINDS.includes(kind)) throw new Error(`unknown loop kind '${kind}' (expected ${KINDS.join(" | ")})`);
+  if (maxRounds != null && (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > 10)) throw new Error(`max_rounds must be an integer 1–10 (got ${maxRounds})`);
   const policy = readRunPolicyValues(checkpointDir);
   const loops = readLoops(checkpointDir);
   const mine = loops.rounds.filter((r) => r.phase === phase);
   const round = mine.length + 1;
-  const previous = mine.length ? mine[mine.length - 1].blocking : null;
+  const judged = mine.filter((r) => r.decision !== "repeat");
+  const previous = judged.length ? judged[judged.length - 1].blocking : null;
+  const last = mine[mine.length - 1];
+  const retriedUnread = last?.decision === "repeat" && last.blocking == null;
   const { counts, missing } = parseCounts(kind, summary);
   const blocking = blockingCount(kind, counts, policy.values);
-  const verdict = decide({ kind, round, blocking, previous, values: policy.values, headless, blocked });
+  const verdict = decide({ kind, round, blocking, previous, values: policy.values, headless, blocked, maxRounds, retriedUnread });
   const entry = {
     phase, kind, round, max_rounds: verdict.max_rounds, counts, blocking, ...(blocked ? { blocked } : {}),
     decision: verdict.decision, action: verdict.action, reason: verdict.reason,
@@ -194,8 +215,9 @@ export function recordAnswer({ checkpointDir, phase, answer, note = null }) {
   const idx = loops.rounds.findLastIndex((r) => r.phase === phase);
   if (idx < 0) throw new Error(`no recorded round for phase '${phase}'`);
   const last = loops.rounds[idx];
-  const allowed = last.decision === "ask" ? ANSWERS.qa : ANSWERS.cap;
   if (!["cap", "stall", "unread", "ask"].includes(last.decision)) throw new Error(`round ${last.round} of '${phase}' decided '${last.decision}' — nothing to answer`);
+  const qaAsks = last.kind === "qa" && readRunPolicyValues(checkpointDir).values.qa.on_findings === "ask";
+  const allowed = last.decision === "ask" ? ANSWERS.qa : qaAsks ? QA_ESCALATION_ANSWERS : ANSWERS.cap;
   if (!allowed.includes(answer)) throw new Error(`answer '${answer}' is not one of ${allowed.join(" | ")}`);
   const rounds = loops.rounds.slice();
   rounds[idx] = { ...last, answer, ...(note ? { note } : {}) };
@@ -214,10 +236,12 @@ export function prepareDelta({ checkpointDir, phase, report, cwd = process.cwd()
     copyFileSync(report, previousFindings);
   }
   let fixDiff = null;
-  const after = last.snapshot ? snapshot(cwd) : null;
-  if (last.snapshot && after) {
+  // _loops.json is an editable file, so only a tree id may reach git as a revision.
+  const before = TREE_ID.test(last.snapshot ?? "") ? last.snapshot : null;
+  const after = before ? snapshot(cwd) : null;
+  if (before && TREE_ID.test(after ?? "")) {
     try {
-      const diff = execFileSync("git", ["diff", last.snapshot, after, "--", ".", ":(exclude)docs/plans"],
+      const diff = execFileSync("git", ["diff", "--end-of-options", before, after, "--", ".", ":(exclude)docs/plans"],
         { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
       fixDiff = join(checkpointDir, `${phase}-round-${next}.diff`);
       writeFileSync(fixDiff, diff);

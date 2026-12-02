@@ -643,11 +643,13 @@ For a phase carrying `loop: {return_to, max_rounds}` (e.g. a review phase that b
    context — that line, not `loop_findings` (which only the `return_to` phase receives), is how
    the loop phase knows it is on a later round.
 2. Judge the round per 3-judge (`--phase {loop_phase}`, `--summary` = the agent's `FINDINGS:`
-   line; add `--kind review` when the loop phase is not named `review`, and `--blocked` when 3d-2b
-   found a MANDATORY skill named in its `BLOCKERS`) and act on its `decision`:
+   line; when the loop phase is not named `review`, add `--kind review --max-rounds {loop.max_rounds}`
+   with that phase's own resolved limit; add `--blocked` when 3d-2b found a MANDATORY skill named in
+   its `BLOCKERS`) and act on its `decision`:
    - **`advance`** → loop satisfied; advance to the next phase.
-   - **`repeat`** → the count was clean but the round skipped a MANDATORY skill: re-dispatch the
-     loop phase itself (no development round, no 3-delta); `round += 1`; repeat from step 2.
+   - **`repeat`** → the round cannot stand (a clean count that skipped a MANDATORY skill, or a first
+     unread round): re-dispatch the loop phase itself (no development round, no 3-delta);
+     `round += 1`; repeat from step 2.
    - **`cap` / `stall` / `unread`** → 3-escalate.
    - **`return`** → re-dispatch the
      `return_to` phase — running its FULL 3a-3e path exactly as a first-time dispatch would,
@@ -718,7 +720,10 @@ Decisions:
 - **`advance`** — move on. Under `standard` every `test` and `qa` round advances: the policy sets
   no `test.require` and `qa.on_findings` is `record`, so the round is only recorded.
 - **`return`** — loop back per the table.
-- **`repeat`** — only from a review round passed `--blocked` (3-loop step 2).
+- **`repeat`** — redo the round: re-dispatch the same phase (alone, never its parallel group) and
+  judge it again, with no development round in between. It comes from a clean review round passed
+  `--blocked`, or from a first unread round of any judged phase — one redo recovers a summary that
+  dropped its count line; a second unread round in a row escalates as `unread`.
 - **`ask`** — only from `qa` under `qa.on_findings: ask` → 3-qa-ask.
 - **`cap`, `stall`, `unread`** → 3-escalate.
 
@@ -734,7 +739,11 @@ applies to this run — a headless run has no one to ask, so `ask` arrives as `a
 - **`ask`** — `AskUserQuestion` with the reason and two options: **Continue** (the findings stay
   open) and **Abort the run**. Record the answer with
   `node "${CLAUDE_PLUGIN_ROOT}/tools/run/cli.mjs" loop {task_slug} --phase {phase} --answer continue|abort`,
-  then act as the matching bullet above.
+  then act as the matching bullet above. **Exception — `qa` under `qa.on_findings: ask`:** a capped
+  or stalled QA round keeps 3-qa-ask's non-fix choices, because an acceptance criterion that cannot
+  be met may be the one that is wrong. Offer **Update the acceptance criterion**, **Accept as a
+  known issue**, **Continue** and **Abort the run**, and record the answer with
+  `--answer update-ac|accept|continue|abort` (a `--note` as in 3-qa-ask for the first two).
 
 This replaces the old pause at `max_rounds` and the non-blocking continue after an agent's
 3-attempt cap: both are now a policy decision, made the same way for every judged phase.

@@ -155,9 +155,11 @@ test("decide: on_cap continue and abort pass straight through", () => {
   }
 });
 
-test("decide: an unread round escalates per on_cap instead of passing or looping", () => {
-  const u = decide({ kind: "review", round: 1, blocking: null, values: STANDARD });
+test("decide: an unread round is redone once, then escalates per on_cap instead of passing or looping", () => {
+  assert.equal(decide({ kind: "review", round: 1, blocking: null, values: STANDARD }).decision, "repeat");
+  const u = decide({ kind: "review", round: 2, blocking: null, values: STANDARD, retriedUnread: true });
   assert.deepEqual([u.decision, u.action], ["unread", "ask"]);
+  assert.equal(decide({ kind: "review", round: 3, blocking: null, values: STANDARD }).decision, "unread", "no redo past the cap");
 });
 
 test("decide: a clean review round that skipped a MANDATORY skill is redone, never advanced", () => {
@@ -374,5 +376,92 @@ test("cli loop reads SDLC_NONINTERACTIVE itself, so a headless ask comes back ab
     const d = run({}, "delta", dir, "--phase", "qa", "--report", "nope.md", "--json");
     assert.equal(JSON.parse(d.stdout).ok, true);
     assert.ok(existsSync(join(dir, ".checkpoint", "_loops.json")));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------- review fixes (#288)
+
+test("the round after a repeat is compared with the last judged round, not the repeat's 0", () => {
+  const dir = runDir();
+  try {
+    recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=0 important=3 suggestion=0", snapshot: noSnap });
+    const r2 = recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=0 important=0 suggestion=0", blocked: true, snapshot: noSnap });
+    assert.equal(r2.decision, "repeat");
+    const r3 = recordRound({ checkpointDir: cp(dir), phase: "review", summary: "FINDINGS: critical=0 important=0 suggestion=1", snapshot: noSnap });
+    assert.equal(r3.decision, "return", "3 → 1 is progress, not a stall");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a loop phase not named review is capped by its own max_rounds", () => {
+  const dir = runDir({ values: STANDARD });
+  try {
+    const s = "FINDINGS: critical=1 important=0 suggestion=0";
+    for (let i = 1; i <= 3; i++) {
+      const r = recordRound({ checkpointDir: cp(dir), phase: "iterate", kind: "review", summary: s, maxRounds: 5, snapshot: noSnap });
+      assert.deepEqual([r.round, r.max_rounds, r.decision], [i, 5, "return"]);
+    }
+    assert.throws(() => recordRound({ checkpointDir: cp(dir), phase: "iterate", kind: "review", summary: s, maxRounds: 0, snapshot: noSnap }), /max_rounds must be an integer 1–10/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("cli loop takes --max-rounds for a custom loop phase", () => {
+  const dir = runDir({ values: STANDARD });
+  try {
+    const r = spawnSync(process.execPath, [CLI, "loop", dir, "--phase", "iterate", "--kind", "review", "--max-rounds", "5",
+      "--summary", "FINDINGS: critical=1 important=0 suggestion=0", "--json"], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).max_rounds, 5);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("prepareDelta never hands git a snapshot that is not a tree id", () => {
+  const dir = runDir();
+  try {
+    writeFileSync(join(cp(dir), "_loops.json"), JSON.stringify({ policy: "goal", rounds: [
+      { phase: "review", round: 1, decision: "return", snapshot: `--output=${join(dir, "pwned")}` }] }));
+    let called = false;
+    const d = prepareDelta({ checkpointDir: cp(dir), phase: "review", report: null, cwd: dir, snapshot: () => { called = true; return "a".repeat(40); } });
+    assert.equal(d.fix_diff, null);
+    assert.equal(called, false);
+    assert.equal(existsSync(join(dir, "pwned")), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("snapshotTree leaves out docs/plans and untracked files too large to be source", () => {
+  const { root, git } = gitRepo();
+  try {
+    mkdirSync(join(root, "docs", "plans", "x"), { recursive: true });
+    writeFileSync(join(root, "docs", "plans", "x", "02-development.md"), "report\n");
+    writeFileSync(join(root, "small.txt"), "small\n");
+    writeFileSync(join(root, "huge.bin"), Buffer.alloc(6 * 1024 * 1024));
+    writeFileSync(join(root, "a.txt"), "changed\n");
+    const names = git("ls-tree", "-r", "--name-only", snapshotTree(root)).split("\n");
+    assert.ok(names.includes("small.txt"));
+    assert.ok(names.includes("a.txt"));
+    assert.ok(!names.includes("huge.bin"), "an untracked file over the size limit is not hashed");
+    assert.ok(!names.some((n) => n.startsWith("docs/plans/")), "run artifacts are not part of the reviewed tree");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an unread round is redone once before it escalates", () => {
+  const dir = runDir({ values: STANDARD });
+  try {
+    const r1 = recordRound({ checkpointDir: cp(dir), phase: "review", summary: "Findings - none", headless: true, snapshot: noSnap });
+    assert.deepEqual([r1.decision, r1.action], ["repeat", null]);
+    const r2 = recordRound({ checkpointDir: cp(dir), phase: "review", summary: "still no line", headless: true, snapshot: noSnap });
+    assert.deepEqual([r2.decision, r2.action], ["unread", "abort"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a qa round that stalls or caps under on_findings: ask still accepts update-ac and accept", () => {
+  const dir = runDir();
+  try {
+    const s = "TESTS: added=1 passing=0 failing=0 skipped=0 AC: total=2 covered=1 waived=0 uncovered=1";
+    recordRound({ checkpointDir: cp(dir), phase: "qa", summary: s });
+    recordAnswer({ checkpointDir: cp(dir), phase: "qa", answer: "fix" });
+    const r2 = recordRound({ checkpointDir: cp(dir), phase: "qa", summary: s });
+    assert.equal(r2.decision, "stall");
+    assert.equal(recordAnswer({ checkpointDir: cp(dir), phase: "qa", answer: "update-ac", note: "AC-2: offline only" }).answer, "update-ac");
+    assert.throws(() => recordAnswer({ checkpointDir: cp(dir), phase: "qa", answer: "fix" }), /not one of/, "no rounds left to fix in");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

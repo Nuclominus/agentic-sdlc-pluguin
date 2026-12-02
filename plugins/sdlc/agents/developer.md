@@ -77,9 +77,12 @@ When a review, test, qa or security round loops back to you, your per-call conte
 
 1. Read the findings from the report — every `MUST_FIX` item, not just the first (for a test, qa or
    security round, every failing test, uncovered criterion or finding it names).
-2. Address every finding. For one you are convinced is not a defect or should not be fixed in this
-   change, do not fix it: return a `WONT_FIX: <finding> — <reason>` line for it. The orchestrator
-   forwards it to the reviewer, who withdraws the finding or raises it again.
+2. Address every finding. Return `WONT_FIX` only in a review-loop round: for a review finding you
+   are convinced is not a defect or should not be fixed in this change, do not fix it and return a
+   `WONT_FIX: <finding> — <reason>` line. The orchestrator forwards it to the reviewer, who
+   withdraws the finding or raises it again. In a test, qa or security round nobody can withdraw a
+   finding, so a disagreement goes under `BLOCKERS` with its reason, where the run report and the PR
+   carry it.
 3. Re-verify (step 5–6) before handing back.
 4. Run the pre-handoff gate (step 7) again — this round's mandatory skills, invoked in this round.
 5. Return the compact summary; the orchestrator judges the next round. The round limit is the
@@ -123,5 +126,5 @@ FILES CREATED: [list of paths]
 FILES MODIFIED: [list of paths]
 DECISIONS: [3-5 bullets]
 BLOCKERS: [empty or up to 3 lines]
-WONT_FIX: <finding> — <reason>   (one line each, loop rounds only; omit when none)
+WONT_FIX: <finding> — <reason>   (one line each, review-loop rounds only; omit when none)
 ```

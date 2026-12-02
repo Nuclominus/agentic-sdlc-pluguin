@@ -89,8 +89,9 @@ Every knob is enforced. The orchestrator never decides a loop from an agent's ve
 each review, test, qa and (under `security.mode: loop`) security round it runs
 `tools/run/cli.mjs loop`, which compares the agent's count line (`FINDINGS:`, `TESTS:` + `AC:`,
 `ISSUES_FOUND:`) with the policy and answers advance, loop back, or escalate. A cap, a stall
-(`stall_detection`: the blocking count did not strictly fall from one round to the next) or an
-unreadable count line escalates per `on_cap`; a headless run turns `ask` into `abort`. Every round
+(`stall_detection`: the blocking count did not strictly fall from one round to the next) or a
+count line unreadable twice in a row escalates per `on_cap` (the first unreadable round is redone);
+a headless run turns `ask` into `abort`. Every round
 lands in `_telemetry.json` as `loop_rounds`, next to `policy`. A knob aimed at a phase this run
 does not include (absent from the recipe, removed by `skip_phases` or by a skip rule) is warned
 about and ignored.
