@@ -1,6 +1,6 @@
-import { existsSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { runGit } from "./git.mjs";
+import { existsSync, realpathSync, rmSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { runGit, NON_INTERACTIVE } from "./git.mjs";
 import { stateKey } from "./state.mjs";
 import { Refusal } from "./errors.mjs";
 
@@ -21,7 +21,7 @@ const real = (p) => {
   }
 };
 
-function isOurDetachedWorktree(I) {
+export function isOurDetachedWorktree(I) {
   const wl = runGit(["worktree", "list", "--porcelain"], { cwd: I.ctx.mainRoot });
   if (wl.code !== 0) return false;
   const target = real(I.int);
@@ -33,8 +33,8 @@ function isOurDetachedWorktree(I) {
 }
 const ok = (args, cwd) => runGit(args, { cwd }).code === 0;
 
-function git(step, args, cwd) {
-  const r = runGit(args, { cwd });
+function git(step, args, cwd, opts = {}) {
+  const r = runGit(args, { cwd, ...opts });
   if (r.code !== 0) throw new StepFailed(step, r.stderr || r.stdout || `git ${args[0]} failed`);
   return r.stdout;
 }
@@ -58,8 +58,8 @@ export function isAncestor(cwd, a, b) {
 
 export const hasCommit = (cwd, sha) => ok(["cat-file", "-e", `${sha}^{commit}`], cwd);
 
-export function fetchCode(I) {
-  git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.ctx.mainRoot);
+export function fetchCode(I, opts) {
+  git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.ctx.mainRoot, opts);
 }
 
 export function resetCode(I) {
@@ -68,27 +68,69 @@ export function resetCode(I) {
   git("integration", ["clean", "-fdx"], I.int);
 }
 
-export function fetchDocs(I) {
-  git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.docs);
+export function fetchDocs(I, opts) {
+  git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.docs, opts);
 }
 
-function resetDocs(I) {
+export function resetDocs(I) {
   runGit(["merge", "--abort"], { cwd: I.docs });
   git("integration", ["checkout", "--no-recurse-submodules", "--detach", "--force", I.docsMain], I.docs);
   git("integration", ["clean", "-fdx"], I.docs);
 }
 
-export function prepareIntegration(I) {
-  fetchCode(I);
-  if (!existsSync(I.int)) {
-    git("integration", ["-c", "submodule.recurse=false", "worktree", "add", "--force", "--detach", I.int, I.base], I.ctx.mainRoot);
-  } else if (!isOurDetachedWorktree(I)) {
+function addIntegration(I) {
+  git("integration", ["-c", "submodule.recurse=false", "worktree", "add", "--force", "--detach", I.int, I.base], I.ctx.mainRoot);
+}
+
+function refuseForeign(I) {
+  if (!isOurDetachedWorktree(I)) {
     throw new Refusal(`${I.int} exists but is not a detached worktree of this repository; move it away (land never resets or cleans it)`);
   }
+}
+
+function initDocs(I, opts) {
+  try {
+    git("integration", ["submodule", "update", "--init", "--", I.cfg.path], I.int, opts);
+  } catch (e) {
+    if (isOurDetachedWorktree(I) && real(I.docs).startsWith(real(I.int) + sep)) rmSync(I.docs, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+// A user's core.autocrlf=true would check run.md out with CRLF; the integration checkout is ours.
+function plainLineEndings(I) {
+  if (runGit(["config", "--local", "--get", "core.autocrlf"], { cwd: I.docs }).stdout === "false") return;
+  runGit(["config", "--local", "core.autocrlf", "false"], { cwd: I.docs });
+  runGit(["read-tree", "--empty"], { cwd: I.docs });
+}
+
+export function prepareIntegration(I, opts) {
+  fetchCode(I, opts);
+  if (!existsSync(I.int)) addIntegration(I);
+  else refuseForeign(I);
   if (isRepo(I.docs)) runGit(["merge", "--abort"], { cwd: I.docs });
   resetCode(I);
-  if (!isRepo(I.docs)) git("integration", ["submodule", "update", "--init", "--", I.cfg.path], I.int);
-  fetchDocs(I);
+  if (!isRepo(I.docs)) initDocs(I, opts);
+  plainLineEndings(I);
+  fetchDocs(I, opts);
+  resetDocs(I);
+}
+
+export const integrationReady = (I) => existsSync(I.int) && isRepo(I.docs);
+
+// The run archive touches only the docs checkout; the code side stays land's business.
+export function prepareDocsIntegration(I, opts, { create = true } = {}) {
+  if (!create && !integrationReady(I)) {
+    throw new StepFailed("integration", `${I.int} is not set up yet (land or an attended archive creates it)`);
+  }
+  if (!existsSync(I.int)) {
+    if (!ok(["rev-parse", "--verify", "-q", `${I.base}^{commit}`], I.ctx.mainRoot)) fetchCode(I, opts);
+    addIntegration(I);
+  } else refuseForeign(I);
+  if (isRepo(I.docs)) runGit(["merge", "--abort"], { cwd: I.docs });
+  else initDocs(I, opts);
+  plainLineEndings(I);
+  fetchDocs(I, opts?.unattended ? NON_INTERACTIVE : opts);
   resetDocs(I);
 }
 

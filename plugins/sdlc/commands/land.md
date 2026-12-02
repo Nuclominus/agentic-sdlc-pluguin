@@ -1,6 +1,6 @@
 ---
 description: Land, abandon or clean up a feature branch that keeps its docs in the docs repo submodule worktree; show per-branch status and handoff. Deterministic script, no LLM tokens.
-argument-hint: "[setup <branch>|status [<branch>]|abandon <branch>|cleanup <branch>|<branch>] [--json]"
+argument-hint: "[setup <branch>|status [<branch>]|abandon <branch>|cleanup <branch>|archive [<slug>]|migrate-runs [--from <dir>] [--apply]|<branch>] [--json]"
 ---
 
 # /sdlc:land
@@ -23,6 +23,8 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" <verb> …
 | `/sdlc:land status [<branch>] [--all] [--handoff]` | `status …` |
 | `/sdlc:land abandon <branch> [--keep-worktree] [--discard-docs] [--discard-changes]` | `abandon …`, then `status <branch> --handoff` |
 | `/sdlc:land cleanup <branch>` | `cleanup <branch>` after confirmation |
+| `/sdlc:land archive [<slug>] [--wait <sec>]` | `archive [<slug>] [--wait <sec>] --json` |
+| `/sdlc:land migrate-runs [--from <dir>] [--apply]` | `migrate-runs [--from <dir>]` (dry run), then `migrate-runs [--from <dir>] --apply --json` only after confirmation |
 | `/sdlc:land` (no arguments) | `status` (list form), then ask which branch |
 
 `mark` and `doctor` are not exposed as verbs (the orchestrator and `/sdlc:doctor` own them); the
@@ -60,11 +62,34 @@ names it.
 - After `abandon`, success or failure, show `status <branch> --handoff` again.
 - `cleanup` deletes branches: in an interactive session, confirm before running it.
 
+## Retrying the run archive
+
+A sealed run is archived on the docs repo's main branch by `finish` (ADR-0044 D32). When that
+cannot happen at once (the integration checkout is not set up yet, the merge lock is busy, the
+docs remote is unreachable), the run is stashed in the interim store under the git common dir and
+`/sdlc:doctor` reports it as `archive-pending`, with the last error. `archive` with no slug
+publishes every stashed run; `archive <slug>` also archives that sealed run of the current
+worktree. Both create the integration checkout when it is missing and wait up to `--wait` seconds
+(default 30) for the lock. Summarise the JSON: `path`, `drained`, `deferred` and every `warnings`
+entry. A refusal naming a `.gitignore` rule means the docs repo ignores the run archive: retrying
+cannot help until that rule is changed.
+
+## Migrating the legacy run layout
+
+`migrate-runs` moves run records kept inside the docs repo behind a committed `docs/plans` symlink
+into the run archive (ADR-0044 D36). Without `--apply` it is a dry run that lists every move and
+changes nothing: always run it first and show its output as-is. Then ask for confirmation, naming
+the three changes `--apply` makes: one pushed commit on the docs main branch (each run directory moved whole, plus its `run.md`),
+a local unpushed commit on the main checkout's current branch removing the `docs/plans` symlink, and
+a submodule checkout in place of each symlinked submodule in clean worktrees. Run `--apply` only on
+a yes; add `--apply` yourself only then, and pass `--from` only when the user typed it.
+
 ## Exit codes
 
 - `0` ok: for `land`, `abandon`, `cleanup` and `setup`, summarise the JSON for the user (`land`:
   its `steps` and final `stage`; `setup`: `worktree`, `docsPath`, `stage`; `abandon` and `cleanup`:
-  `stage`) and list every entry of `warnings` verbatim (a `cleanup refused:` warning from `land`
+  `stage`; `archive`: `path`, `drained`, `deferred`; `migrate-runs --apply`: `moves`, `commit`, `code_commit`, `worktrees.replaced` and
+  `worktrees.skipped`, plus every `errors` entry) and list every entry of `warnings` verbatim (a `cleanup refused:` warning from `land`
   appears only there). For `status`, show the output.
 - `1` refused or failed: show `error`. A land failure ends `error` with a `next:` line (if present,
   it is the next step); a refusal has none. The handoff shown afterwards carries the last failure
@@ -76,4 +101,4 @@ names it.
 ## Non-interactive sessions
 
 In a headless run or a subagent never block on a question. Print the exact commands this command
-would run, in order, and stop. Never pass `--discard-docs` or `--discard-changes`.
+would run, in order, and stop. Never pass `--discard-docs`, `--discard-changes` or `migrate-runs --apply`.

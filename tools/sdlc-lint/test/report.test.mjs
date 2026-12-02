@@ -1,9 +1,14 @@
-import { test } from "node:test";
+import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { mkdirSync, realpathSync, readFileSync, mkdtempSync, writeFileSync, existsSync, rmSync, symlinkSync, readdirSync, chmodSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { landHarness } from "./helpers/land-harness.mjs";
+import { writeSealedRun } from "./helpers/archived-runs.mjs";
+import { run as archiveVerb } from "../../../plugins/sdlc/tools/land/archive.mjs";
+import { publishArchiveDirs } from "./helpers/archived-runs.mjs";
 import { renderReport, renderReportFile } from "../lib/report.mjs";
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "report-basic");
@@ -384,4 +389,81 @@ test("an overhead priced without a run window is flagged; an anchored one is not
   assert.match(withOverhead({ source: "open-ended" }), /not run-windowed/);
   assert.doesNotMatch(withOverhead({ source: "anchor" }), /not run-windowed/);
   assert.doesNotMatch(withOverhead(null), /not run-windowed/, "pre-#240 telemetry carries no window");
+});
+
+describe("archived runs", () => {
+  const { fx, wtOf, setup } = landHarness();
+  const CLI = fileURLToPath(new URL("../../../plugins/sdlc/tools/report/cli.mjs", import.meta.url));
+
+  test("report <slug> renders an archived run when it is not under docs/plans", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "arch-1");
+    assert.equal((await archiveVerb(["arch-1"], { cwd: wtOf("feat/a"), json: false, verb: "archive" })).code, 0);
+    const r = spawnSync("node", [CLI, "report", "arch-1", "--json"], { cwd: fx.clone, encoding: "utf8" });
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.ok, true, r.stdout + r.stderr);
+    assert.ok(existsSync(out.html_path));
+    assert.equal(existsSync(join(fx.clone, "docs", "plans", "arch-1")), false);
+  });
+
+  test("an archived run renders to the same per-slug path every time", async () => {
+    await setup(["feat/a"]);
+    writeSealedRun(wtOf("feat/a"), "arch-2");
+    assert.equal((await archiveVerb(["arch-2"], { cwd: wtOf("feat/a"), json: false, verb: "archive" })).code, 0);
+    const go = () => JSON.parse(spawnSync("node", [CLI, "report", "arch-2", "--json"], { cwd: fx.clone, encoding: "utf8" }).stdout).html_path;
+    const a = go();
+    const b = go();
+    assert.equal(a, b);
+    assert.ok(a.startsWith(tmpdir()) || a.startsWith(realpathSync(tmpdir())));
+  });
+
+  for (const evil of ["..", ".", "a/../..", "../../x"]) {
+    test(`a hostile archived slug ${JSON.stringify(evil)} cannot escape the render dir`, async () => {
+      await setup(["feat/a"]);
+      publishArchiveDirs(fx, { "2026-11-30-evil": { slug: evil, started: "2026-11-30T10:00:00Z" } });
+      const tmp = join(fx.root, "scratch-tmp");
+      mkdirSync(tmp, { recursive: true });
+      const sentinel = join(tmp, "sentinel");
+      writeFileSync(sentinel, "x");
+      const r = spawnSync("node", [CLI, "report", evil, "--json"], { cwd: fx.clone, encoding: "utf8", env: { ...process.env, TMPDIR: tmp } });
+      const out = JSON.parse(r.stdout);
+      assert.equal(out.ok, true, r.stdout + r.stderr);
+      assert.ok(existsSync(sentinel));
+      assert.ok(existsSync(tmp));
+      assert.ok(out.html_path.startsWith(join(realpathSync(tmp), "sdlc-archived-run") + "/"), out.html_path);
+    });
+  }
+
+  const shared = (setupBase) => async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, { "2026-11-30-ln": { slug: "ln", started: "2026-11-30T10:00:00Z" } });
+    const tmp = join(fx.root, "shared-tmp");
+    mkdirSync(tmp, { recursive: true });
+    const base = join(tmp, "sdlc-archived-run");
+    const watched = setupBase(base);
+    const r = spawnSync("node", [CLI, "report", "ln", "--json"], { cwd: fx.clone, encoding: "utf8", env: { ...process.env, TMPDIR: tmp } });
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.ok, true, r.stdout + r.stderr);
+    assert.ok(out.html_path.startsWith(join(realpathSync(tmp), "sdlc-archived-run-")), out.html_path);
+    assert.deepEqual(readdirSync(watched), []);
+  };
+
+  test("a symlinked archived-run temp base is never used; a private per-call dir is", shared((base) => {
+    const elsewhere = join(fx.root, "elsewhere");
+    mkdirSync(elsewhere, { recursive: true });
+    symlinkSync(elsewhere, base);
+    return elsewhere;
+  }));
+
+  test("a world-writable archived-run temp base is never used; a private per-call dir is", { skip: typeof process.getuid !== "function" }, shared((base) => {
+    mkdirSync(base);
+    chmodSync(base, 0o777);
+    return base;
+  }));
+
+  test("an unknown slug still fails with the usual error", async () => {
+    await setup(["feat/a"]);
+    const r = spawnSync("node", [CLI, "report", "nope", "--json"], { cwd: fx.clone, encoding: "utf8" });
+    assert.equal(JSON.parse(r.stdout).ok, false);
+  });
 });
