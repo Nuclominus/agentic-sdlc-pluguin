@@ -1182,6 +1182,9 @@ test("a git-tracked docs/plans (the legacy committed symlink, D36) halts pointin
   try {
     d.state();
     mkdirSync(join(d.fx.clone, "docs", "plans"), { recursive: true });
+    writeFileSync(join(d.fx.clone, "docs", "plans", "legacy.md"), "legacy\n");
+    d.fx.git(d.fx.clone, "add", "-f", "docs/plans/legacy.md");
+    d.fx.git(d.fx.clone, "commit", "-q", "-m", "legacy: run records tracked in the main checkout");
     mkdirSync(join(d.wt, "docs"), { recursive: true });
     symlinkSync(join(d.fx.clone, "docs", "plans"), join(d.wt, "docs", "plans"));
     d.fx.git(d.wt, "add", "docs/plans");
@@ -1225,6 +1228,24 @@ test("docs_repo halts when run records under docs/plans are tracked on the branc
     assert.equal(dry.halt, null);
     assert.equal(dry.plan.docs_repo.plans_tracked, true);
     assert.equal(dry.plan.docs_repo.plans_ignored, true);
+  } finally { d.done(); }
+});
+
+test("a feature worktree still carrying the committed docs/plans symlink after the main checkout migrated is told to merge the base branch", () => {
+  const d = docsFixture();
+  try {
+    d.state();
+    const target = join(d.fx.root, "legacy-plans");
+    mkdirSync(target, { recursive: true });
+    mkdirSync(join(d.wt, "docs"), { recursive: true });
+    symlinkSync(target, join(d.wt, "docs", "plans"));
+    d.fx.git(d.wt, "add", "-f", "docs/plans");
+    d.fx.git(d.wt, "commit", "-q", "-m", "legacy: committed docs/plans symlink");
+    const { plan, halt } = d.plan(d.wt, "Add dark mode");
+    assert.equal(plan, null);
+    assert.match(halt, /merge/i);
+    assert.match(halt, /origin\/main/);
+    assert.doesNotMatch(halt, /\/sdlc:doctor/);
   } finally { d.done(); }
 });
 

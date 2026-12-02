@@ -97,6 +97,13 @@ function initDocs(I, opts) {
   }
 }
 
+// A user's core.autocrlf=true would check run.md out with CRLF; the integration checkout is ours.
+function plainLineEndings(I) {
+  if (runGit(["config", "--local", "--get", "core.autocrlf"], { cwd: I.docs }).stdout === "false") return;
+  runGit(["config", "--local", "core.autocrlf", "false"], { cwd: I.docs });
+  runGit(["read-tree", "--empty"], { cwd: I.docs });
+}
+
 export function prepareIntegration(I, opts) {
   fetchCode(I, opts);
   if (!existsSync(I.int)) addIntegration(I);
@@ -104,6 +111,7 @@ export function prepareIntegration(I, opts) {
   if (isRepo(I.docs)) runGit(["merge", "--abort"], { cwd: I.docs });
   resetCode(I);
   if (!isRepo(I.docs)) initDocs(I, opts);
+  plainLineEndings(I);
   fetchDocs(I, opts);
   resetDocs(I);
 }
@@ -121,6 +129,7 @@ export function prepareDocsIntegration(I, opts, { create = true } = {}) {
   } else refuseForeign(I);
   if (isRepo(I.docs)) runGit(["merge", "--abort"], { cwd: I.docs });
   else initDocs(I, opts);
+  plainLineEndings(I);
   fetchDocs(I, opts?.unattended ? NON_INTERACTIVE : opts);
   resetDocs(I);
 }

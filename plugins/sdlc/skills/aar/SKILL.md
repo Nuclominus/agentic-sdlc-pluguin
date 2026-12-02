@@ -22,13 +22,15 @@ the measurement; you apply only what the user approves.
    dashboard, continue with the **archived run** (reuse that JSON in Step 3; the analyst works
    from it and the transcript, there are no local phase files). If it prints `"ok": false`,
    STOP: `⛔ {slug} has no _telemetry.json, locally or in the run archive — nothing to review.`
-3. Set `RUN_DIR` to the absolute path of `docs/plans/{slug}` under the project root (the
-   directory this command runs in), e.g. `$(pwd)/docs/plans/{slug}`. For an archived run it may
-   not exist: create it with `mkdir -p "{RUN_DIR}"`. Step 5 writes the review there, and the
-   report states that absolute path. (In docs_repo mode `docs/plans` is git-ignored, so git never
-   commits it there; for a local run the run archive publishes `_aar.md` with the run's other
-   files on its next archive, at the latest when its branch is landed or abandoned. A review
-   written into a newly created `RUN_DIR` of an archived-only run stays local.)
+3. Set `RUN_DIR` (an absolute path): for a local run, `docs/plans/{slug}` under the project root
+   (the directory this command runs in), e.g. `$(pwd)/docs/plans/{slug}`. For an archived run
+   there is no local copy: use `docs/plans/{slug}` under the **main checkout**, the first
+   `worktree` line of `git worktree list --porcelain`, so landing a task worktree never stashes
+   it, and create it with `mkdir -p "{RUN_DIR}"`. Step 5 writes the review there, and the report
+   states that absolute path. (In docs_repo mode `docs/plans` is git-ignored, so git never commits
+   it; for a local run the run archive publishes `_aar.md` with the run's other files on its next
+   archive, at the latest when its branch is landed or abandoned. The review of an archived run
+   stays local in the main checkout.)
 
 ## Step 2 — Resolve the transcript
 

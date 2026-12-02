@@ -115,9 +115,11 @@ export function renderRunMd(telemetry, state, note, { slug, date, status = "seal
 }
 
 const FM = /^---\n([\s\S]*?)\n---\n/;
+const lf = (s) => s.replace(/\r\n/g, "\n");
 
 // Teammates' own frontmatter keys and anything outside the generated block survive a regeneration.
-export function mergeRunMd(existing, fresh) {
+export function mergeRunMd(existingRaw, fresh) {
+  const existing = existingRaw == null ? existingRaw : lf(existingRaw);
   const old = FM.exec(existing ?? "");
   if (!old) return fresh;
   const next = FM.exec(fresh);
@@ -282,7 +284,12 @@ function interimItems(commonDir) {
       continue;
     }
     const state = readStateSafe(commonDir, branch);
-    const runs = readdirSync(join(root, k.name), { withFileTypes: true }).filter((d) => d.isDirectory() && SLUG_SAFE.test(d.name));
+    let runs = [];
+    try {
+      runs = readdirSync(join(root, k.name), { withFileTypes: true }).filter((d) => d.isDirectory() && SLUG_SAFE.test(d.name));
+    } catch {
+      continue;
+    }
     for (const r of runs.sort((a, b) => a.name.localeCompare(b.name))) {
       const src = join(root, k.name, r.name);
       out.push({ src, name: r.name, slug: stashSlug(src, r.name), branch, state, interim: true, ino: inode(src) });
@@ -403,6 +410,40 @@ function placeRun(I, cfg, item, warnings) {
   return { rel, status, files: placed.map((n) => posix.join(rel, n)), kept, hashes };
 }
 
+const isRunDir = (src) => existsSync(join(src, "_telemetry.json")) || existsSync(join(src, ".checkpoint", "_started_at"));
+
+function fileCount(dir) {
+  let n = 0;
+  for (const e of readdirSync(dir, { withFileTypes: true })) n += e.isDirectory() ? fileCount(join(dir, e.name)) : 1;
+  return n;
+}
+
+// A dir with no telemetry and no start anchor (a report rollup, a leftover, a lone AAR) is not a run.
+function setAsideNonRuns(commonDir, items, warnings) {
+  const runs = [];
+  for (const it of items) {
+    if (!it.interim || (it.name !== "rollup" && isRunDir(it.src))) {
+      runs.push(it);
+      continue;
+    }
+    try {
+      if (fileCount(it.src) === 0) {
+        removeCopy(it.src);
+        continue;
+      }
+      const base = join(commonDir, "sdlc", "runs-kept", stateKey(it.branch), it.name);
+      let target = base;
+      for (let k = 2; existsSync(target); k += 1) target = `${base}.${k}`;
+      mkdirSync(dirname(target), { recursive: true });
+      renameSync(it.src, target);
+      warnings.push(`${target}: kept here, not archived: ${it.name} of ${it.branch} has no _telemetry.json and no .checkpoint/_started_at, so it is not a pipeline run`);
+    } catch (e) {
+      warnings.push(`${it.src} is not a pipeline run and could not be set aside (${e.message}); left in the interim store`);
+    }
+  }
+  return runs;
+}
+
 function keepFiles(commonDir, item, kept, warnings) {
   if (!kept.length) return true;
   const dir = join(commonDir, "sdlc", "runs-kept", stateKey(item.branch), item.name);
@@ -444,7 +485,9 @@ function removeCopy(src) {
   rmSync(trash, { recursive: true, force: true });
 }
 
-function frontmatterOf(md) {
+// Callers that rewrite the file must pass lf(md): the block offsets refer to LF text.
+function frontmatterOf(raw) {
+  const md = raw == null ? raw : lf(raw);
   const fm = md && /^---\n[\s\S]*?\n---\n/.exec(md);
   if (!fm) return null;
   const field = (k) => {
@@ -490,7 +533,8 @@ function pendingFlips(ctx, I, cfg, skip) {
     const rel = posix.join(cfg.runsArchive, d);
     if (!DATED.test(d) || skip.has(rel) || isLink(join(root, d))) continue;
     const file = join(root, d, "run.md");
-    const md = readPlain(file);
+    const raw = readPlain(file);
+    const md = raw == null ? raw : lf(raw);
     const fm = frontmatterOf(md);
     if (!fm || fm.status !== "sealed" || !fm.slug || !fm.branch) continue;
     const state = readStateSafe(ctx.commonDir, fm.branch);
@@ -620,7 +664,7 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick
   if (!lock.ok) return defer(new LockBusy(lock.holder).message);
   try {
     prepareDocsIntegration(I, NON_INTERACTIVE_CLONE, { create: !quick });
-    const items = [...interimItems(ctx.commonDir), ...(own ? [own] : [])];
+    const items = setAsideNonRuns(ctx.commonDir, [...interimItems(ctx.commonDir), ...(own ? [own] : [])], warnings);
     let placed = [];
     let flips = [];
     let journal = null;
@@ -752,7 +796,8 @@ export function setRunStatus({ cwd, slug, slugs, status, branch = null, lock = n
       for (const d of readdirSync(root).sort()) {
         if (!DATED.test(d) || isLink(join(root, d))) continue;
         const file = join(root, d, "run.md");
-        const md = readPlain(file);
+        const raw = readPlain(file);
+        const md = raw == null ? raw : lf(raw);
         const fm = frontmatterOf(md);
         if (!fm || !wanted.includes(fm.slug) || fm.status === status) continue;
         if (branch && fm.branch !== branch) continue;

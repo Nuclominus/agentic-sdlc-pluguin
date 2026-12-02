@@ -108,6 +108,7 @@ test("cleanup after land preserves a sealed run record, and land publishes it to
   const run = join(p.wt, "docs", "plans", "r1");
   mkdirSync(join(run, ".checkpoint"), { recursive: true });
   writeFileSync(join(run, ".checkpoint", "_sealed"), "");
+  writeFileSync(join(run, ".checkpoint", "_started_at"), `${Math.floor(Date.now() / 1000)}\n`);
   writeFileSync(join(run, "01-analysis.md"), "facts\n");
   const r = await land(["pr"]);
   assert.equal(r.code, 0, r.text);

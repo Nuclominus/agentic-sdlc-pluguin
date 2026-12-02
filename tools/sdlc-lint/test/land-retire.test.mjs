@@ -392,10 +392,11 @@ test("abandon re-checks unpushed docs commits even when docs_branch_pushed is al
   assert.equal(fx.git(fx.root, "--git-dir", fx.docsRemote, "rev-parse", "rp"), tip);
 });
 
-function sealedRun(b, slug, body) {
+function sealedRun(b, slug, body, anchor = Math.floor(Date.now() / 1000)) {
   const dir = join(wtOf(b), "docs", "plans", slug);
   mkdirSync(join(dir, ".checkpoint"), { recursive: true });
   writeFileSync(join(dir, ".checkpoint", "_sealed"), "");
+  writeFileSync(join(dir, ".checkpoint", "_started_at"), `${anchor}\n`);
   writeFileSync(join(dir, "01-analysis.md"), body);
 }
 
@@ -424,9 +425,9 @@ test("an already preserved run record is not overwritten, and the newer one is k
   const r = await cleanup(["ro"]);
   assert.equal(r.code, 0, r.text);
   assert.equal(existsSync(wtOf("ro")), false);
-  assert.equal(readFileSync(join(target, "01-analysis.md"), "utf8"), "old\n");
-  assert.equal(readFileSync(join(`${target}.3`, "01-analysis.md"), "utf8"), "new\n");
   assert.ok(r.result.warnings.some((w) => w.includes(`${target}.3`)));
+  assert.equal(readFileSync(join(common(), "sdlc", "runs-kept", stateKey("ro"), "r2", "01-analysis.md"), "utf8"), "old\n");
+  assert.equal(onDocsMain(`sdlc/runs/${day()}-r2/01-analysis.md`), "new");
 });
 
 test("a run record that cannot be copied refuses before removal", async () => {
@@ -464,7 +465,7 @@ test("run records of two branches with the same slug are both preserved", async 
   sealedRun("feat/a", "same", "a\n");
   assert.equal((await abandon(["feat/a"])).code, 0);
   await setup(["feat/b"]);
-  sealedRun("feat/b", "same", "b\n");
+  sealedRun("feat/b", "same", "b\n", Math.floor(Date.now() / 1000) - 1);
   assert.equal((await abandon(["feat/b"])).code, 0);
   assert.equal(onDocsMain(`sdlc/runs/${day()}-same/01-analysis.md`), "a");
   assert.equal(onDocsMain(`sdlc/runs/${day()}-same.2/01-analysis.md`), "b");

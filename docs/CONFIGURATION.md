@@ -192,8 +192,8 @@ runs_archive: sdlc/runs    # default: sdlc/runs, inside the docs repo
 The feature is active only when `docs_repo` is present and valid. Otherwise it is disabled and
 `tools/land` prints the reason as a warning; an absent key is silent.
 
-`tools/land` implements `setup`, `mark`, `land`, `abandon`, `cleanup`, `doctor`, `status` and
-`archive`.
+`tools/land` implements `setup`, `mark`, `land`, `abandon`, `cleanup`, `doctor`, `status`,
+`archive` and `migrate-runs`.
 `/sdlc:init` scaffolds a commented `docs_repo:` block when `.gitmodules` exists, and
 `/sdlc:doctor` runs the doctor verb. The minimum git version is
 2.33.0, the lowest version the probe tests were run on; doctor flags anything older.
@@ -233,7 +233,12 @@ Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
   the rule (nothing is stashed: retrying cannot help until the rule changes). Only the run being
   archived is refused that way: a run waiting in the interim store that is blocked (an ignored
   path, a symlinked target) stays there with its own warning and recorded error, and every other
-  run still archives.
+  run still archives. A preserved directory with no `_telemetry.json` and no
+  `.checkpoint/_started_at` (a `/sdlc:report` rollup, a leftover, a lone `_aar.md`) is not a run:
+  `land`, `abandon` and `cleanup` never stash `docs/plans/rollup/`, and a drain moves such a
+  directory to `.git/sdlc/runs-kept/…` (an empty one is removed) instead of archiving it. `cleanup`
+  drains like `land` and `abandon`. The integration docs checkout uses `core.autocrlf=false`, and
+  `run.md` with CRLF line endings is read correctly.
 - An archived run's directory is `<date>-<slug>`, or `<date>-<slug>.<n>` for a different run with
   the same slug and date; a second copy of the same run (same `started_at`) is reconciled into its
   existing directory, never published twice.

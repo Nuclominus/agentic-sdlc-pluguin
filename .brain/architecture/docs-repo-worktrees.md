@@ -457,7 +457,9 @@ legacy run moved by `migrate-runs`, D36).
   stash (only the caller's own run refuses the call: a blocked interim item, by an ignored path or
   any placement error, is skipped with its own warning, left in the store and recorded in
   `.last-error.json`, while the other runs archive; `check-ignore --stdin -z -v` keeps non-ASCII
-  names exact, R90) (a deferral would loop forever, and a partial copy without telemetry used to spawn
+  names exact, R90; an interim directory with no `_telemetry.json` and no `.checkpoint/_started_at`
+  is not a run: a drain moves it to `runs-kept/` or removes it when empty, and `docs/plans/rollup/`
+  is never stashed, R91) (a deferral would loop forever, and a partial copy without telemetry used to spawn
   `<slug>.2` dirs); any other ignored file is left out with a warning (R75, R83), and when it comes
   from an interim copy it is moved to `<git-common-dir>/sdlc/runs-kept/<branch-key>/<run>/` before
   the copy is removed (not counted by `archive-pending`, R87). Every path component from the docs
@@ -501,7 +503,10 @@ legacy run moved by `migrate-runs`, D36).
   reused branch name is never flipped. Every later archive call
   retries a missed flip: an archived run still `sealed` whose branch state is past landing and
   lists it in `runs` gets its status in the same commit.
-- **Drain at land and abandon (R86).** Removing a worktree stashes its runs, so `land` (after
+- **CRLF (R91).** `prepareDocsIntegration`/`prepareIntegration` set `core.autocrlf=false` in the
+  integration docs checkout (re-reading the index once when they change it), and `run.md`
+  frontmatter is parsed after normalising `\r\n`, so a status flip never skips a CRLF `run.md`.
+- **Drain at land, abandon and cleanup (R86, R91).** Removing a worktree stashes its runs, so `land` (after
   cleanup) and `abandon` run the status flip first (identity from the stashed copies) and then an
   archive drain (`archiveRun` with no slug) under the lock they already hold; `_integration` is
   prepared by it. Failure is a warning, never a blocked land. This also publishes a project's first

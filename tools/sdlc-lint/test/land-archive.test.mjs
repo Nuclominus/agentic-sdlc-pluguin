@@ -14,7 +14,7 @@ import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
 import { finishRun } from "../../../plugins/sdlc/tools/run/finish.mjs";
 import { doctorChecks } from "../../../plugins/sdlc/tools/land/doctor.mjs";
 
-const { fx, common, wtOf, docsR, commitFile, setup, prepared, land, abandon, mark, pushUnrelated } = landHarness();
+const { fx, common, wtOf, docsR, commitFile, setup, prepared, land, abandon, mark, pushUnrelated, cleanup } = landHarness();
 
 const D33 = ["slug", "branch", "date", "status", "stack", "workflow", "phases", "cost_usd", "wall_clock_seconds", "pr_url", "change_note"];
 const RECORDER = fileURLToPath(new URL("../../../plugins/sdlc/agents/session-recorder.md", import.meta.url));
@@ -937,4 +937,85 @@ test("a symlinked dated run dir is never read or written by a status flip", asyn
   assert.equal(r.code, 0, r.text);
   assert.equal(readFileSync(join(outside, "run.md"), "utf8"), body);
   assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-sf/run.md")).status, "abandoned");
+});
+
+test("the drain publishes only real runs: rollup/, an empty dir and an AAR-only dir never become archived runs; nothing is lost", async () => {
+  const b = "feat/nr";
+  await prepared(b);
+  writeState(common(), b, { ...readState(common(), b), runs: ["real"] });
+  sealedRun(b, "real");
+  const plans = join(wtOf(b), "docs", "plans");
+  mkdirSync(join(plans, "rollup"));
+  writeFileSync(join(plans, "rollup", "index.html"), "<html></html>\n");
+  mkdirSync(join(plans, "leftover"));
+  mkdirSync(join(plans, "aar-only"));
+  writeFileSync(join(plans, "aar-only", "_aar.md"), "# AAR\n");
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-real/run.md"));
+  const dirs = docsR("ls-tree", "--name-only", "main", "sdlc/runs/").split("\n");
+  assert.deepEqual(dirs.filter((d) => /rollup|leftover|aar-only/.test(d)), []);
+  assert.equal(readFileSync(join(common(), "sdlc", "runs-kept", stateKey(b), "aar-only", "_aar.md"), "utf8"), "# AAR\n");
+  assert.deepEqual(readdirSync(join(common(), "sdlc", "runs", stateKey(b))), []);
+  const [kept] = doctorChecks(fx.clone).filter((f) => f.id === "archive-kept");
+  assert.match(kept.message, /1 file/);
+});
+
+test("a run.md with CRLF line endings is still flipped (kept worktree: no drain regenerates it)", async () => {
+  const b = "feat/crlf";
+  await setup([b]);
+  assert.equal((await mark([b, "in-progress", "--run", "crlf"])).code, 0);
+  sealedRun(b, "crlf");
+  assert.equal((await archive(["crlf"], wtOf(b))).code, 0);
+  const team = teamClone("docs-crlf");
+  const file = join(team, "sdlc", "runs", "2026-11-30-crlf", "run.md");
+  writeFileSync(file, `${readFileSync(file, "utf8")}\n## Team\n\nkept\n`.replace(/\n/g, "\r\n"));
+  teamPush(team, "docs: crlf");
+  assert.equal((await abandon([b, "--keep-worktree"])).code, 0);
+  const md = onMain("sdlc/runs/2026-11-30-crlf/run.md").replace(/\r\n/g, "\n");
+  assert.equal(frontmatter(md).status, "abandoned");
+  assert.match(md, /## Team\n\nkept/);
+});
+
+test("a core.autocrlf=true user config does not hide run.md from a status flip", async () => {
+  const gc = join(fx.root, "gitconfig-crlf");
+  writeFileSync(gc, "[core]\n\tautocrlf = true\n");
+  process.env.GIT_CONFIG_GLOBAL = gc;
+  const b = "feat/acr";
+  await setup([b]);
+  assert.equal((await mark([b, "in-progress", "--run", "acr"])).code, 0);
+  sealedRun(b, "acr");
+  assert.equal((await archive(["acr"], wtOf(b))).code, 0);
+  rmSync(join(fx.clone, ".worktrees", "_integration"), { recursive: true, force: true });
+  fx.git(fx.clone, "worktree", "prune");
+  assert.equal((await abandon([b, "--keep-worktree"])).code, 0);
+  assert.equal(frontmatter(onMain("sdlc/runs/2026-11-30-acr/run.md").replace(/\r\n/g, "\n")).status, "abandoned");
+});
+
+test("cleanup drains the runs it preserved", async () => {
+  const b = "feat/cd";
+  await prepared(b);
+  writeState(common(), b, { ...readState(common(), b), runs: ["cd"] });
+  sealedRun(b, "cd");
+  const landed = await land([b, "--keep"]);
+  assert.equal(landed.code, 0, landed.text);
+  assert.equal(hasOnMain("sdlc/runs/2026-11-30-cd/run.md"), false);
+  const r = await cleanup([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-cd/run.md"));
+  assert.equal(existsSync(interim(b, "cd")), false);
+});
+
+test("an unreadable interim key dir never fails a successful land", { skip: process.getuid?.() === 0 }, async () => {
+  const bad = join(common(), "sdlc", "runs", "zz");
+  mkdirSync(bad, { recursive: true });
+  chmodSync(bad, 0o000);
+  try {
+    const b = "feat/ur";
+    await prepared(b);
+    const r = await land([b]);
+    assert.equal(r.code, 0, r.text);
+  } finally {
+    chmodSync(bad, 0o755);
+  }
 });
