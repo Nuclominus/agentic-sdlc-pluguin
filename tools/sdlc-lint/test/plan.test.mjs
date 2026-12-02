@@ -656,7 +656,7 @@ const runPlan = (w, argv) => JSON.parse(execFileSync("node", [RESOLVE_CLI, "plan
 }));
 
 const OWED = ["roots", "deps_preflight", "availability_flags", "stack", "skip_rules", "workflow", "models",
-              "cost_cap", "cost_cap_source", "headless", "plugin_version", "brief", "worktree_guard", "docs_repo"];
+              "cost_cap", "cost_cap_source", "headless", "plugin_version", "brief", "worktree_guard", "docs_repo", "run_id"];
 
 test("--digest prints a small plan whole, so blocks need no extra call per dispatch", () => {
   const w = world({ roleExpertise: true });
@@ -666,7 +666,10 @@ test("--digest prints a small plan whole, so blocks need no extra call per dispa
     assert.equal(full.plan_file, undefined, "--json alone keeps its envelope unchanged");
     assert.ok(JSON.stringify(full).length <= INLINE_LIMIT, "the fixture plan must be small, or this test measures the other branch");
     assert.equal(digest.plan_file, null);
-    assert.deepEqual(digest.plan, full.plan);
+    const { run_id: digestRun, ...digestRest } = digest.plan;
+    const { run_id: fullRun, ...fullRest } = full.plan;
+    assert.deepEqual(digestRest, fullRest);
+    assert.ok(digestRun && fullRun && digestRun !== fullRun, "each fresh invocation mints its own run_id");
     assert.ok(digest.plan.profile.prompt_blocks.developer?.expertise, "the fixture must render a block, or this test proves nothing");
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
