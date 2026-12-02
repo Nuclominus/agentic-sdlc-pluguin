@@ -60,6 +60,14 @@ for (const file of shipped) {
   });
 }
 
+test("the core ships goal with exactly the values ADR-0045 decided", () => {
+  const file = join(REPO, "plugins", "sdlc", "policies", "goal.yaml");
+  const { description, ...doc } = parseYaml(readFileSync(file, "utf8"));
+  assert.equal(typeof description, "string");
+  assert.deepEqual(doc, GOAL);
+  assert.deepEqual(validatePolicy(doc), []);
+});
+
 test("validator parity: a fully specified policy is valid to both", () => {
   assert.deepEqual(validatePolicy(GOAL), []);
   assert.equal(ajvValidate(GOAL), true);

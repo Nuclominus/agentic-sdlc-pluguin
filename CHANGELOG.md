@@ -4,6 +4,21 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+### Added
+
+- **`/sdlc:start --policy=goal` — the strict run** (sdlc, ADR-0045). The core now ships
+  `policies/goal.yaml`: review loops until no finding of any severity is open, tests end with
+  `failing=0 skipped=0 uncovered=0`, security re-checks its own remediation, QA asks instead of
+  grinding on, and the cost cap is doubled. It needs `review` and `test` phases, so it runs on the
+  Android recipes and refuses on core `default`, naming the recipes that qualify. Preview with
+  `--dry-run`.
+- **`/sdlc:report` breaks runs down by policy** (sdlc): run count, cost, cap breaches and the
+  loop-round distribution per policy. A run with no recorded policy counts as `standard`. The run
+  journal names the policy on any run that is not `standard`.
+- **Two `--policy=goal` dry-run evals** (sdlc): `12-goal-dry-run-reviewed-recipe` checks that the
+  preview echoes the resolved `goal` values and the doubled cap, and `13-goal-refuses-default` checks
+  that the `requires_phases` halt is relayed and not worked around.
+
 ### Fixed
 
 - **`/sdlc:start --brief <path>` and a quoted path now work** (sdlc). The resolver read only

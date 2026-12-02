@@ -14,6 +14,18 @@ const fmtUsd = (n) => (n == null ? "—" : `$${Number(n).toFixed(2)}`);
 const fmtInt = (n) => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 const pct = (r) => (r == null ? "—" : `${Math.round(Number(r) * 100)}%`);
 
+const DEFAULT_POLICY = "standard";
+const policyOf = (telemetry) => (typeof telemetry.policy === "string" && telemetry.policy ? telemetry.policy : DEFAULT_POLICY);
+
+// Rounds per phase in one run; a review re-entry pass spends the same budget, so it counts too.
+function roundsByPhase(loopRounds) {
+  const out = {};
+  for (const r of Array.isArray(loopRounds) ? loopRounds : []) {
+    if (r && typeof r.phase === "string" && r.phase) out[r.phase] = (out[r.phase] ?? 0) + 1;
+  }
+  return out;
+}
+
 // dated asc, undated last, slug-asc tiebreak
 function cmpStartedAt(a, b) {
   if (a.started_at && b.started_at) {
@@ -32,6 +44,7 @@ export function computeRollup(runs) {
       slug: slug ?? m.task_slug ?? "(unknown)",
       started_at: telemetry.started_at ?? null,
       stack: m.stack,
+      policy: policyOf(telemetry),
       resumed: m.resumed === true,
       cost_usd: m.totals.cost_usd,
       input_tokens: num(m.totals.input_tokens),
@@ -48,6 +61,7 @@ export function computeRollup(runs) {
       unpriced: m.unpriced_phase_count > 0,
       _by_phase: m.by_phase,
       _by_model: m.by_model,
+      _loop_rounds: roundsByPhase(telemetry.loop_rounds),
       _skips: Array.isArray(telemetry.skip_rules_applied) ? telemetry.skip_rules_applied : [],
     };
   }).sort(cmpStartedAt);
@@ -103,11 +117,26 @@ export function computeRollup(runs) {
   const heal_distribution = {};
   for (const r of rows) { const k = String(r.heal_attempts); heal_distribution[k] = (heal_distribution[k] ?? 0) + 1; }
 
+  const policyMap = new Map();
+  for (const r of rows) {
+    const e = policyMap.get(r.policy) ?? { policy: r.policy, runs: 0, cost_usd: null, cap_breaches: 0, unpriced_runs: 0, loop_rounds: {} };
+    e.runs += 1;
+    if (r.cost_usd != null) e.cost_usd = (e.cost_usd ?? 0) + r.cost_usd;
+    if (r.cap_breach) e.cap_breaches += 1;
+    if (r.unpriced) e.unpriced_runs += 1;
+    for (const [phase, n] of Object.entries(r._loop_rounds)) {
+      const dist = (e.loop_rounds[phase] ??= {});
+      dist[String(n)] = (dist[String(n)] ?? 0) + 1;
+    }
+    policyMap.set(r.policy, e);
+  }
+  const by_policy = [...policyMap.values()].sort((a, b) => b.runs - a.runs || byNameAsc(a, b, "policy"));
+
   const cap_breach_incidents = rows.filter((r) => r.cap_breach).map((r) => ({ slug: r.slug, cap_status: r.cap_status, cost_usd: r.cost_usd, cost_cap_usd: r.cost_cap_usd }));
   const skips = [];
   for (const r of rows) for (const s of r._skips) skips.push({ slug: r.slug, phase_skipped: s.phase_skipped, rule: s.rule });
 
-  const publicRows = rows.map(({ _by_phase, _by_model, _skips, cost_cap_usd, cached_input_tokens, ...pub }) => pub);
+  const publicRows = rows.map(({ _by_phase, _by_model, _skips, _loop_rounds, cost_cap_usd, cached_input_tokens, ...pub }) => pub);
 
   return {
     run_count: rows.length,
@@ -125,6 +154,7 @@ export function computeRollup(runs) {
     },
     by_model,
     by_phase,
+    by_policy,
     cost_over_time,
     cache_trend,
     qa_distribution,
@@ -132,6 +162,12 @@ export function computeRollup(runs) {
     incidents: { cap_breaches: cap_breach_incidents, skips },
   };
 }
+
+const numericKeys = (o) => Object.keys(o).sort((a, b) => Number(a) - Number(b));
+const sortedPhases = (o) => Object.keys(o).sort();
+const describeRounds = (loopRounds) => sortedPhases(loopRounds)
+  .map((phase) => `${phase} ${numericKeys(loopRounds[phase]).map((k) => `${k}×${loopRounds[phase][k]}`).join(" ")}`)
+  .join(" · ");
 
 export function renderRollupText(agg) {
   if (agg.run_count === 0) return "No pipeline runs recorded yet (no docs/plans/*/_telemetry.json).";
@@ -159,6 +195,14 @@ export function renderRollupText(agg) {
   lines.push("BY PHASE");
   for (const p of agg.by_phase) {
     lines.push(`  ${String(p.phase).padEnd(28)} ${fmtUsd(p.cost_usd).padStart(8)} ${fmtInt(p.input_tokens + p.output_tokens).padStart(11)} tok`);
+  }
+  lines.push("BY POLICY (loop rounds: rounds×runs)");
+  for (const p of agg.by_policy) {
+    const rounds = describeRounds(p.loop_rounds);
+    lines.push(
+      `  ${String(p.policy).padEnd(28)} ${fmtUsd(p.cost_usd).padStart(8)} ${String(p.runs).padStart(4)} run(s)` +
+      ` · cap breaches ${p.cap_breaches}${rounds ? ` · ${rounds}` : ""}`
+    );
   }
   return lines.join("\n");
 }
@@ -226,12 +270,13 @@ ${tile("Heal attempts", t.heal_attempts)}
     `<tr><td>${esc(r.slug)}${r.resumed ? ` <span class="badge">resumed</span>` : ""}</td>
 <td>${esc(r.started_at ?? "—")}</td>
 <td><code>${esc(r.stack ?? "—")}</code></td>
+<td><code>${esc(r.policy)}</code></td>
 <td class="num">${fmtUsd(r.cost_usd)}</td>
 <td class="num">${pct(r.cache_hit_ratio)}</td>
 <td>${r.cap_breach ? `<span class="over">${esc(r.cap_status)}</span>` : "ok"}</td>
 ${barCell(r.cost_usd, maxRunCost)}</tr>`).join("\n");
   const runsSection = `<section><h2>Runs (${agg.run_count})</h2>
-<table><thead><tr><th>Run</th><th>Started</th><th>Stack</th><th class="num">Cost</th><th class="num">Cache</th><th>Cap</th><th>Cost share</th></tr></thead>
+<table><thead><tr><th>Run</th><th>Started</th><th>Stack</th><th>Policy</th><th class="num">Cost</th><th class="num">Cache</th><th>Cap</th><th>Cost share</th></tr></thead>
 <tbody>${runRows}</tbody></table>${partial}</section>`;
 
   const maxCum = Math.max(...agg.cost_over_time.map((c) => num(c.cumulative_usd)), 0.0001);
@@ -253,6 +298,17 @@ ${barCell(r.cost_usd, maxRunCost)}</tr>`).join("\n");
 <table><thead><tr><th>Phase</th><th class="num">Occurrences</th><th class="num">Tokens</th><th class="num">Cost</th></tr></thead>
 <tbody>${phaseRows}</tbody></table></section>`;
 
+  const policyRows = agg.by_policy.map((p) => {
+    const rounds = sortedPhases(p.loop_rounds)
+      .map((phase) => `<div><code>${esc(phase)}</code> ${numericKeys(p.loop_rounds[phase]).map((k) => `${esc(k)}×${p.loop_rounds[phase][k]}`).join(" ")}</div>`)
+      .join("");
+    return `<tr><td><code>${esc(p.policy)}</code></td><td class="num">${p.runs}</td><td class="num">${fmtUsd(p.cost_usd)}</td><td class="num">${p.cap_breaches}</td><td>${rounds || "—"}</td></tr>`;
+  }).join("\n");
+  const policySection = `<section><h2>By policy</h2>
+<table><thead><tr><th>Policy</th><th class="num">Runs</th><th class="num">Cost</th><th class="num">Cap breaches</th><th>Loop rounds (rounds×runs)</th></tr></thead>
+<tbody>${policyRows}</tbody></table>
+<p class="note">A run without a recorded policy counts as <code>standard</code>. A review re-entry pass counts toward review's rounds.</p></section>`;
+
   const qaKeys = Object.keys(agg.qa_distribution).sort((a, b) => Number(a) - Number(b));
   const maxQa = Math.max(...qaKeys.map((k) => agg.qa_distribution[k]), 1);
   const qaRows = qaKeys.map((k) =>
@@ -271,7 +327,7 @@ ${barCell(r.cost_usd, maxRunCost)}</tr>`).join("\n");
 
   return head([
     `<header><h1>SDLC cross-run rollup</h1><p class="sub">${agg.run_count} run(s) · ${fmtUsd(t.cost_usd)} total</p></header>`,
-    kpis, runsSection, cotSection, modelSection, phaseSection, qaSection, incidentsSection,
+    kpis, runsSection, cotSection, modelSection, phaseSection, policySection, qaSection, incidentsSection,
   ].filter(Boolean).join("\n"));
 }
 

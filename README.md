@@ -51,6 +51,12 @@ Everything is discovered by glob — manifests, workflows, dependencies. Full co
 /sdlc:start "Add a settings screen with a dark-mode toggle"
 ```
 
+For a strict run, add `--policy=goal`: review loops until no finding of any severity is open, tests
+end green with every acceptance criterion covered, security loops back to development, and QA asks
+you instead of grinding on. It needs a recipe with `review` and `test` phases (the Android ones), and
+doubles the cost cap. Preview it first with `--dry-run` →
+[`docs/CONFIGURATION.md`](docs/CONFIGURATION.md#orchestration-policy-active_policy)
+
 `@release` pins installs and updates to the stable `release` branch; omit it to track `develop`.
 Step-by-step guide, optional dependencies and upgrading an existing install →
 [`docs/INSTALLATION.md`](docs/INSTALLATION.md)
@@ -59,7 +65,7 @@ Step-by-step guide, optional dependencies and upgrading an existing install →
 
 | Command | Purpose |
 | ------- | ------- |
-| `/sdlc:start "feature"` | Run the pipeline; `--brief=docs/briefs/<slug>.md` starts from a written brief |
+| `/sdlc:start "feature"` | Run the pipeline; `--brief=docs/briefs/<slug>.md` starts from a written brief; `--policy=goal` runs it strict |
 | `/sdlc:brief ["idea"]` | Interview you and write a task brief |
 | `/sdlc:ask-me "question"` | Sourced answers about the project, read-only |
 | `/sdlc:batch "t1" "t2"` | Parallel pipelines in isolated worktrees |

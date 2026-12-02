@@ -1,0 +1,24 @@
+name: goal
+description: Strict hand-off — review loops until no finding of any severity is open, tests end green with every AC covered, security loops back to development, QA asks instead of grinding on.
+requires_phases: [review, test]
+review:
+  max_rounds: 5
+  min_severity: low
+test:
+  max_rounds: 3
+  require:
+    failing: 0
+    uncovered: 0
+    skipped: 0
+  allow_waived: true
+security:
+  mode: loop
+  max_rounds: 3
+  min_severity: low
+qa:
+  on_findings: ask
+global:
+  on_cap: ask
+  stall_detection: true
+  # An estimate until measured goal runs re-derive it (ADR-0045).
+  cost_cap_multiplier: 2.0

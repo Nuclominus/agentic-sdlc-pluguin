@@ -64,13 +64,14 @@ active_policy: strict   # default for this project; --policy=NAME on the command
 
 Precedence: `--policy=NAME` → `active_policy` → `standard`. A `--resume` keeps the policy the run
 started with (recorded in `.checkpoint/_run.json`); passing a different `--policy` there halts.
-`standard` sets nothing and is exactly the pre-policy behaviour. The core ships only `standard`
-for now, so any other name needs a policy file. Policies are discovered from `plugins/*/policies/*.yaml` and from
+`standard` sets nothing and is exactly the pre-policy behaviour. The core ships two policies:
+`standard` and `goal`. Any other name needs a policy file. Policies are discovered from `plugins/*/policies/*.yaml` and from
 `.sdlc/sdlc-policies/*.yaml`; a project file shadows a plugin one of the same name. Each knob
 resolves **policy → recipe → built-in default**:
 
 ```yaml
 # .sdlc/sdlc-policies/strict.yaml — every key optional; schema: schemas/policy.schema.json
+# (these happen to be goal's values; the shipped plugins/sdlc/policies/goal.yaml is the reference)
 name: strict                        # must match the file name
 requires_phases: [review, test]     # refuse a recipe that does not run them
 review:   { max_rounds: 5, min_severity: low }        # Critical→critical, Important→high, Suggestion→low
@@ -79,6 +80,35 @@ security: { mode: loop, max_rounds: 3, min_severity: low }   # gate (default) | 
 qa:       { on_findings: ask }                         # record (default) | ask | loop
 global:   { on_cap: ask, stall_detection: true, cost_cap_multiplier: 2 }
 ```
+
+### The shipped `goal` policy
+
+`goal` is the strict run, and it has no command of its own:
+
+```bash
+/sdlc:start --policy=goal --dry-run "Add offline sync"   # preview: the resolved values and the ×2 cap
+/sdlc:start --policy=goal "Add offline sync"             # the run
+```
+
+| Section | `goal` value | What it means |
+|---|---|---|
+| `requires_phases` | `[review, test]` | Refuses a recipe without them, naming the ones that qualify |
+| `review` | `max_rounds: 5`, `min_severity: low` | Loops until no finding is open, Suggestions included |
+| `test` | `max_rounds: 3`, `require: {failing: 0, uncovered: 0, skipped: 0}`, `allow_waived: true` | Ends green with every AC covered; a waived AC carries its reason into the summary |
+| `security` | `mode: loop`, `max_rounds: 3`, `min_severity: low` | Re-checks its own remediation until clean |
+| `qa` | `on_findings: ask` | Stops and asks: fix, update the AC, or accept as a known issue |
+| `global` | `on_cap: ask`, `stall_detection: true`, `cost_cap_multiplier: 2.0` | A cap or a stall asks (a headless run aborts); the cap is doubled |
+
+The core `default` recipe has no `review` and no `test` phase, so `goal` refuses on it. The
+Android recipes (`android-feature`, `android-bugfix`, `android-debug`) qualify. The ×2 multiplier
+is an estimate until measured `goal` runs re-derive it. To tune it for one project, copy the
+file to `.sdlc/sdlc-policies/goal.yaml`, where it shadows the shipped one.
+
+`/sdlc:report` breaks runs down by policy: run count, cost, cap breaches and the loop-round
+distribution. A run whose telemetry carries no `policy` counts as `standard`. The run journal
+names the policy on any run that is not `standard`.
+
+### Resolution and enforcement
 
 The resolved values are in `plan --json` under `policy`, with a `sources` map saying which layer
 each one came from. `review.max_rounds` and `security.min_severity` are also written into the

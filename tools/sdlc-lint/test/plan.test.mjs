@@ -1952,3 +1952,69 @@ test("run_id: a dry run mints none, so two previews are identical", () => {
     assert.deepEqual(a, b);
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
+
+// ---------------------------------------------------------------- the shipped goal policy (ADR-0045 PR-3)
+
+/** The real core and android-foundation trees, registered as installs, over an empty or an Android project. */
+function shippedWorld({ android }) {
+  const dir = mkdtempSync(join(tmpdir(), "sdlc-goal-"));
+  const cfg = join(dir, "cfg");
+  const proj = join(dir, "project");
+  const plugins = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "plugins");
+  write(join(cfg, "settings.json"), { enabledPlugins: { "sdlc@m": true, "android-foundation@m": true } });
+  write(join(cfg, "plugins", "installed_plugins.json"), {
+    version: 2,
+    plugins: {
+      "sdlc@m": [{ scope: "user", installPath: join(plugins, "sdlc"), version: "1.0.0" }],
+      "android-foundation@m": [{ scope: "user", installPath: join(plugins, "android-foundation"), version: "1.0.0" }],
+    },
+  });
+  write(join(proj, "README.md"), "# demo\n");
+  if (android) {
+    write(join(proj, "settings.gradle.kts"), 'rootProject.name = "demo"\n');
+    write(join(proj, "app", "src", "main", "kotlin", "A.kt"), "package demo\nclass A\n");
+  }
+  const g = (...a) => execFileSync("git", a, { cwd: proj, stdio: "ignore" });
+  g("init", "-q", "-b", "main");
+  g("config", "user.email", "t@example.com");
+  g("config", "user.name", "t");
+  g("add", "-A"); g("commit", "-qm", "seed");
+  g("update-ref", "refs/remotes/origin/main", "HEAD");
+  write(join(proj, "src.txt"), Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n"));
+  g("add", "-A"); g("commit", "-qm", "work");
+  return { dir, proj, env: { HOME: dir, CLAUDE_CONFIG_DIR: cfg } };
+}
+
+test("goal: on an android-foundation recipe the shipped policy resolves with its decided values and a doubled cap", () => {
+  const w = shippedWorld({ android: true });
+  try {
+    const { plan, halt, prints } = resolvePlan({ cwd: w.proj, args: "add billing --policy=goal --dry-run", env: w.env });
+    assert.equal(halt, null);
+    assert.equal(plan.workflow.name, "android-feature");
+    assert.equal(plan.policy.name, "goal");
+    assert.equal(plan.policy.origin, "plugin");
+    assert.deepEqual(plan.policy.requires_phases, ["review", "test"]);
+    assert.deepEqual(plan.policy.review, { max_rounds: 5, min_severity: "low" });
+    assert.deepEqual(plan.policy.test, { max_rounds: 3, require: { failing: 0, uncovered: 0, skipped: 0 }, allow_waived: true });
+    assert.deepEqual(plan.policy.security, { mode: "loop", max_rounds: 3, min_severity: "low" });
+    assert.deepEqual(plan.policy.qa, { on_findings: "ask" });
+    assert.deepEqual(plan.policy.global, { on_cap: "ask", stall_detection: true, cost_cap_multiplier: 2 });
+    assert.equal(plan.workflow.resolved_phases.find((p) => p.name === "review").loop.max_rounds, 5);
+    assert.equal(plan.workflow.resolved_phases.find((p) => p.name === "remediation").gate.min_severity, "low");
+    assert.equal(plan.cost_cap, 39.5);
+    assert.ok(prints.includes("🔧 Cost cap scaled ×2 by policy 'goal': 39.5 (was 19.75)"), prints.join("\n"));
+    assert.ok(prints.some((p) => p.startsWith("   policy: goal — review ≤5× blocks ≥low · test ≤3× (failing≤0, uncovered≤0, skipped≤0) · security loop ≤3× ≥low · qa ask")));
+    assert.ok(!prints.some((p) => /^WARN: policy 'goal'/.test(p)), "android-feature carries every phase goal tunes");
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test("goal: on core default the shipped policy refuses with the requires_phases halt, naming the recipes that qualify", () => {
+  const w = shippedWorld({ android: false });
+  try {
+    const { plan, halt } = resolvePlan({ cwd: w.proj, args: "add billing --policy=goal --dry-run", env: w.env });
+    assert.equal(plan, null);
+    assert.match(halt, /^❌ Policy 'goal' requires phase\(s\) review, test, which workflow 'default' does not run\.$/m);
+    assert.match(halt, /^   Workflows that run them: android-bugfix, android-debug, android-feature$/m);
+    assert.match(halt, /Pass --workflow=NAME to pick one, or choose another --policy\./);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});

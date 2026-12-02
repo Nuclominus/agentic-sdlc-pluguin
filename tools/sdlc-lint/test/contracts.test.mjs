@@ -375,3 +375,11 @@ test("every review re-entry loop call carries the loop phase's kind and limit (#
   const escalate = text.slice(text.indexOf("**3-escalate."), text.indexOf("**3-qa-ask."));
   assert.match(escalate, /--pass \{pass\} \{review_flags\}/, "the answer inside a pass carries them too");
 });
+
+test("the journal entry names a non-standard policy and leaves a standard run's line unchanged (ADR-0045 PR-3)", () => {
+  const recorder = readFileSync(join(REPO, "plugins", "sdlc", "agents", "session-recorder.md"), "utf8");
+  assert.match(recorder, /`policy` \(the orchestration policy, ADR-0045; absent means `standard`\)/);
+  assert.match(recorder, /When `policy` is present and is not `standard`, append ` · policy \{policy\}` to the\s+metrics line/);
+  assert.match(recorder, /`⏱ 9m 41s · \$6\.09 · 7 phases · policy goal`/);
+  assert.match(recorder, /A `standard` run, or one\s+whose telemetry has no `policy`, adds nothing/);
+});
