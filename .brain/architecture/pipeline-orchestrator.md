@@ -38,7 +38,8 @@ worktree guard is computed by the resolver, so the measured start window is Skil
 **Docs-repo mode (ADR-0044).** When `.sdlc/sdlc.local.yaml` sets `docs_repo`, the plan's
 `docs_repo` field drives the run: the resolver halts a run that cannot start safely, Step 2 adopts
 the worktree and marks `in-progress`, the documentation phase marks `docs-committed`, `pr-open`
-and `awaiting-decision`, and Step 6b shows the handoff and asks whether to land. Agents get the
+and `awaiting-decision`, Step 5b's seal archives the run into the docs repo (best-effort, `--quick`),
+and Step 6b shows the handoff and asks whether to land. Agents get the
 docs-repo rules in their per-call trailer. See [[architecture/docs-repo-worktrees]].
 
 **Skip-rules and an unknown size (Step 0c).** The diff signals are measured at run start, from
