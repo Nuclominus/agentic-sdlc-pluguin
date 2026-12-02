@@ -178,8 +178,7 @@ export function finishRun(runDir, opts = {}) {
       "this run may be sealed a second time and its duration inflated");
   }
 
-  // 5. Run archive (ADR-0044 D32) — only after a recorded seal, and best-effort: the run stays
-  //    sealed in docs/plans whatever happens here.
+  // 5. Run archive (ADR-0044 D32): best-effort and only after a recorded seal.
   let archive = null;
   if (sealed && opts.archive !== false) {
     try {

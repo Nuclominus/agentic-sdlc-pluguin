@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { NON_INTERACTIVE, runGit } from "./git.mjs";
@@ -39,9 +39,9 @@ function mainRootFor(cwd) {
   return main;
 }
 
-function fmSlug(md) {
+function fmField(md, key) {
   const fm = /^---\n([\s\S]*?)\n---\n/.exec(md ?? "");
-  const v = fm && /^slug: (.*)$/m.exec(fm[1])?.[1];
+  const v = fm && new RegExp(`^${key}: (.*)$`, "m").exec(fm[1])?.[1];
   if (!v) return null;
   try {
     return v.startsWith('"') ? JSON.parse(v) : v;
@@ -110,13 +110,71 @@ export function listArchivedRuns(cwd, { warn = () => {} } = {}) {
         continue;
       }
       if (!telemetry || typeof telemetry !== "object" || Array.isArray(telemetry)) continue;
-      const slug = fmSlug(blobs[2 * i + 1]) ?? telemetry.task_slug ?? dated[1].replace(/\.\d+$/, "");
-      out.push({ slug, name, telemetry, started_at: telemetry.started_at ?? null, dir: p, docs, ref });
+      const md = blobs[2 * i + 1];
+      const slug = fmField(md, "slug") ?? telemetry.task_slug ?? dated[1].replace(/\.\d+$/, "");
+      out.push({ slug, name, branch: fmField(md, "branch"), telemetry, started_at: telemetry.started_at ?? fmField(md, "started_at") ?? null, dir: p, docs, ref });
     }
     return out;
   } catch {
     return [];
   }
+}
+
+function readJsonFile(p) {
+  try {
+    return JSON.parse(readFileSync(p, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// Branches (and their local run starts) of this clone that list the slug, from the land state files.
+function localRuns(cwd, slug) {
+  const main = mainCheckout(cwd);
+  const common = main ? join(main, ".git") : null;
+  if (!common) return [];
+  let files = [];
+  try {
+    files = readdirSync(join(common, "sdlc", "land")).filter((f) => f.endsWith(".json"));
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const f of files) {
+    const s = readJsonFile(join(common, "sdlc", "land", f));
+    if (!s || typeof s.branch !== "string" || !Array.isArray(s.runs) || !s.runs.includes(slug)) continue;
+    const ids = new Set();
+    const store = join(common, "sdlc", "runs", encodeURIComponent(s.branch));
+    let names = [];
+    try {
+      names = readdirSync(store);
+    } catch {}
+    const dirs = names.filter((n) => n === slug || n.startsWith(`${slug}.`)).map((n) => join(store, n));
+    if (typeof s.worktree === "string") dirs.push(join(s.worktree, "docs", "plans", slug));
+    for (const d of dirs) {
+      const t = readJsonFile(join(d, "_telemetry.json"));
+      if (typeof t?.started_at === "string") ids.add(t.started_at);
+    }
+    out.push({ branch: s.branch, ids });
+  }
+  return out;
+}
+
+// Same slug, several archived runs: prefer this clone's branch (and its run start), else the latest.
+export function pickArchivedRun(entries, slug, cwd) {
+  const hits = entries.filter((e) => e.slug === slug);
+  if (!hits.length) return null;
+  const mine = localRuns(cwd, slug);
+  const exact = hits.filter((e) => mine.some((m) => m.branch === e.branch && m.ids.has(e.started_at)));
+  const byBranch = hits.filter((e) => mine.some((m) => m.branch === e.branch));
+  const chosen = exact.at(-1) ?? byBranch.at(-1);
+  if (chosen) return { entry: chosen, note: null };
+  const e = hits.at(-1);
+  const date = DATED.exec(e.name)?.[0]?.slice(0, 10) ?? "unknown date";
+  const note = hits.length > 1
+    ? `${hits.length} archived runs named ${slug} and none from this clone's branches; using the latest, ${e.name} (branch ${e.branch ?? "unknown"}, ${date})`
+    : null;
+  return { entry: e, note };
 }
 
 export function materializeArchivedRun(entry, destDir) {

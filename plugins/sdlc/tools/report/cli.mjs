@@ -9,7 +9,7 @@ import { resolve, join, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { listArchivedRuns, materializeArchivedRun } from "../land/archive-read.mjs";
+import { listArchivedRuns, materializeArchivedRun, pickArchivedRun } from "../land/archive-read.mjs";
 import { renderReportFile } from "./report.mjs";
 
 const args = process.argv.slice(2);
@@ -39,6 +39,7 @@ function privateBase(base) {
 }
 
 let code = 0;
+let note = null;
 if (cmd !== "report") {
   code = usage();
 } else {
@@ -50,7 +51,10 @@ if (cmd !== "report") {
     let dir = existsSync(join(direct, "_telemetry.json")) ? direct : join(root, "docs", "plans", target);
     try {
       if (!existsSync(join(dir, "_telemetry.json"))) {
-        const archived = listArchivedRuns(root).filter((a) => a.slug === target).at(-1);
+        const pick = pickArchivedRun(listArchivedRuns(root), target, root);
+        const archived = pick?.entry;
+        note = pick?.note ?? null;
+        if (note) console.error(`note: ${note}`);
         if (archived) {
           const base = privateBase(resolve(tmpdir(), "sdlc-archived-run"));
           dir = join(base, createHash("sha256").update(archived.name).digest("hex").slice(0, 16));
@@ -61,7 +65,7 @@ if (cmd !== "report") {
         }
       }
       const { htmlPath, cap_unverified } = renderReportFile(dir);
-      if (jsonOut) console.log(JSON.stringify({ command: "report", ok: true, html_path: htmlPath, cap_unverified }));
+      if (jsonOut) console.log(JSON.stringify({ command: "report", ok: true, html_path: htmlPath, cap_unverified, ...(note ? { note } : {}) }));
       else console.log(`report: wrote ${htmlPath}`);
       if (cap_unverified) {
         // Non-fatal: the report is still worth having. But a silently-skipped Step 5b

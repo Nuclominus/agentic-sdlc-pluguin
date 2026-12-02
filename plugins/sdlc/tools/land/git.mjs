@@ -4,7 +4,6 @@ import { isAbsolute, join, resolve } from "node:path";
 
 const BATCH = " -o BatchMode=yes";
 
-// The user's own ssh command (multi-identity setups) is kept and only made non-interactive.
 // plink rejects OpenSSH's -o, so a plink-style command is left exactly as the user set it.
 function plinkStyle(cmd, cwd, env) {
   const exe = String(cmd).trim().split(/\s+/)[0].split(/[\\/]/).pop().replace(/\.exe$/i, "");
@@ -13,7 +12,7 @@ function plinkStyle(cmd, cwd, env) {
 }
 
 export function unattendedEnv(cwd, env = process.env) {
-  const out = { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" };
+  const out = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
   if (env.GIT_SSH_COMMAND) {
     return { ...out, GIT_SSH_COMMAND: plinkStyle(env.GIT_SSH_COMMAND, cwd, env) ? env.GIT_SSH_COMMAND : `${env.GIT_SSH_COMMAND}${BATCH}` };
   }

@@ -188,9 +188,16 @@ Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
   with a generated `run.md`, committed straight onto the docs `main_branch` and pushed. The commit
   is made in the `_integration` worktree's docs checkout under the merge lock, never in your
   checkout; archive fetches and resets only that docs checkout, never the code side.
-- The docs repo's `.gitignore` applies: an ignored optional file is left out with a warning, but
+- The docs repo's `.gitignore` applies: an ignored optional file is left out with a warning (when
+  its run is drained from the interim store, the file is kept under
+  `.git/sdlc/runs-kept/<encodeURIComponent(branch)>/<slug>/` and the warning names that path), but
   when it ignores the archive directory, `run.md` or `_telemetry.json`, archive refuses and names
   the rule (nothing is stashed: retrying cannot help until the rule changes).
+- A symlink committed in the docs repo on the way to the archive (for example `sdlc -> /elsewhere`)
+  or as the journal note is refused, naming the symlink; nothing is written through it.
+- Unattended archives (`--quick`) give `git commit` 20 s: a commit hook or a signing prompt that
+  waits for input defers the run instead of holding the merge lock. Fetch and push get 20 s; only a
+  first clone of the docs submodule gets 300 s.
 - `run.md` has flat frontmatter for Dataview (`slug, branch, date, status, stack, workflow, phases,
   cost_usd, wall_clock_seconds, pr_url, change_note, started_at`). `status` is `sealed`, then
   `landed` or `abandoned` once `land` or `abandon` finishes the branch (one extra commit);
@@ -205,9 +212,12 @@ Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
   a Dataview query over the archive. In docs_repo mode it replaces `docs/plans/_journal.md`; the
   session-recorder writes its note to `docs/plans/<slug>/_note.md` and re-archives the run.
 - Re-archiving an unchanged run commits nothing.
-- Archive, `/sdlc:report` and `/sdlc:aar` reach the docs remote without prompting: your
-  `GIT_SSH_COMMAND` or `core.sshCommand` is kept and only gets `-o BatchMode=yes` (left as-is for
-  plink). Set `core.sshCommand` where the docs submodule reads it: your global config or the
+- Archive, `/sdlc:report` and `/sdlc:aar` reach the docs remote without prompting
+  (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`; a configured non-interactive `GIT_ASKPASS` is
+  kept): your `GIT_SSH_COMMAND` or `core.sshCommand` is kept and only gets `-o BatchMode=yes` (left
+  as-is for plink). When several archived runs share a slug, `/sdlc:report <slug>` and `/sdlc:aar`
+  pick the one from this clone's branch (and run start), else the latest, with a note naming its
+  branch and date. Set `core.sshCommand` where the docs submodule reads it: your global config or the
   submodule's own (`git -C <docs_repo.path> config core.sshCommand …`), not only the code repo's.
 - `land` (after cleanup) and `abandon` publish every run waiting in the interim store, after the
   status flip, under the lock they hold; a failure there is a warning and never blocks them.
@@ -216,8 +226,11 @@ Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
   not set it up or wait. The run is copied to the interim store
   `.git/sdlc/runs/<encodeURIComponent(branch)>/<slug>/` with a warning instead. Without `--quick`,
   the same happens when the lock stays busy for `--wait` seconds (default 30) or the push fails
-  twice. The next `archive` call (with or without a slug) archives the copy and removes it; an
-  interim copy of a run that is already archived only updates its status and note. `abandon`,
+  twice. The next `archive` call (with or without a slug) archives the copy and removes it only
+  after the push. For a run that is already archived, the copy brings every file that is new or
+  changed locally since it was archived (for example an `_aar.md` written later; the run's
+  `.checkpoint/_archived.json` records what was published), never deleting archive files and never
+  overwriting a teammate's edit of a file the run did not change. `abandon`,
   `cleanup` and `land` copy runs there too before removing a worktree. `/sdlc:doctor` reports
   waiting runs as `archive-pending` (count, oldest, last error).
 
@@ -241,7 +254,8 @@ Legacy layout migration (`migrate-runs [--from <dir>] [--dry-run | --apply]`):
   `git restore --staged --worktree -- docs/plans .gitignore` in the main checkout and `--apply`
   again. If migrate-runs created `.gitignore` (it was not tracked before), restore only
   `docs/plans` and remove the new file with `git rm --cached .gitignore && rm .gitignore`.
-- Migrated runs get `status: migrated`.
+- Migrated runs get `status: migrated`. When the docs repo would ignore a new `run.md`, `--apply`
+  refuses before changing anything, so the legacy journal is never removed without its runs.
 
 `setup` behaviour:
 

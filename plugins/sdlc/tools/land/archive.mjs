@@ -1,5 +1,6 @@
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext, NON_INTERACTIVE, NON_INTERACTIVE_CLONE } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
@@ -17,7 +18,10 @@ const END = "<!-- sdlc-run:end -->";
 const LEFTOVER_MS = 60 * 60 * 1000;
 const REQUIRED = ["run.md", "_telemetry.json"];
 
-export class ArchiveIgnored extends Refusal {}
+export class ArchiveRefused extends Refusal {}
+export class ArchiveIgnored extends ArchiveRefused {}
+const UNATTENDED_COMMIT_MS = 20000;
+const MANIFEST = "_archived.json";
 const DATED = /^(\d{4}-\d{2}-\d{2})-(.+)$/;
 export const SLUG_SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export const ISO_DATE = /^\d{4}-\d{2}-\d{2}/;
@@ -271,7 +275,7 @@ function interimItems(commonDir) {
   return out;
 }
 
-function ignoreRules(repo, paths) {
+export function ignoreRules(repo, paths) {
   const r = runGit(["check-ignore", "-v", "--", ...paths], { cwd: repo });
   const out = new Map();
   if (r.code !== 0) return out;
@@ -300,6 +304,28 @@ function unlinkIfLink(p) {
 
 export const hasInterimRuns = (commonDir) => interimItems(commonDir).length > 0;
 
+// A symlink committed on the shared docs remote would redirect every write below it.
+export function guardPath(docs, rel) {
+  const root = realpathSync(docs);
+  const segs = rel.split("/").filter(Boolean);
+  for (let i = 0; i < segs.length; i += 1) {
+    const sub = segs.slice(0, i + 1).join("/");
+    const cur = join(docs, sub);
+    if (isLink(cur)) {
+      let to = "?";
+      try {
+        to = readlinkSync(cur);
+      } catch {}
+      throw new ArchiveRefused(`${sub} in the docs checkout is a symlink (to ${to}); the run archive never writes through it: replace it with a directory on the docs main branch, then run land archive`);
+    }
+    if (!existsSync(cur)) return;
+    const real = realpathSync(cur);
+    if (real !== root && !real.startsWith(root + sep)) throw new ArchiveRefused(`${sub} resolves outside the docs checkout ${docs}`);
+  }
+}
+
+const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
+
 function placeRun(I, cfg, item, warnings) {
   const tel = readJson(join(item.src, "_telemetry.json")) ?? {};
   const date = runDate(item.src, tel);
@@ -313,16 +339,26 @@ function placeRun(I, cfg, item, warnings) {
   const prior = frontmatterOf(readText(join(dest, "run.md")))?.status;
   let status = statusFor(item.state);
   if (status === "sealed" && KEPT_STATUSES.includes(prior)) status = prior;
-  const own = readdirSync(item.src, { withFileTypes: true }).filter((e) => e.isFile() && ARTIFACT.test(e.name)).map((e) => e.name);
-  const names = [...new Set([...(reconcileOnly ? own.filter((n) => n === "_note.md") : own), "run.md"])];
+  const own = readdirSync(item.src, { withFileTypes: true }).filter((e) => e.isFile() && ARTIFACT.test(e.name) && e.name !== "run.md").map((e) => e.name);
+  const manifest = readJson(join(item.src, ".checkpoint", MANIFEST))?.files ?? null;
+  const wanted = own.filter((n) => {
+    const there = join(dest, n);
+    if (!existed || (!existsSync(there) && !isLink(there))) return true;
+    if (manifest && typeof manifest === "object") return manifest[n] !== sha(join(item.src, n));
+    return !reconcileOnly || n === "_note.md";
+  });
+  const names = [...wanted, "run.md"];
   const ignored = ignoreRules(I.docs, names.map((n) => posix.join(rel, n)));
+  const skipped = [];
   for (const [path, rule] of ignored) {
     if (REQUIRED.includes(posix.basename(path))) {
       throw new ArchiveIgnored(`the docs repo ignores ${path} (${rule}), so the run archive cannot be committed; remove that rule or change docs_repo.runs_archive, then run land archive (not deferred: retrying cannot help)`);
     }
+    skipped.push(posix.basename(path));
     warnings.push(`${path} not archived: the docs repo ignores it (${rule})`);
   }
   const placed = names.filter((n) => !ignored.has(posix.join(rel, n)));
+  const hashes = Object.fromEntries(own.filter((n) => !skipped.includes(n)).map((n) => [n, sha(join(item.src, n))]));
   mkdirSync(dest, { recursive: true });
   for (const n of placed) {
     unlinkIfLink(join(dest, n));
@@ -334,7 +370,38 @@ function placeRun(I, cfg, item, warnings) {
   const state = { ...(item.state ?? {}), branch: item.branch };
   const fresh = renderRunMd({ ...shown, started_at: id }, state, note, { slug: item.slug, date, status, docsPath: cfg.path });
   writeFileSync(join(dest, "run.md"), mergeRunMd(readText(join(dest, "run.md")), fresh));
-  return { rel, status, files: placed.map((n) => posix.join(rel, n)) };
+  return { rel, status, files: placed.map((n) => posix.join(rel, n)), skipped, hashes };
+}
+
+function keepIgnored(commonDir, item, names, warnings) {
+  if (!names.length) return true;
+  const dir = join(commonDir, "sdlc", "runs-kept", stateKey(item.branch), item.name);
+  try {
+    mkdirSync(dir, { recursive: true });
+    for (const n of names) {
+      let target = join(dir, n);
+      for (let k = 2; existsSync(target); k += 1) target = join(dir, `${n}.${k}`);
+      copyFileSync(join(item.src, n), target);
+      warnings.push(`${target}: kept here because the docs repo ignores it, so it is not in the run archive`);
+    }
+    return true;
+  } catch (e) {
+    warnings.push(`run ${item.name} of ${item.branch} kept in the interim store: saving its ignored files to ${dir} failed (${e.message})`);
+    return false;
+  }
+}
+
+function writeManifest(src, hashes) {
+  try {
+    mkdirSync(join(src, ".checkpoint"), { recursive: true });
+    writeFileSync(join(src, ".checkpoint", MANIFEST), `${JSON.stringify({ files: hashes }, null, 2)}\n`);
+  } catch {}
+}
+
+function removeCopy(src) {
+  const trash = join(dirname(src), `.old-${basename(src)}-${process.pid}-${Date.now()}`);
+  renameSync(src, trash);
+  rmSync(trash, { recursive: true, force: true });
 }
 
 function frontmatterOf(md) {
@@ -399,6 +466,7 @@ export function ensureJournal(I, cfg) {
   const dir = posix.dirname(cfg.runsArchive);
   const rel = dir === "." ? "_journal.md" : posix.join(dir, "_journal.md");
   const file = join(I.docs, rel);
+  guardPath(I.docs, rel);
   if (existsSync(file) || runGit(["check-ignore", "-q", rel], { cwd: I.docs }).code === 0) return null;
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, journalNote(cfg.runsArchive));
@@ -411,7 +479,18 @@ function git(step, args, cwd) {
   return r.stdout;
 }
 
-export function commitAndPush(ctx, cfg, I, lockRaw, write, message, seams) {
+function commit(I, msg, timeoutMs) {
+  const r = runGit(["commit", "-q", "-m", msg], { cwd: I.docs, ...(timeoutMs ? { timeout: timeoutMs } : {}) });
+  if (r.code === 0) return;
+  if (timeoutMs && r.code === -1) {
+    const lockFile = runGit(["rev-parse", "--git-path", "index.lock"], { cwd: I.docs }).stdout;
+    if (lockFile) rmSync(resolve(I.docs, lockFile), { force: true });
+    throw new StepFailed("archive-commit", `git commit did not finish within ${timeoutMs / 1000} s (a commit hook or a signing prompt waiting for input?)`);
+  }
+  throw new StepFailed("archive-commit", r.stderr || r.stdout || "git commit failed");
+}
+
+export function commitAndPush(ctx, cfg, I, lockRaw, write, message, seams, { commitTimeoutMs = 0 } = {}) {
   for (let attempt = 1; ; attempt += 1) {
     const paths = write();
     if (!paths.length) return { changed: false, commit: null };
@@ -419,7 +498,7 @@ export function commitAndPush(ctx, cfg, I, lockRaw, write, message, seams) {
     const diff = runGit(["diff", "--cached", "--quiet"], { cwd: I.docs });
     if (diff.code === 0) return { changed: false, commit: git("archive-commit", ["rev-parse", "HEAD"], I.docs) };
     if (diff.code !== 1) throw new StepFailed("archive-commit", diff.stderr || "git diff --cached failed");
-    git("archive-commit", ["commit", "-q", "-m", message()], I.docs);
+    commit(I, message(), commitTimeoutMs);
     seams.beforeDocsPush?.();
     if (!stillHeld(ctx.commonDir, lockRaw)) throw new StepFailed("docs-push", LOCK_LOST);
     const r = runGit(["push", "--no-recurse-submodules", cfg.remote, `HEAD:refs/heads/${cfg.mainBranch}`], { cwd: I.docs, ...NON_INTERACTIVE });
@@ -506,6 +585,7 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick
     let flips = [];
     let journal = null;
     const write = () => {
+      guardPath(I.docs, cfg.runsArchive);
       const notes = [];
       placed = items.map((it) => ({ it, ...placeRun(I, cfg, it, notes) }));
       flips = pendingFlips(ctx, I, cfg, new Set(placed.map((p) => p.rel)));
@@ -520,7 +600,7 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick
       if (!parts.length && journal) parts.push("add the run journal note");
       return `docs(runs): ${parts.join("; ")}`;
     };
-    const out = commitAndPush(ctx, cfg, I, lock.raw, write, message, seams);
+    const out = commitAndPush(ctx, cfg, I, lock.raw, write, message, seams, { commitTimeoutMs: quick ? (seams.commitTimeoutMs ?? UNATTENDED_COMMIT_MS) : 0 });
     result.changed = out.changed;
     result.pushed = out.changed;
     result.commit = out.commit;
@@ -530,9 +610,12 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick
           warnings.push(`run ${p.it.name} of ${p.it.branch} was preserved again during the archive; kept for the next archive`);
           continue;
         }
-        rmSync(p.it.src, { recursive: true, force: true });
+        if (!keepIgnored(ctx.commonDir, p.it, p.skipped, warnings)) continue;
+        if (inode(p.it.src) !== p.it.ino) continue;
+        removeCopy(p.it.src);
         result.drained.push({ branch: p.it.branch, run: p.it.name, path: p.rel, status: p.status });
       } else {
+        writeManifest(p.it.src, p.hashes);
         result.path = p.rel;
         result.status = p.status;
       }
@@ -545,7 +628,7 @@ export function archiveRun({ cwd, slug = null, waitSec = ARCHIVE_WAIT_SEC, quick
     return result;
   } catch (e) {
     safeReset(I, e);
-    if (e instanceof ArchiveIgnored) {
+    if (e instanceof ArchiveRefused) {
       recordError(ctx.commonDir, e.message);
       throw e;
     }
@@ -600,6 +683,7 @@ export function setRunStatus({ cwd, slug, slugs, status, branch = null, lock = n
     prepareDocsIntegration(I, NON_INTERACTIVE_CLONE);
     let marked = [];
     const write = () => {
+      guardPath(I.docs, cfg.runsArchive);
       marked = [];
       const root = join(I.docs, cfg.runsArchive);
       if (!existsSync(root)) return [];

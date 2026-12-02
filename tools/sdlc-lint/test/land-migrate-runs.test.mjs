@@ -321,6 +321,18 @@ test("a journal with neither entries nor --- delimiters but with text is kept", 
   assert.ok(hasOnMain("pipeline/_journal.md"));
 });
 
+test("an ignored run.md refuses the migration and keeps the legacy journal", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  publishLegacyRuns(fx, { ".gitignore": "run.md\n" });
+  const before = docsR("rev-parse", "main");
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, /run\.md/);
+  assert.match(r.result.error, /\.gitignore:1:run\.md/);
+  assert.equal(docsR("rev-parse", "main"), before);
+  assert.ok(hasOnMain("pipeline/_journal.md"));
+});
+
 test("a staged submodule change in the main checkout is refused", async () => {
   L = seedLegacyLayout(fx, VAULT, { worktrees: false });
   writeFileSync(join(L.mainDocs, "extra.md"), "x\n");

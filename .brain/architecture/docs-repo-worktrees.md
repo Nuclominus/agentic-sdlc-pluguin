@@ -405,7 +405,9 @@ commits straight onto the docs main branch in the integration worktree and pushe
 with one retry. `run.md` carries the flat Dataview frontmatter and the session-recorder note. No
 shared append-only files remain; `_journal.md` and `_index.md` become Dataview queries.
 `/sdlc:report` and `/sdlc:aar` read the archive after a `fetch` (one `git cat-file --batch` for
-every run's `_telemetry.json` and `run.md`), deduplicated by slug + `started_at`. To render an
+every run's `_telemetry.json` and `run.md`), deduplicated by slug + `started_at`. For `report <slug>` and `aar`, several archived runs of one
+slug resolve to this clone's (branch and, when known, `started_at` from the land state and the
+interim store), else to the latest, with a note naming its branch and date (R87). To render an
 archived run, `report` materialises it under `<tmpdir>/sdlc-archived-run/<hash>/` only when that
 base is a real directory owned by the current user with no group/other access (a `0755` base of
 ours is tightened to `0700`; a writable or foreign one is never used); otherwise it uses a fresh
@@ -433,7 +435,9 @@ legacy run moved by `migrate-runs`, D36).
   use a 600 s Bash timeout.
 - **Unattended git env (R78, R83 I1).** Network git calls made without a user at the keyboard
   (archive fetch/push, the report/aar archive read, migrate-runs) run with `GIT_TERMINAL_PROMPT=0`,
-  an empty `GIT_ASKPASS` and a timeout (20 s; 300 s for clone-like calls). Ssh is made
+  `GCM_INTERACTIVE=never` (a configured `GIT_ASKPASS` is kept: Codespaces and VS Code use
+  non-interactive helpers there) and a timeout (20 s; 300 s only for a clone or submodule init;
+  unattended archive commits also get 20 s so a hook or signing prompt cannot hold the lock, R87). Ssh is made
   non-interactive without replacing the user's own command, built per call in the repo it runs in:
   an existing `GIT_SSH_COMMAND` gets ` -o BatchMode=yes` appended; else `core.sshCommand` (a
   multi-identity setup) becomes `GIT_SSH_COMMAND` with the same suffix; else a set `GIT_SSH` is left
@@ -451,7 +455,12 @@ legacy run moved by `migrate-runs`, D36).
   `git check-ignore -v` checks every file to place: when the docs repo ignores `run.md` or
   `_telemetry.json` (the directory itself included), archive refuses naming the rule and does not
   stash (a deferral would loop forever, and a partial copy without telemetry used to spawn
-  `<slug>.2` dirs); any other ignored file is left out with a warning (R75, R83). The
+  `<slug>.2` dirs); any other ignored file is left out with a warning (R75, R83), and when it comes
+  from an interim copy it is moved to `<git-common-dir>/sdlc/runs-kept/<branch-key>/<run>/` before
+  the copy is removed (not counted by `archive-pending`, R87). Every path component from the docs
+  checkout down to the archive and to `_journal.md` is checked with `lstat`/`realpath`: a committed
+  symlink refuses the archive (recorded in `.last-error.json`, not deferred), so nothing is written
+  outside the checkout (R87). The
   commit is pushed to `<main_branch>` after a `stillHeld` fence. A rejected push fetches, resets
   and redoes the copy once. The user's checkout is never touched. On a failure the docs checkout is
   reset only when `_integration` is this repository's detached worktree (D14) and the lock was not
@@ -460,9 +469,13 @@ legacy run moved by `migrate-runs`, D36).
   removed. Re-archiving overwrites only the files the run publishes and regenerates `run.md`'s
   generated frontmatter keys and the body block between `<!-- sdlc-run:begin … -->` and
   `<!-- sdlc-run:end -->`; other frontmatter keys, text outside the markers and every other file
-  (a teammate's notes, a migrated run's `report.html` or `.checkpoint/`) survive. An interim copy
-  of a run that is already archived only reconciles its status and note (`_note.md`); its phase
-  files are not copied over teammates' edits. An unchanged run commits nothing. A copy at the
+  (a teammate's notes, a migrated run's `report.html` or `.checkpoint/`) survive. After each archive the
+  local run dir records `.checkpoint/_archived.json` (sha256 of every published file). An interim
+  copy of an archived run then brings every allowlisted file that is new to the archive or changed
+  locally since that record (an `_aar.md` written later reaches the archive at land), and leaves a
+  file the run did not change alone, so a teammate's edit of it survives; without a record only new
+  files and the note are brought. The copy is removed only after the push, by inode re-check,
+  rename to a `.old-*` name, then delete (R87). An unchanged run commits nothing. A copy at the
   target is used only when it is provably the same run: `run.md`'s `started_at` (else the archived
   telemetry's) equals the source telemetry's `started_at` (else its `.checkpoint/_started_at`
   anchor as ISO, which is then written to `run.md`); a different or unknown start goes to
@@ -523,7 +536,9 @@ kept inside the docs repo behind a committed `docs/plans` symlink into the archi
   `_journal.md` entries (`## <date> · <slug>` through `---`) are folded into the matching
   `run.md` under `## Journal <date>`; the legacy journal is removed only when every entry found a
   run and nothing else after its header failed to parse (a deviating `## ` heading or stray text
-  keeps it); a journal with no parsed entry and any text besides its `# ` title is kept too. The moves are one commit. Paths are containment-checked before any write or remove.
+  keeps it); a journal with no parsed entry and any text besides its `# ` title is kept too. Before any move, the
+  archive path is checked for committed symlinks and every new `run.md` with `check-ignore`; an
+  ignored one refuses the whole migration, so the journal is never removed without its runs (R87). The moves are one commit. Paths are containment-checked before any write or remove.
 - **Code side (`--apply`).** When `docs/plans` is tracked as a symlink, any staged change
   (gitlinks included), unstaged tracked changes (submodule drift ignored) or a detached HEAD in the
   main checkout refuses the whole run before anything changes. After the docs push,

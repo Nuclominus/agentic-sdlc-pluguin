@@ -382,6 +382,9 @@ describe("archived runs from the docs repo", () => {
     const docs = join(fx.clone, DOCS);
     assert.equal(unattendedEnv(docs, { GIT_SSH_COMMAND: "ssh -i k" }).GIT_SSH_COMMAND, "ssh -i k -o BatchMode=yes");
     assert.equal(unattendedEnv(docs, {}).GIT_SSH_COMMAND, "ssh -o BatchMode=yes");
+    const base = unattendedEnv(docs, {});
+    assert.equal(base.GCM_INTERACTIVE, "never");
+    assert.equal("GIT_ASKPASS" in base, false);
     const plink = unattendedEnv(docs, { GIT_SSH: "/usr/bin/plink" });
     assert.equal("GIT_SSH_COMMAND" in plink, false);
     assert.equal(plink.GIT_TERMINAL_PROMPT, "0");

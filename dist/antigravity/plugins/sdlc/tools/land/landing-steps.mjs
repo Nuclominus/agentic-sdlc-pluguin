@@ -1,6 +1,6 @@
 import { existsSync, realpathSync, rmSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { runGit } from "./git.mjs";
+import { runGit, NON_INTERACTIVE } from "./git.mjs";
 import { stateKey } from "./state.mjs";
 import { Refusal } from "./errors.mjs";
 
@@ -121,7 +121,7 @@ export function prepareDocsIntegration(I, opts, { create = true } = {}) {
   } else refuseForeign(I);
   if (isRepo(I.docs)) runGit(["merge", "--abort"], { cwd: I.docs });
   else initDocs(I, opts);
-  fetchDocs(I, opts);
+  fetchDocs(I, opts?.unattended ? NON_INTERACTIVE : opts);
   resetDocs(I);
 }
 

@@ -37,11 +37,11 @@ export function spyGit(root) {
 export function publishArchiveDirs(fx, dirs, archive = "sdlc/runs") {
   const work = join(fx.root, "docs-publisher");
   execFileSync("git", ["clone", "-q", fx.docsRemote, work]);
-  for (const [name, { slug, started }] of Object.entries(dirs)) {
+  for (const [name, { slug, started, branch, cost = 1 }] of Object.entries(dirs)) {
     const d = join(work, archive, name);
     mkdirSync(d, { recursive: true });
-    writeFileSync(join(d, "_telemetry.json"), JSON.stringify({ task_slug: slug, started_at: started, total_cost_usd: 1, phases: [{ phase: "a" }] }));
-    writeFileSync(join(d, "run.md"), `---\nslug: ${JSON.stringify(slug)}\nstatus: landed\n---\n`);
+    writeFileSync(join(d, "_telemetry.json"), JSON.stringify({ task_slug: slug, started_at: started, total_cost_usd: cost, phases: [{ phase: "a" }] }));
+    writeFileSync(join(d, "run.md"), `---\nslug: ${JSON.stringify(slug)}\n${branch ? `branch: ${JSON.stringify(branch)}\n` : ""}status: landed\n---\n`);
   }
   fx.git(work, "add", "-A");
   fx.git(work, "commit", "-q", "-m", "runs");

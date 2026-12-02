@@ -471,7 +471,7 @@ function foreignRun(name, { branch, slug, started }) {
   teamPush(dir, `docs: foreign run ${name}`);
 }
 
-test("a drain keeps teammates' extra files and hand edits; an interim copy of an archived run only reconciles status and note", async () => {
+test("a drain keeps teammates' extra files and hand edits; an interim copy brings only files new or changed since it was archived", async () => {
   const b = "feat/ke";
   await setup([b]);
   assert.equal((await mark([b, "in-progress", "--run", "ke"])).code, 0);
@@ -750,4 +750,77 @@ test("a run whose telemetry lacks started_at is identified by its .checkpoint/_s
   const fm = frontmatter(onMain(`sdlc/runs/${day}-an/run.md`));
   assert.equal(fm.started_at, new Date(1764496800 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"));
   assert.equal(hasOnMain(`sdlc/runs/${day}-an.2/run.md`), false);
+});
+
+test("a file added after the first archive (_aar.md) survives the drain at land", async () => {
+  const b = "feat/aar";
+  await prepared(b);
+  writeState(common(), b, { ...readState(common(), b), runs: ["aar"] });
+  const dir = sealedRun(b, "aar");
+  assert.equal((await archive(["aar"], wtOf(b))).code, 0);
+  writeFileSync(join(dir, "_aar.md"), "# AAR — aar\n");
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(onMain("sdlc/runs/2026-11-30-aar/_aar.md"), "# AAR — aar");
+  assert.equal(existsSync(interim(b, "aar")), false);
+});
+
+test("a file the docs repo ignores is kept under runs-kept, never deleted with the interim copy", async () => {
+  ignoreOnDocsMain("*.private.md\n");
+  const b = "feat/kp";
+  await setup([b]);
+  const dir = sealedRun(b, "kp");
+  writeFileSync(join(dir, "notes.private.md"), "private\n");
+  stashRun(common(), b, "kp", dir);
+  const r = await archive([], fx.clone);
+  assert.equal(r.code, 0, r.text);
+  const kept = join(common(), "sdlc", "runs-kept", stateKey(b), "kp", "notes.private.md");
+  assert.equal(readFileSync(kept, "utf8"), "private\n");
+  assert.ok(r.result.warnings.some((w) => w.includes(kept)), r.result.warnings.join("\n"));
+  assert.equal(existsSync(interim(b, "kp")), false);
+  assert.equal(hasOnMain("sdlc/runs/2026-11-30-kp/notes.private.md"), false);
+  assert.deepEqual(doctorChecks(fx.clone).filter((f) => f.id === "archive-pending"), []);
+});
+
+function symlinkOnDocsMain(name, target) {
+  const team = teamClone("docs-link");
+  rmSync(join(team, name), { recursive: true, force: true });
+  symlinkSync(target, join(team, name));
+  teamPush(team, `docs: ${name} is a symlink`);
+}
+
+test("a committed symlink in a parent of the archive is refused and recorded; nothing is written through it", async () => {
+  const outside = join(fx.root, "outside");
+  mkdirSync(outside);
+  symlinkOnDocsMain("sdlc", outside);
+  await setup(["feat/ps"]);
+  sealedRun("feat/ps", "ps");
+  for (const r of [await archive(["ps"], wtOf("feat/ps")), await archive([], fx.clone)]) {
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.result.error, /symlink/);
+    assert.match(r.result.error, /sdlc/);
+  }
+  assert.deepEqual(readdirSync(outside), []);
+  assert.equal(existsSync(interim("feat/ps", "ps")), false);
+  assert.match(JSON.parse(readFileSync(join(common(), "sdlc", "runs", ".last-error.json"), "utf8")).error, /symlink/);
+});
+
+test("an unattended archive commit that hangs (a slow hook, a pinentry) times out and defers; the next archive succeeds", async () => {
+  await setup(["feat/hk"]);
+  assert.equal((await archive([], fx.clone)).code, 0);
+  const hooks = join(fx.root, "hooks");
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\nsleep 5\n");
+  chmodSync(join(hooks, "pre-commit"), 0o755);
+  fx.git(intDocs(), "config", "core.hooksPath", hooks);
+  sealedRun("feat/hk", "hk");
+  const t0 = Date.now();
+  const r = archiveRun({ cwd: wtOf("feat/hk"), slug: "hk", quick: true }, { commitTimeoutMs: 1000 });
+  assert.ok(Date.now() - t0 < 4500, `took ${Date.now() - t0} ms`);
+  assert.equal(r.deferred, true);
+  assert.ok(existsSync(interim("feat/hk", "hk")));
+  fx.git(intDocs(), "config", "--unset", "core.hooksPath");
+  const next = await archive([], fx.clone);
+  assert.equal(next.code, 0, next.text);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-hk/run.md"));
 });

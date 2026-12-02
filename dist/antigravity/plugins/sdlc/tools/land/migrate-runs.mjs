@@ -6,7 +6,7 @@ import { runGit, isDirIgnored, NON_INTERACTIVE, NON_INTERACTIVE_CLONE } from "./
 import { acquireLock } from "./lock.mjs";
 import { Refusal, LockBusy } from "./errors.mjs";
 import { StepFailed, integrationOf, prepareDocsIntegration } from "./landing-steps.mjs";
-import { ARCHIVE_WAIT_SEC, ARTIFACT, ISO_DATE, SLUG_SAFE, commitAndPush, ensureJournal, load, renderRunMd, safeReset } from "./archive.mjs";
+import { ARCHIVE_WAIT_SEC, ARTIFACT, ISO_DATE, SLUG_SAFE, commitAndPush, ensureJournal, guardPath, ignoreRules, load, renderRunMd, safeReset } from "./archive.mjs";
 
 const JOURNAL = "_journal.md";
 const ENTRY = /^## (\d{4}-\d{2}-\d{2}) (?:·|-) (\S+)\s*$/;
@@ -360,6 +360,12 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
     const write = () => {
       plan = planMoves(reader, cfg, source);
       if (!plan.moves.length && plan.journal?.action !== "remove") return [];
+      guardPath(I.docs, cfg.runsArchive);
+      const ignored = ignoreRules(I.docs, plan.moves.map((m) => posix.join(m.to, "run.md")));
+      if (ignored.size) {
+        const [path, rule] = [...ignored][0];
+        throw refuse(`the docs repo ignores ${path} (${rule}), so the migrated runs could not be committed with their run.md; remove that rule, then re-run (nothing was changed)`);
+      }
       const archiveRoot = join(I.docs, cfg.runsArchive);
       const paths = [];
       for (const m of plan.moves) {

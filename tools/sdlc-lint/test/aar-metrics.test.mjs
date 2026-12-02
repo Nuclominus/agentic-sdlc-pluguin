@@ -5,7 +5,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { landHarness } from "./helpers/land-harness.mjs";
-import { writeSealedRun } from "./helpers/archived-runs.mjs";
+import { writeSealedRun, publishArchiveDirs } from "./helpers/archived-runs.mjs";
+import { writeState } from "../../../plugins/sdlc/tools/land/state.mjs";
 import { run as archiveVerb } from "../../../plugins/sdlc/tools/land/archive.mjs";
 import { computeMetrics, computeMetricsFile } from "../lib/aar-metrics.mjs";
 
@@ -176,6 +177,23 @@ describe("archived runs", () => {
     const d = computeMetricsFile("arch-1", fx.clone);
     assert.equal(d.task_slug, "arch-1");
     assert.equal(d.totals.cost_usd, 0.7);
+  });
+
+  test("the archived run of this clone's branch wins over a later same-slug run; else the latest with a note", async () => {
+    await setup(["feat/a"]);
+    publishArchiveDirs(fx, {
+      "2026-11-28-dup": { slug: "dup", started: "2026-11-28T10:00:00Z", branch: "feat/mine", cost: 3 },
+      "2026-11-30-dup": { slug: "dup", started: "2026-11-30T10:00:00Z", branch: "feat/theirs", cost: 5 },
+    });
+    const latest = computeMetricsFile("dup", fx.clone);
+    assert.equal(latest.totals.cost_usd, 5);
+    assert.match(latest.archived_from.note, /feat\/theirs/);
+    assert.match(latest.archived_from.note, /2026-11-30/);
+    writeState(join(fx.clone, ".git"), "feat/mine", { branch: "feat/mine", stage: "cleaned", runs: ["dup"], history: [] });
+    const mine = computeMetricsFile("dup", fx.clone);
+    assert.equal(mine.totals.cost_usd, 3);
+    assert.equal(mine.archived_from.branch, "feat/mine");
+    assert.equal(mine.archived_from.note ?? null, null);
   });
 
   test("a slug missing locally and from the archive still throws", async () => {
