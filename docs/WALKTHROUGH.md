@@ -249,15 +249,18 @@ STATUS: PR ready
 ## Parallel tasks with a docs repo
 
 The same project, now with its documentation in a separate repository attached as the submodule
-`docs-vault`. Two tasks run in parallel, each in its own worktree: one is landed, the other is
+`.obsidian-vault`. Two tasks run in parallel, each in its own worktree: one is landed, the other is
 dropped. The lifecycle behind it is in [How it works](WORKFLOW.md#6-docs-repo-and-parallel-worktrees-opt-in).
+On an Android project the docs repository is the project vault, and its path stays
+`.obsidian-vault`: Android Foundation's vault checks and the documentation Definition of Done look
+for the vault there, so a docs repo at any other path leaves the PR blocked on a missing vault.
 
 ### Configure once
 
 ```yaml
 # .sdlc/sdlc.local.yaml
 docs_repo:
-  path: docs-vault
+  path: .obsidian-vault
   main_branch: main
   remote: origin
 base_branch: develop
@@ -276,7 +279,7 @@ From the main checkout:
 ```
 
 Each call creates `.worktrees/feat-settings-dark-mode` (and `.worktrees/feat-onboarding-carousel`)
-from `origin/develop`, checks out `docs-vault` inside it on a docs branch with the same name, and
+from `origin/develop`, checks out `.obsidian-vault` inside it on a docs branch with the same name, and
 leaves the branch at stage `setup`. Starting a run in the main checkout instead is refused:
 
 ```
@@ -299,8 +302,8 @@ Open one session in each worktree and start the runs side by side:
 
 Each run marks its branch `in-progress`, works in its own `docs/plans/<slug>/` (git-ignored, inside
 the worktree), and ends in the documentation phase: `document-writer` commits the docs as
-`docs: settings-dark-mode` on the docs branch in `docs-vault`, pushes the code branch and opens the
-PR. It never stages the `docs-vault` gitlink. The branch moves to `docs-committed`, `pr-open` and
+`docs: settings-dark-mode` on the docs branch in `.obsidian-vault`, pushes the code branch and opens the
+PR. It never stages the `.obsidian-vault` gitlink. The branch moves to `docs-committed`, `pr-open` and
 `awaiting-decision`. When the run is sealed, its records are archived on the docs main branch under
 `sdlc/runs/2026-12-02-settings-dark-mode/`; on the project's first run, before the `_integration`
 worktree exists, they wait in `.git/sdlc/runs/` and the first `land` publishes them.
@@ -329,6 +332,7 @@ setup → in-progress → docs-committed → pr-open → **[awaiting-decision]**
 
 ## Next step
 /sdlc:land feat/settings-dark-mode
+handoff: /work/app/.git/sdlc/land/feat%2Fsettings-dark-mode.md
 ```
 
 Then the question "Land `feat/settings-dark-mode` now?" with **Land now** and **Later**. Both
@@ -348,7 +352,7 @@ feat/settings-dark-mode  | awaiting-decision | 1    | 1     | OPEN 6✓ 0✗ | /
 ```
 
 The command shows the handoff, asks for confirmation, then runs `land`. Under the merge lock, in
-`.worktrees/_integration`, it merges the docs branch into `docs-vault` `main`, merges the code
+`.worktrees/_integration`, it merges the docs branch into `.obsidian-vault` `main`, merges the code
 branch into `develop`, and commits `chore: bump docs submodule for feat/settings-dark-mode`. All
 three are local until each is clean; then it pushes docs `main` first and `develop` second, and
 GitHub marks PR #41 merged. It removes the worktree and the local branch, flips the archived

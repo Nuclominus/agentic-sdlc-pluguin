@@ -97,8 +97,8 @@ resolve, `gen-mermaid.mjs` re-run, `validate-docs.mjs` clean or every finding es
 AI mentions, no change statistics, no test checklists in the description.
 
 **Docs-repo mode** (`docs_repo` in `.sdlc/sdlc.local.yaml`). The run happens in a task worktree
-under `worktrees_dir` (default `.worktrees/<branch>/`), and the vault is the docs submodule there,
-on the same-named docs branch. The vault path stays hard-coded, so the project uses
+under `worktrees_dir` (default `.worktrees/<branch-dir>/`, the branch name with `/` replaced by
+`-`), and the vault is the docs submodule there, on the same-named docs branch. The vault path stays hard-coded, so the project uses
 `docs_repo.path: .obsidian-vault`. Vault notes are committed inside the submodule as
 `docs: <slug>`; the code commit excludes the `.obsidian-vault` gitlink, which only `/sdlc:land`
 moves. The run's `docs_repo_rules` trailer carries the exact commands.

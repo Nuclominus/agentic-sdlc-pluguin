@@ -34,7 +34,7 @@ status: in-progress
 | J1 | multi-host portability — one SSOT, emitted host packages (ADR-0029) | muted (ADR-0046, 2026-12-01) — Antigravity support is outdated: `dist/antigravity/` deleted and the `emit` gate dropped; emitter, host descriptor and overlays kept dormant. Phases 1 and 3 had been met on `agy` 1.1.27/1.1.28. Codex (Phase 2) never started | #282 |
 | K1 | standalone brief intake `/sdlc:brief` + `/sdlc:start --brief` (ADR-0042) | done | #258 |
 | K2 | project Q&A `/sdlc:ask-me` + read-only `project-researcher` agent (ADR-0043) | done | #260 |
-| K3 | docs repo as a submodule, parallel worktrees, lock-guarded local landing `land` (ADR-0044) | done pending PR-6 (documentation review) — all six code PRs merged; follow-ups are standalone backlog items (Track K); a live docs-repo `/sdlc:start` run is a release-checklist item | #272, #274, #276, #278, #280, #289 |
+| K3 | docs repo as a submodule, parallel worktrees, lock-guarded local landing `land` (ADR-0044) | done — docs review in PR-6 (docs/docs-repo-review) — all six code PRs merged; follow-ups are standalone backlog items (Track K); a live docs-repo `/sdlc:start` run is a release-checklist item | #272, #274, #276, #278, #280, #289 |
 | L1 | orchestration policies — `--policy=NAME`, `standard` + strict `goal` (ADR-0045) | in-progress — PR-1 (resolution) and PR-2 (enforcement) merged; PR-3 (`goal.yaml`, report, evals) next | #281, #288 |
 
 _Open: E1, E3, E4, E7, E8, F1, F2, G2, and the two Track H re-measurements. (`kotlinx.serialization`

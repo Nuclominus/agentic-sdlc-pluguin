@@ -63,7 +63,7 @@ Step-by-step guide, optional dependencies and upgrading an existing install →
 | `/sdlc:brief ["idea"]` | Interview you and write a task brief |
 | `/sdlc:ask-me "question"` | Sourced answers about the project, read-only |
 | `/sdlc:batch "t1" "t2"` | Parallel pipelines in isolated worktrees |
-| `/sdlc:land [setup\|status\|abandon\|cleanup] <branch>` | Docs repo mode (opt-in): create a task worktree, then land its docs and code together, or abandon it ([how it works](docs/WORKFLOW.md#6-docs-repo-and-parallel-worktrees-opt-in)) |
+| `/sdlc:land [<branch>\|setup <branch>\|status [<branch>]\|abandon <branch>\|cleanup <branch>\|archive [<slug>]\|migrate-runs]` | Docs repo mode (opt-in): create a task worktree, then land its docs and code together, or abandon it ([how it works](docs/WORKFLOW.md#6-docs-repo-and-parallel-worktrees-opt-in)) |
 | `/sdlc:init` | Detect the stack, scaffold `.sdlc/sdlc.local.yaml` |
 | `/sdlc:extension [--list]` | Author the Project Extension Manifest |
 | `/sdlc:report` | Cost rollup across all runs (deterministic, no LLM) |

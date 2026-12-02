@@ -13,13 +13,14 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
   `sdlc/runs`). Each task runs in its own worktree with its own docs branch, and docs land only
   together with their code.
   - **`/sdlc:land`** fronts the new dependency-free `tools/land/cli.mjs`: `setup <branch>` (or
-    `--adopt <path>`), `status [--all] [--handoff]`, bare `<branch>` to land, `abandon`,
+    `--adopt <path>`), `status [<branch>] [--all]` and `status <branch> --handoff`, bare `<branch>` to land, `abandon`,
     `cleanup`, `archive` and `migrate-runs`. `land` merges docs, then code, then bumps the
     submodule pointer in a detached `_integration` worktree under one merge lock, pushes only when
     all three are clean (docs main first), retries a rejected code push once and resumes from the
     last persisted stage. Only `land` moves the gitlink; any gitlink change on the branch is
-    discarded. Every verb takes `--json` and exits `0` ok, `1` refused or failed, `2` usage, `3`
-    lock busy.
+    discarded. Every verb takes `--json` and exits `0` ok, `1` refused or failed, `2` usage;
+    `land`, `abandon`, `cleanup` and `migrate-runs` exit `3` on a busy merge lock, while `archive`
+    defers the run and exits `0` with `deferred: true`.
   - **The pipeline in docs repo mode.** The run starts only in a task worktree (the resolver halts
     in the main checkout and names the `setup` command, and halts when `docs/plans` is not a plain
     git-ignored directory in the worktree); the orchestrator adopts a worktree `setup` did not

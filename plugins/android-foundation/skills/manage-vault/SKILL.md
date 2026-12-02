@@ -55,8 +55,8 @@ note without it is human/agent-written content (untouchable).
   worktrees). The vault is then the docs repository attached as a submodule. The vault path is
   hard-coded, so the project must use `docs_repo.path: .obsidian-vault`; with any other path this
   skill and the roles never see the vault. The submodule is tracked as a gitlink, which passes the
-  check above. Run the skill in a task worktree (`<worktrees_dir>/<branch>/`, default
-  `.worktrees/`, created by `/sdlc:land setup`), whose vault checkout is on the same-named docs
+  check above. Run the skill in a task worktree (`<worktrees_dir>/<branch-dir>/`, the branch name with `/`
+  replaced by `-`, default `.worktrees/`, created by `/sdlc:land setup`), whose vault checkout is on the same-named docs
   branch, never in the main checkout: living docs reach docs main only through `/sdlc:land`.
   Commit vault changes inside the submodule (`git -C .obsidian-vault commit`), and never commit
   the `.obsidian-vault` gitlink in the code repo; only `land` moves it.

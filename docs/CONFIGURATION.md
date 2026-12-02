@@ -214,8 +214,10 @@ Doctor finding ids: `git-version`, `worktrees-ignored`, `plans-not-ignored`, `gi
 review) and `legacy-run-layout` (error: run records behind a committed `docs/plans` symlink). Its fix
 commands use the absolute path of `cli.mjs`.
 
-Every verb takes `--json` and exits `0` ok, `1` refused or failed with a reason, `2` usage error,
-`3` merge lock busy (the holder is named; `--wait <sec>` waits). The lifecycle (`setup`, the run,
+Every verb takes `--json` and exits `0` ok, `1` refused or failed with a reason, `2` usage error.
+`land`, `abandon`, `cleanup` and `migrate-runs` exit `3` when the merge lock is busy (the holder is
+named; `--wait <sec>` waits); `archive` defers the run instead and exits `0` with `deferred: true`;
+`status`, `doctor` and `mark` never take the lock. The lifecycle (`setup`, the run,
 the end-of-run handoff and land question, `land`, `abandon`, `cleanup`) and the gitlink rule are
 described in [How it works](WORKFLOW.md#6-docs-repo-and-parallel-worktrees-opt-in).
 

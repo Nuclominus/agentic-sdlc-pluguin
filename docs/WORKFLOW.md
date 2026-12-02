@@ -310,14 +310,17 @@ Nothing here applies until `docs_repo` is set in `.sdlc/sdlc.local.yaml` (keys a
     feat-login/                     task worktree for branch feat/login
       <docs_repo.path>/             real submodule checkout on its own docs branch feat/login
       docs/plans/<slug>/            run records: a plain, git-ignored directory
-    _integration/                   detached at <remote>/<base_branch>; only land and archive use it
-  .git/sdlc/land/<branch>.json      per-branch state (the source of truth) + <branch>.md handoff
-  .git/sdlc-merge.lock              one merge lock for land, abandon, cleanup and archive
+    _integration/                   detached at <remote>/<base_branch>; used by land, archive,
+                                    status flips and abandon (for a pending land ref), never by hand
+  .git/sdlc/land/<key>.json         per-branch state (the source of truth) + <key>.md handoff;
+                                    <key> is the URI-encoded branch, e.g. feat%2Flogin.json
+  .git/sdlc-merge.lock              one merge lock for land, abandon, cleanup, archive, migrate-runs
 ```
 
 ### Lifecycle
 
-1. **Create the worktree.** `/sdlc:land setup <branch>` creates `<worktrees_dir>/<branch-dir>`,
+1. **Create the worktree.** `/sdlc:land setup <branch>` creates `<worktrees_dir>/<branch-dir>`
+   (the branch name with `/` replaced by `-`),
    checks out the docs submodule on a docs branch of the same name and records the state `setup`.
    A worktree made by other means is adopted when a run starts in it (`setup --adopt`).
 2. **Run the pipeline inside it.** `/sdlc:start` halts in the main checkout and prints the `setup`
@@ -349,6 +352,8 @@ flowchart TD
     DML -. docs-only .-> GB
     CML -. no docs changes .-> CP
     AD -- "/sdlc:land abandon" --> AB[abandoned]
+    DML & CML & GB & DP & CP -. failure .-> F[failed]
+    F -. local failure, new run .-> AD
 ```
 
 `abandon` is allowed from every stage before `docs-pushed`; after that only `land` may continue,
@@ -356,7 +361,9 @@ and after `landed` the branch is closed. A failure during landing moves the bran
 `failed` with the stage it left (`failed_at`), a reason and a next action. A local failure (before
 anything was pushed) can be landed again, abandoned, or returned to `awaiting-decision` by a new run.
 A PR merged on GitHub before `land` shows as `pr-merged-externally`, and the next action becomes
-`/sdlc:land <branch> --docs-only`.
+`/sdlc:land <branch> --docs-only`, but only when the merge kept the branch's commits (a merge commit
+or a fast-forward, so the branch is already in `<remote>/<base_branch>`). After a squash or rebase
+merge the status still shows the plain `/sdlc:land <branch>`.
 
 ### How `land` lands
 
@@ -395,7 +402,9 @@ remote), the run waits in `.git/sdlc/runs/` and the next archive, `land` or `aba
 docs repo behind a committed `docs/plans` symlink is halted until `/sdlc:doctor` migrates it
 (`land migrate-runs`, dry run first, applied only on your yes).
 
-Every verb exits `0` ok, `1` refused or failed with a reason, `2` usage error, `3` lock busy. The
+Every verb exits `0` ok, `1` refused or failed with a reason, `2` usage error. `land`, `abandon`,
+`cleanup` and `migrate-runs` exit `3` when the merge lock is busy; `archive` never does: it defers
+the run and exits `0` with `deferred: true`. `status`, `doctor` and `mark` never take the lock. The
 minimum git version is 2.33.0. The decisions behind all of this are recorded in ADR-0044 in the
 [`.brain/`](../.brain/) vault.
 
