@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-02 | #304 | `chore` | — | [[changes/2026-12-02-PR-304-bump-sdlc-and-android-foundation-to-3-5-0]] |
 | 2026-12-02 | #302 | `docs` | — | [[changes/2026-12-02-PR-302-record-the-live-abandon-run]] |
 | 2026-12-02 | #297 | `docs` | — | [[changes/2026-12-02-PR-297-record-the-first-live-docs-repo-run]] |
 | 2026-12-02 | #295 | `test` | — | [[changes/2026-12-02-PR-295-fix-the-same-slug-archive-test-flake]] |
