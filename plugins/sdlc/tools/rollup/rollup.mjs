@@ -18,11 +18,11 @@ const pct = (r) => (r == null ? "—" : `${Math.round(Number(r) * 100)}%`);
 const DEFAULT_POLICY = "standard";
 const policyOf = (telemetry) => (typeof telemetry.policy === "string" && telemetry.policy ? telemetry.policy : DEFAULT_POLICY);
 
-// Rounds per phase in one run; a review re-entry pass spends the same budget, so it counts too.
+// Judged rounds only, as run/loop.mjs counts them; a review re-entry pass shares review's budget.
 function roundsByPhase(loopRounds) {
   const out = {};
   for (const r of Array.isArray(loopRounds) ? loopRounds : []) {
-    if (r && typeof r.phase === "string" && r.phase) out[r.phase] = (out[r.phase] ?? 0) + 1;
+    if (r && typeof r.phase === "string" && r.phase && r.decision !== "repeat") out[r.phase] = (out[r.phase] ?? 0) + 1;
   }
   return out;
 }
@@ -309,7 +309,7 @@ ${barCell(r.cost_usd, maxRunCost)}</tr>`).join("\n");
   const policySection = `<section><h2>By policy</h2>
 <table><thead><tr><th>Policy</th><th class="num">Runs</th><th class="num">Cost</th><th class="num">Cap breaches</th><th>Loop rounds (rounds×runs)</th></tr></thead>
 <tbody>${policyRows}</tbody></table>
-<p class="note">A run without a recorded policy counts as <code>standard</code>. A review re-entry pass counts toward review's rounds.</p></section>`;
+<p class="note">A run without a recorded policy counts as <code>standard</code>. Only judged rounds count: a redone round is left out, and a review re-entry pass counts toward review's rounds.</p></section>`;
 
   const qaKeys = Object.keys(agg.qa_distribution).sort((a, b) => Number(a) - Number(b));
   const maxQa = Math.max(...qaKeys.map((k) => agg.qa_distribution[k]), 1);

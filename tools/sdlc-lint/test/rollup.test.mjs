@@ -311,6 +311,14 @@ test("by_policy: the loop-round distribution counts runs per number of rounds, r
   assert.deepEqual(agg.by_policy.find((p) => p.policy === "standard").loop_rounds, { review: { "2": 1 } });
 });
 
+test("by_policy: a redone round (repeat) is not a loop round", () => {
+  const agg = computeRollup([
+    { slug: "redo", telemetry: { ...load("run-a"), policy: "goal",
+      loop_rounds: [round("review", { decision: "repeat" }), round("review"), round("test", { decision: "repeat" }), round("test", { decision: "return" }), round("test")] } },
+  ]);
+  assert.deepEqual(agg.by_policy[0].loop_rounds, { review: { "1": 1 }, test: { "2": 1 } });
+});
+
 test("by_policy: a malformed loop_rounds or policy value is tolerated", () => {
   const agg = computeRollup([
     { slug: "x", telemetry: { ...load("run-a"), policy: "", loop_rounds: "nope" } },

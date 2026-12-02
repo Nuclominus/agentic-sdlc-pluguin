@@ -1,5 +1,5 @@
 name: goal
-description: Strict hand-off — review loops until no finding of any severity is open, tests end green with every AC covered, security loops back to development, QA asks instead of grinding on.
+description: Strict hand-off — review loops until no finding of any severity is open, tests end green with every AC covered or waived with a reason, security loops back to development, QA asks instead of grinding on.
 requires_phases: [review, test]
 review:
   max_rounds: 5
