@@ -228,12 +228,17 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     return docsLanded(docsMerge);
   }
 
+  // The remote docs branch is followed only when it builds on what land pushed, never a rewrite.
   function docsTip() {
-    for (const ref of [`refs/remotes/${cfg.remote}/${branch}`, I.ref]) {
+    const at = (ref) => {
       const r = runGit(["rev-parse", "--verify", "-q", ref], { cwd: I.docs });
-      if (r.code === 0) return r.stdout;
-    }
-    return null;
+      return r.code === 0 ? r.stdout : null;
+    };
+    const pushed = at(I.ref);
+    const remote = at(`refs/remotes/${cfg.remote}/${branch}`);
+    if (!pushed) return remote;
+    if (remote && remote !== pushed && isAncestor(I.docs, pushed, remote)) return remote;
+    return pushed;
   }
 
   function replaceClosedDocs(label) {

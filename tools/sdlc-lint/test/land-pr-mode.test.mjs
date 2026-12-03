@@ -410,3 +410,20 @@ test("a closed docs PR whose branch already reached docs main still lands", asyn
   assert.ok(isAncestor(fx.docsRemote, p.docsTip, "main"));
   assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
 });
+
+test("a rewritten docs branch is not followed by a replacement docs PR", async () => {
+  const b = "rewritten";
+  const p = await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(code.number);
+  gh.prs.find((x) => x.repo === fx.docsRemote).state = "CLOSED";
+  fx.git(p.docs, "reset", "--hard", "HEAD^");
+  commitFile(p.docs, "other.md", "other\n", "docs: unrelated rewrite");
+  fx.git(p.docs, "push", "--force", "origin", `HEAD:refs/heads/${b}`);
+  gh.open({ repo: fx.docsRemote, head: b });
+  const r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.match(readState(common(), b).next_action, /open a new docs PR/);
+  assert.equal(stage(b), "failed");
+});
