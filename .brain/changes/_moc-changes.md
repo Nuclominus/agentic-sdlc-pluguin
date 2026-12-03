@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-03 | #313 | `feat` | — | [[changes/2026-12-03-PR-313-pr-landing-mode-surface-status-doctor-sdlc-land-text]] |
 | 2026-12-03 | #311 | `feat` | — | [[changes/2026-12-03-PR-311-pr-landing-mode-code-pr-docs-pr-gitlink-bump-pr]] |
 | 2026-12-03 | #309 | `chore` | — | [[changes/2026-12-03-PR-309-bump-sdlc-to-3-6-0]] |
 | 2026-12-03 | #307 | `feat` | — | [[changes/2026-12-03-PR-307-archive-the-whole-run-dir-migrate-runs-empties-the-legacy-di]] |
