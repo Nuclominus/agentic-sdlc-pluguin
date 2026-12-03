@@ -311,8 +311,9 @@ Nothing here applies until `docs_repo` is set in `.sdlc/sdlc.local.yaml` (keys a
   base branch that requires a pull request rejects the code push after the docs push has landed:
   the branch sticks at `failed@docs-pushed` (doctor: `docs-without-code`), every other `land` is
   refused and `abandon` is closed. `land` checks neither review nor CI, so landing only after
-  approval is your discipline. Protected-branch and PR-merge setups need the PR/hybrid landing
-  mode, which is not built yet (backlog K3-a).
+  approval is your discipline. Protected-branch and PR-merge setups use `landing.mode: pr`
+  (ADR-0048): `land` then pushes feature branches only and lands through a code PR, a docs PR and
+  a docs submodule bump PR, merged by GitHub once review and checks pass.
 - **Committed ignore lines.** `/.worktrees/` (or your `worktrees_dir`) and `/docs/plans/` must be in
   `.gitignore` on the base branch, committed and pushed: task worktrees are created from
   `<remote>/<base_branch>`, and `setup` refuses while either path is not ignored.

@@ -10,6 +10,8 @@ import { run as retireRun } from "../../../plugins/sdlc/tools/land/retire.mjs";
 import { readState } from "../../../plugins/sdlc/tools/land/state.mjs";
 import { LOCK_NAME } from "../../../plugins/sdlc/tools/land/lock.mjs";
 import { bumpBranchOf } from "../../../plugins/sdlc/tools/land/land-pr.mjs";
+import { run as statusRun } from "../../../plugins/sdlc/tools/land/status.mjs";
+import { run as doctorRun } from "../../../plugins/sdlc/tools/land/doctor.mjs";
 
 const { fx, common, codeR, docsR, commitFile, prepared, otherClone, path, isAncestor } = landHarness();
 
@@ -441,4 +443,107 @@ test("--accept-docs-rewrite is refused in local mode", async () => {
   const r = await land([b, "--accept-docs-rewrite"]);
   assert.equal(r.code, 1);
   assert.match(r.result.error, /belongs to the pr landing mode/);
+});
+
+const handoff = async (b) => (await statusRun([b, "--handoff"], { cwd: fx.clone, exec: gh.exec })).result.row;
+const authed = (cmd, args, opts) => (cmd === "gh" && args[0] === "auth" ? { status: 0, stdout: "", stderr: "Logged in" } : gh.exec(cmd, args, opts));
+const doctor = async (exec = authed) => (await doctorRun([], { cwd: fx.clone, exec })).result.findings;
+
+test("status names the PR each pr stage waits on, and /sdlc:land once it merged", async () => {
+  const b = "watched";
+  await prepared(b);
+  const code = codePr(b);
+  let row = await handoff(b);
+  assert.equal(row.pr_mode, true);
+  assert.equal(row.derived, null);
+  await land([b]);
+  row = await handoff(b);
+  assert.equal(row.waiting.kind, "code");
+  assert.equal(row.waiting.state, "OPEN");
+  assert.equal(row.nextAction, `wait for code PR #${code.number} to merge (auto-merge is on), then /sdlc:land ${b}`);
+  const text = (await statusRun([b, "--handoff"], { cwd: fx.clone, exec: gh.exec })).text;
+  assert.match(text, /Landing mode: pr/);
+  assert.match(text, new RegExp(`Code PR: #${code.number}`));
+  assert.match(text, new RegExp(`Waiting on: code PR #${code.number} — OPEN`));
+
+  gh.complete(code.number);
+  row = await handoff(b);
+  assert.equal(row.nextAction, `/sdlc:land ${b}`);
+
+  await land([b]);
+  row = await handoff(b);
+  const docs = gh.prs.find((x) => x.repo === fx.docsRemote);
+  assert.equal(row.stage, "pr:docs-merging");
+  assert.equal(row.waiting.kind, "docs");
+  assert.equal(row.waiting.number, docs.number);
+  assert.match(row.nextAction, new RegExp(`^wait for docs PR #${docs.number} to merge`));
+});
+
+test("status in pr mode: a closed code PR points at reopen or abandon, a conflicting one at the conflicts", async () => {
+  const b = "closedstatus";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  code.mergeable = "CONFLICTING";
+  assert.equal((await handoff(b)).nextAction, `resolve the conflicts in code PR #${code.number}, then /sdlc:land ${b}`);
+  code.state = "CLOSED";
+  assert.equal((await handoff(b)).nextAction, `reopen code PR #${code.number}, then /sdlc:land ${b}; or /sdlc:land abandon ${b}`);
+});
+
+test("status in pr mode never derives pr-merged-externally from a merged code PR", async () => {
+  const b = "external";
+  await prepared(b);
+  const code = codePr(b);
+  fx.git(fx.clone, "push", "-q", "origin", `refs/heads/${b}:refs/heads/${b}`);
+  gh.exec("gh", ["pr", "merge", String(code.number), "--merge"], { cwd: fx.clone });
+  assert.equal(code.state, "MERGED");
+  fx.git(fx.clone, "fetch", "-q", "origin");
+  const row = await handoff(b);
+  assert.equal(row.derived, null);
+  assert.equal(row.nextAction, `/sdlc:land ${b}`);
+  writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), `docs_repo:\n  path: ${DOCS}\n`);
+  assert.equal((await handoff(b)).derived, "pr-merged-externally", "local mode derives it");
+});
+
+test("doctor in pr mode checks gh and reports a closed landing PR", async () => {
+  const b = "doctored";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  let f = await doctor();
+  assert.equal(f.find((x) => x.id === "gh-auth").level, "ok");
+  assert.equal(f.some((x) => x.id === "landing-pr-closed"), false);
+  code.state = "CLOSED";
+  f = await doctor();
+  const closed = f.find((x) => x.id === "landing-pr-closed");
+  assert.match(closed.message, new RegExp(`code PR #${code.number} was closed`));
+  assert.match(closed.fix, /abandon/);
+
+  f = await doctor(gh.exec);
+  assert.equal(f.find((x) => x.id === "gh-auth").level, "error");
+  assert.match(f.find((x) => x.id === "gh-auth").message, /not installed/);
+  const unauth = (cmd, args, opts) => (args[0] === "auth" ? { status: 1, stdout: "", stderr: "You are not logged into any GitHub hosts." } : gh.exec(cmd, args, opts));
+  f = await doctor(unauth);
+  assert.match(f.find((x) => x.id === "gh-auth").message, /not authenticated: You are not logged/);
+});
+
+test("doctor does not report docs-without-code while the bump PR waits", async () => {
+  const b = "bumpwait";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(code.number);
+  await land([b]);
+  gh.complete(gh.prs.find((x) => x.repo === fx.docsRemote).number);
+  await land([b]);
+  assert.equal(stage(b), "pr:bump-merging");
+  const f = await doctor();
+  assert.equal(f.some((x) => x.id === "docs-without-code"), false, JSON.stringify(f));
+  assert.equal((await handoff(b)).waiting.kind, "bump");
+});
+
+test("doctor in local mode does not call gh", async () => {
+  writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), `docs_repo:\n  path: ${DOCS}\n`);
+  const f = await doctor(() => assert.fail("gh called"));
+  assert.equal(f.some((x) => x.id === "gh-auth"), false);
 });

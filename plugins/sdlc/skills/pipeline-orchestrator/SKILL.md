@@ -2158,7 +2158,10 @@ cleanup removes this worktree. Skipped under `--dry-run`.
    handoff's next-step command. **Interactive:** `AskUserQuestion`
    "Land `<branch>` now?" with **Land now** / **Later**. When Step 4's checks failed, QA reported
    failing tests, or security findings were left unremediated, name each one in the question and
-   offer **Later** first. **Later** → print the handoff's next-step command.
+   offer **Later** first. When the handoff's `## Where it stands` has a `Landing mode: pr` line
+   (ADR-0048), ask "Start landing `<branch>` through pull requests now?" instead and say that
+   **Land now** turns on auto-merge for the code PR, which GitHub merges once review and checks
+   pass. **Later** → print the handoff's next-step command.
    **Land now** → take the main root: the first `worktree ` line of `git worktree list --porcelain`
    (run it alone and read that line). Then run `land` and the handoff each in its own subshell with
    that root as the cwd, so neither depends on this worktree, which `land`'s cleanup deletes.
@@ -2173,7 +2176,9 @@ cleanup removes this worktree. Skipped under `--dry-run`.
    otherwise summarise `steps` and `stage` and list every `warnings` entry verbatim. Then print the
    handoff. When `stage` is `cleaned` and `warnings` has no `adopted worktree left in place` entry,
    tell the user this session's worktree is gone and that they continue from `<main root>`, naming
-   that path; an adopted worktree stays where it is.
+   that path; an adopted worktree stays where it is. In pr mode a result with a `waiting` field has
+   not landed: name the PR it waits on (`waiting.kind`, `waiting.number`, `waiting.url`) and tell the
+   user to run `/sdlc:land <branch>` from `<main root>` after it merges. Never poll or merge it.
 
 ---
 

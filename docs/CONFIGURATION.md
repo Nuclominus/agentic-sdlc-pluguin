@@ -247,7 +247,9 @@ Doctor finding ids: `git-version`, `worktrees-ignored`, `plans-not-ignored`, `gi
 `docs-plans-overlap`, `config-warnings`, `lock-held` (ok), `lock-unreadable`, `stale-lock`,
 `parked-live-lock` (error, manual fix only), `stale-leftovers`, `failed-branches`, `docs-without-code` (error: docs on main without code), `corrupt-state`,
 `archive-pending` (runs waiting to be archived), `archive-kept` (files kept out of the archive, for
-review) and `legacy-run-layout` (error: run records behind a committed `docs/plans` symlink). Its fix
+review), `legacy-run-layout` (error: run records behind a committed `docs/plans` symlink), and with
+`landing.mode: pr` `gh-auth` (error when gh is missing or not authenticated) and `landing-pr-closed`
+(a `pr:*` branch whose waiting PR was closed without merging). Its fix
 commands use the absolute path of `cli.mjs`.
 
 Every verb takes `--json` and exits `0` ok, `1` refused or failed with a reason, `2` usage error.

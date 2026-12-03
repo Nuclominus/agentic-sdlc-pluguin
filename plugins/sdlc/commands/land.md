@@ -18,7 +18,7 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" <verb> …
 
 | Invocation | Runs |
 |---|---|
-| `/sdlc:land <branch> [--docs-only] [--keep] [--wait <sec>]` | `status <branch> --handoff`, confirm, then `land <branch> [flags]`, then `status <branch> --handoff` |
+| `/sdlc:land <branch> [--docs-only] [--accept-docs-rewrite] [--keep] [--wait <sec>]` | `status <branch> --handoff`, confirm, then `land <branch> [flags]`, then `status <branch> --handoff` |
 | `/sdlc:land setup <branch> [--from <ref>]` or `setup --adopt <path>` | `setup …` |
 | `/sdlc:land status [<branch>] [--all] [--handoff]` | `status …` |
 | `/sdlc:land abandon <branch> [--keep-worktree] [--discard-docs] [--discard-changes]` | `abandon …`, then `status <branch> --handoff` |
@@ -29,8 +29,8 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" <verb> …
 
 `mark` and `doctor` are not exposed as verbs (the orchestrator and `/sdlc:doctor` own them); the
 one `mark` this command runs is the step before landing below. Pass only flags the user typed;
-never invent flags. The one exception: add `--docs-only` to `land` when the handoff's next step
-names it.
+never invent flags. The exceptions: add `--docs-only` or `--accept-docs-rewrite` to `land` when
+the handoff's next step names it.
 
 ## Landing a branch
 
@@ -44,13 +44,37 @@ names it.
    <other> first`, say `land` will likely refuse, offer to land `<other>` first, and continue with
    the handoff's `If you insist:` command only when the user insists.
 3. Otherwise ask the user to confirm landing. Do not run `land` (or the `mark` below) without a yes.
+   In PR landing mode (see below) say what the yes does: it pushes the feature branches, opens the
+   docs PR and turns on auto-merge for the code PR; GitHub merges it once review and checks pass.
 4. If the stage is `docs-committed` or `pr-open`, first run
    `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> awaiting-decision --json`; `land`
    accepts only `awaiting-decision` and the landing stages. If `mark` exits non-zero, show its
    `error` and stop.
-5. Run `land <branch>` with the flags the user passed, plus `--docs-only` when the handoff's next
-   step names it.
+5. Run `land <branch>` with the flags the user passed, plus `--docs-only` or
+   `--accept-docs-rewrite` when the handoff's next step names it.
 6. Show `status <branch> --handoff` again, whether `land` succeeded or failed.
+
+## PR landing mode
+
+With `landing.mode: pr` in `.sdlc/sdlc.local.yaml` (ADR-0048), `land` never pushes to the code base
+branch or the docs main branch. It lands through three pull requests, code first: the code PR (the
+pipeline opened it), then a docs PR into the docs main branch, then a small bump PR that points the
+docs submodule at the docs main tip. The stages are `pr:code-merging`, `pr:docs-merging` and
+`pr:bump-merging`.
+
+- Each `land` call advances as far as merged PRs allow and exits `0` while a PR waits for review or
+  checks. The JSON `waiting` field names that PR (`kind`, `number`, `url`). Tell the user which PR
+  it waits on and that they run `/sdlc:land <branch>` again after it merges; never poll, and never
+  merge a PR yourself.
+- On a branch already at a `pr:*` stage, the confirmation in step 3 covers continuing the land.
+  When the handoff's next step reads `wait for … PR #<n> to merge …`, show it and stop: running
+  `land` now only reports the same wait.
+- `--docs-only` is refused in this mode. `--accept-docs-rewrite` is accepted only when the handoff's
+  next step names it (the docs branch was rewritten after a closed docs PR); `land` then lists the
+  docs commits the rewrite dropped, which you show verbatim.
+- `abandon` works only while the code PR is not merged (`pr:code-merging`); it turns off auto-merge
+  and closes the docs PR. From `pr:docs-merging` on, only `land` continues.
+- `gh` must be installed and authenticated; `/sdlc:doctor` checks it (`gh-auth`).
 
 ## Abandon and cleanup
 
@@ -91,7 +115,8 @@ a yes; add `--apply` yourself only then, and pass `--from` only when the user ty
   its `steps` and final `stage`; `setup`: `worktree`, `docsPath`, `stage`; `abandon` and `cleanup`:
   `stage`; `archive`: `path`, `drained`, `deferred`; `migrate-runs --apply`: `moves`, `relocations`, `links`, `commit`, `code_commit`, `worktrees.replaced` and
   `worktrees.skipped`, plus every `errors` entry) and list every entry of `warnings` verbatim (a `cleanup refused:` warning from `land`
-  appears only there). For `status`, show the output.
+  appears only there). For `status`, show the output. In PR landing mode a `land` that exits `0`
+  with a `waiting` field has not landed yet: say which PR it waits on.
 - `1` refused or failed: show `error`. A land failure ends `error` with a `next:` line (if present,
   it is the next step); a refusal has none. The handoff shown afterwards carries the last failure
   and its next step.

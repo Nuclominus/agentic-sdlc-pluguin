@@ -6,7 +6,7 @@ import { projectContext, runGit } from "./git.mjs";
 import { LOCK_NAME, isStale } from "./lock.mjs";
 import { stageLabel, docsPushedStage, codeNotPushed, unsealedRuns } from "./guards.mjs";
 import { listStates, stateKey, STAGES, LOCAL_LANDING, PR_LANDING } from "./state.mjs";
-import { prStatus, defaultExec, failFast } from "./pr.mjs";
+import { prStatus, prView, defaultExec, failFast } from "./pr.mjs";
 
 const MAIN_LINE = STAGES.filter((s) => s !== "abandoned" && s !== "failed" && !PR_LANDING.includes(s));
 const PR_LINE = [...MAIN_LINE.slice(0, MAIN_LINE.indexOf("awaiting-decision") + 1), ...PR_LANDING, "landed", "cleaned"];
@@ -24,8 +24,12 @@ const RUN_FREE = ["landed", "cleaned", "abandoned", "code-pushed"];
 const COLUMNS = ["branch", "stage", "runs", "docs↑", "PR", "next"];
 
 const resumeAt = (s) => (s.stage === "failed" ? s.failed_at : s.stage);
-const blockKind = (s) => (docsPushedStage(s) ? "certain" : codeNotPushed(s) && s.docs_published ? "likely" : null);
+const blockKind = (s) => (PR_LANDING.includes(resumeAt(s)) ? null : docsPushedStage(s) ? "certain" : codeNotPushed(s) && s.docs_published ? "likely" : null);
 const isLandAction = (a) => /(^|then )\/sdlc:land (?!cleanup )/.test(a);
+
+const prMode = (s, cfg) => s.landing_mode === "pr" || PR_LANDING.includes(resumeAt(s)) || (cfg.landing?.mode === "pr" && !LOCAL_LANDING.includes(resumeAt(s)) && !["docs-pushed", "code-pushed"].includes(resumeAt(s)));
+const WAITS_ON = { "pr:code-merging": ["code", "code_pr"], "pr:docs-merging": ["docs", "docs_pr"], "pr:bump-merging": ["bump", "bump_pr"] };
+const PR_KINDS = [["Code PR", "code_pr"], ["Docs PR", "docs_pr"], ["Bump PR", "bump_pr"]];
 
 export const normaliseNext = (text) => String(text).replace(/(^|then )land (?=\S)/g, "$1/sdlc:land ");
 
@@ -102,6 +106,48 @@ function nextActionOf(s, { derived, openRuns, errorCurrent }) {
   }
 }
 
+function docsCheckout(mainRoot, cfg, s) {
+  const own = s.worktree && s.docs_path ? join(s.worktree, s.docs_path) : null;
+  if (own && existsSync(own)) return own;
+  return mainRoot && cfg.path ? join(mainRoot, cfg.path) : null;
+}
+
+export function waitingPr(s, { mainRoot, cfg, gh }) {
+  const [kind, field] = WAITS_ON[resumeAt(s)] ?? [];
+  const ref = kind && s[field];
+  if (!ref?.number) return null;
+  const cwd = kind === "docs" ? docsCheckout(mainRoot, cfg, s) : mainRoot;
+  const base = { kind, number: ref.number, url: ref.url ?? null };
+  if (!cwd || !existsSync(cwd)) return { ...base, state: "UNKNOWN", reason: "no checkout to query gh from" };
+  try {
+    const v = prView(ref.number, { cwd, exec: gh });
+    return { ...base, url: v.url ?? base.url, state: v.state, checks: v.checks, reviewDecision: v.reviewDecision, mergeable: v.mergeable, autoMerge: v.autoMerge };
+  } catch (e) {
+    return { ...base, state: "UNKNOWN", reason: e.message };
+  }
+}
+
+export function prNextAction(s, w) {
+  const land = `/sdlc:land ${s.branch}`;
+  if (!w || !["OPEN", "CLOSED"].includes(w.state)) return land;
+  const label = `${w.kind} PR #${w.number}`;
+  if (w.state === "CLOSED") {
+    if (w.kind === "code") return `reopen ${label}, then ${land}; or /sdlc:land abandon ${s.branch}`;
+    if (w.kind === "docs") return `reopen ${label} or open a new docs PR for ${s.branch}, then ${land}`;
+    return land;
+  }
+  if (w.kind !== "bump" && w.mergeable === "CONFLICTING") return `resolve the conflicts in ${label}, then ${land}`;
+  if (!w.autoMerge) return land;
+  return `wait for ${label} to merge (${waitText(w)}), then ${land}`;
+}
+
+function waitText(w) {
+  const c = w.checks;
+  const parts = [w.reviewDecision ? `review ${w.reviewDecision.toLowerCase().replace(/_/g, " ")}` : null];
+  if (c && (c.pass || c.fail || c.pending)) parts.push(`checks ${c.pass}✓ ${c.fail}✗ ${c.pending}…`);
+  return parts.filter(Boolean).join(", ") || "auto-merge is on";
+}
+
 function inRemoteBase(mainRoot, cfg, branch) {
   if (!cfg.enabled || !mainRoot) return false;
   return runGit(["merge-base", "--is-ancestor", `refs/heads/${branch}`, `refs/remotes/${cfg.remote}/${cfg.baseBranch}`], { cwd: mainRoot }).code === 0;
@@ -128,17 +174,19 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
       const live = needsPr(s) ? prStatus(s.branch, { cwd: mainRoot || cwd, exec: gh }) : null;
       const mismatch = otherPr(pr_ref, live) ? live : null;
       const pr = mismatch ? null : live;
-      const merged = pr?.state === "MERGED" && DERIVABLE.includes(resumeAt(s));
+      const inPrMode = prMode(s, cfg);
+      const merged = !inPrMode && pr?.state === "MERGED" && DERIVABLE.includes(resumeAt(s));
       const derived = merged && inRemoteBase(mainRoot, cfg, s.branch) ? "pr-merged-externally" : null;
       const kind = blockKind(s);
       const openRuns = openRunsOf(s);
       const errorCurrent = currentError(s);
-      const proposed = nextActionOf(s, { derived, openRuns, errorCurrent });
+      const waiting = resumeAt(s) in WAITS_ON ? waitingPr(s, { mainRoot, cfg, gh }) : null;
+      const proposed = !openRuns.length && !errorCurrent && s.stage in WAITS_ON ? prNextAction(s, waiting) : nextActionOf(s, { derived, openRuns, errorCurrent });
       const blocks = blocker && blocker.branch !== s.branch && (!kind || blockedBy === "certain");
       const blocked = Boolean(blocks && isLandAction(proposed));
       const finish = `finish /sdlc:land ${blocker?.branch} first`;
       return {
-        ...s, pr, pr_ref, pr_mismatch: mismatch ? (mismatch.url ?? `#${mismatch.number}`) : null, derived,
+        ...s, pr, pr_ref, waiting, pr_mode: inPrMode, pr_mismatch: mismatch ? (mismatch.url ?? `#${mismatch.number}`) : null, derived,
         note: kind ? BLOCKING_NOTE[kind] : null, openRuns, last_error_current: errorCurrent,
         lock: lock && (lock.corrupt || lock.branch === s.branch) ? lock : null,
         docsAhead: docsAheadOf(cfg, s),
@@ -148,7 +196,8 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
     });
 }
 
-const prCell = (pr, ref) => {
+const prCell = (pr, ref, waiting) => {
+  if (waiting) return `${waiting.kind} #${waiting.number} ${prCell(waiting, null, null)}`;
   if (!pr) return ref?.url ?? "—";
   const c = pr.checks;
   return c && (c.pass || c.fail || c.pending) ? `${pr.state} ${c.pass}✓ ${c.fail}✗${c.pending ? ` ${c.pending}…` : ""}` : pr.state;
@@ -157,7 +206,7 @@ const prCell = (pr, ref) => {
 export function renderStatus(rows) {
   const cells = rows.map((r) => [
     r.branch, `${stageLabel(r)}${r.derived ? ` (${r.derived})` : ""}`, String((r.runs ?? []).length),
-    r.docsAhead == null ? "—" : String(r.docsAhead), prCell(r.pr, r.pr_ref), r.nextAction,
+    r.docsAhead == null ? "—" : String(r.docsAhead), prCell(r.pr, r.pr_ref, r.waiting), r.nextAction,
   ]);
   const widths = COLUMNS.map((h, i) => Math.max(h.length, ...cells.map((c) => c[i].length)));
   const line = (c) => c.map((v, i) => (i === c.length - 1 ? v : v.padEnd(widths[i]))).join(" | ");
@@ -177,16 +226,27 @@ function prLines(row) {
   if (pr) lines.push(`State: ${pr.state}${pr.state === "UNKNOWN" ? ` (${pr.reason ?? UNKNOWN_HINT})` : ""}`);
   else if (row.pr_mismatch) lines.push(`gh returned a different pull request for this branch (${row.pr_mismatch}); ignored.`);
   else if (ref) lines.push("Live status not queried at this stage.");
-  else return ["No pull request queried at this stage."];
+  else return ["No pull request queried at this stage.", ...(row.pr_mode ? landingPrLines(row) : [])];
   if (url) lines.push(`URL: ${url}`);
   if (pr?.reviewDecision) lines.push(`Review: ${pr.reviewDecision}`);
   if (pr?.checks) lines.push(`Checks: ${pr.checks.pass} passing, ${pr.checks.fail} failing, ${pr.checks.pending} pending`);
-  return lines;
+  return row.pr_mode ? [...lines, ...landingPrLines(row)] : lines;
+}
+
+function landingPrLines(row) {
+  const lines = PR_KINDS.filter(([, f]) => row[f]?.number).map(([label, f]) => `${label}: #${row[f].number}${row[f].url ? ` ${row[f].url}` : ""}`);
+  const w = row.waiting;
+  if (w) {
+    const extra = [w.state === "UNKNOWN" ? (w.reason ?? UNKNOWN_HINT) : null, w.state === "OPEN" ? waitText(w) : null, w.mergeable === "CONFLICTING" ? "conflicting" : null];
+    lines.push(`Waiting on: ${w.kind} PR #${w.number} — ${w.state}${extra.some(Boolean) ? ` (${extra.filter(Boolean).join("; ")})` : ""}`);
+  }
+  return lines.length ? ["", "Landing pull requests (pr mode):", ...lines] : [];
 }
 
 export function renderHandoff(row) {
   const worktree = row.worktree ? `${row.worktree}${existsSync(row.worktree) ? "" : " (removed)"}` : "none recorded";
   const stands = [`Branch \`${row.branch}\` is at \`${stageLabel(row)}\`.`, `Worktree: ${worktree}`];
+  if (row.pr_mode) stands.push("Landing mode: pr (code PR, then docs PR, then a docs submodule bump PR).");
   if (row.note) stands.push(`Note: ${row.note}.`);
   if (row.openRuns?.length) stands.push(`Open run(s): ${row.openRuns.join(", ")} — finish or seal them before landing.`);
   if (row.derived) stands.push(`Derived status: ${row.derived} (the PR is merged but the stage precedes landed).`);
