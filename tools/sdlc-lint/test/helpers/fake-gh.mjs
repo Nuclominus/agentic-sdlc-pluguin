@@ -34,7 +34,7 @@ const real = (p) => {
 
 export function fakeGh() {
   const prs = [];
-  const policy = { autoAllowed: true, directAllowed: true };
+  const policy = { autoAllowed: true, directAllowed: true, methods: ["merge", "squash", "rebase"] };
   const calls = [];
 
   const repoOf = (cwd) => real(git(cwd, ["config", "--get", "remote.origin.url"]));
@@ -112,6 +112,7 @@ export function fakeGh() {
       if (pr.state !== "OPEN") return no(`pull request #${pr.number} is not open`);
       pr.method = ["merge", "squash", "rebase"].find((m) => args.includes(`--${m}`)) ?? "merge";
       pr.deleteBranch = args.includes("--delete-branch");
+      if (!policy.methods.includes(pr.method)) return no(`GraphQL: ${pr.method} merges are not allowed on this repository`);
       if (args.includes("--auto")) {
         if (!policy.autoAllowed) return no("GraphQL: Auto merge is not allowed for this repository");
         pr.auto = true;

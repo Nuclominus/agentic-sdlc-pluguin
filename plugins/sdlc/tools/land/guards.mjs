@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runGit } from "./git.mjs";
 import { Refusal, gitFail } from "./errors.mjs";
+import { headCarries } from "./landing-steps.mjs";
 
 export const isRepo = (dir) => existsSync(join(dir, ".git"));
 export const list = (out) => out.split("\n").map((l) => `  ${l}`).join("\n");
@@ -49,7 +50,7 @@ export function docsLosses(cfg, state, branch) {
 export function unpushedDocsBranch(cfg, state, branch) {
   const docs = docsOf(state);
   if (!isRepo(docs) || !hasRef(docs, `refs/heads/${branch}`)) return [];
-  if (state.docs_merged_head && runGit(["rev-parse", `refs/heads/${branch}`], { cwd: docs }).stdout === state.docs_merged_head) return [];
+  if (headCarries(docs, cfg.remote, state.docs_merged_head, runGit(["rev-parse", `refs/heads/${branch}`], { cwd: docs }).stdout)) return [];
   const fetch = runGit(["fetch", cfg.remote], { cwd: docs });
   if (fetch.code !== 0) {
     return [{ what: `cannot verify docs branch ${branch} in ${docs}: fetching ${cfg.remote} failed`, detail: list(fetch.stderr || fetch.stdout || "git fetch failed") }];

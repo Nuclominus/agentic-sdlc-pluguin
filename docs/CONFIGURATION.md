@@ -231,7 +231,7 @@ runs_archive: sdlc/runs    # default: sdlc/runs, inside the docs repo
 runs_archive_max_file_mb: 10  # default: 10; 0 means no limit
 landing:
   mode: local              # default: local (merge and push locally); pr: land through pull requests
-  merge_method: merge      # default: merge; squash or rebase for the code and docs PRs
+  merge_method: merge      # default: merge; squash or rebase, for every landing PR
 ```
 
 The feature is active only when `docs_repo` is present and valid. Otherwise it is disabled and

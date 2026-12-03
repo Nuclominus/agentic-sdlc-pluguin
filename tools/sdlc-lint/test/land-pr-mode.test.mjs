@@ -324,3 +324,35 @@ test("a refused abandon leaves the PRs as they were", async () => {
   assert.equal(docs.state, "OPEN");
   assert.equal(stage(b), "pr:code-merging");
 });
+
+test("a squash-only repository lands all three PRs, the bump included", async () => {
+  prMode("  merge_method: squash\n");
+  gh.policy.methods = ["squash"];
+  gh.policy.autoAllowed = false;
+  const b = "linear";
+  await prepared(b);
+  codePr(b);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "cleaned");
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
+});
+
+test("a closed docs PR is replaced by a newer docs PR for the same branch", async () => {
+  const b = "redo";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(code.number);
+  const old = gh.prs.find((x) => x.repo === fx.docsRemote);
+  old.state = "CLOSED";
+  let r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.match(readState(common(), b).next_action, /open a new docs PR/);
+  const fresh = gh.open({ repo: fx.docsRemote, head: b });
+  gh.policy.autoAllowed = false;
+  r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(readState(common(), b).docs_pr.number, fresh.number);
+  assert.equal(r.result.stage, "cleaned");
+});

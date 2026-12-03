@@ -27,7 +27,8 @@ pushes living docs or code to a main branch itself.** `local` (ADR-0044) stays t
 
 - **D1 Config.** `.sdlc/sdlc.local.yaml` gains `landing: {mode: local|pr, merge_method:
   merge|squash|rebase}` (defaults `local`, `merge`). An invalid value warns and falls back to the
-  default. `merge_method` applies to the code and docs PRs; the bump PR always uses a merge commit.
+  default. `merge_method` applies to all three PRs (a bump is one gitlink commit, so the method does not change
+  the result, and repositories that forbid merge commits still accept it).
 - **D2 Order: code, docs, bump.** The code PR merges first, with the docs gitlink unchanged. Then the
   docs PR merges into the docs main branch. Then a small bump PR points the gitlink at the docs main
   tip. Docs therefore never describe unmerged code, and nothing waits on main while a PR is in review.
@@ -46,9 +47,12 @@ pushes living docs or code to a main branch itself.** `local` (ADR-0044) stays t
 - **D6 Merged means GitHub says merged.** A PR counts as merged when `gh pr view` reports `MERGED`;
   its `mergeCommit` and merged head are recorded (`code_merge_commit`/`code_merged_head`,
   `docs_merge_commit`/`docs_merged_head`). Ancestry is not required, so squash and rebase merges
-  land and clean up (this settles backlog K3-f for pr mode). The merged head must equal the branch
-  tip: a reused branch name whose old PR is merged, or commits added after the merge, stop the land
-  instead of being marked landed, and cleanup deletes a branch only while its tip is that head.
+  land and clean up (this settles backlog K3-f for pr mode). The merged head must contain the
+  local branch tip (equal to it, or ahead of it after GitHub's "Update branch" or a committed
+  suggestion): a reused branch name whose old PR is merged, or commits added after the merge, stop
+  the land instead of being marked landed, and cleanup deletes a branch only under the same rule. A
+  closed docs PR is replaced by a newer PR for the same docs branch, or accepted when the docs
+  branch is already on the docs main branch.
 - **D7 Code PR.** `land` requires an open code PR for the branch targeting `base_branch` (the
   document-writer opens it) before it pushes the code branch. A gitlink move on the branch is undone
   by a commit on the feature branch that restores the fork point's value, so the branch never
