@@ -249,6 +249,7 @@ test("--apply retargets a tracked symlink that leaves its run or points into the
     "modules/flow": { symlink: "../pipeline/add-billing/assets/flow.txt" },
     "pipeline/add-billing/cache": { symlink: "../../.cache/billing" },
     "plans": { symlink: "pipeline" },
+    "pipeline/fix-crash/run.md": { symlink: "../_index.md" },
   });
   const r = await migrate(["--apply"]);
   assert.equal(r.code, 0, r.text);
@@ -259,6 +260,7 @@ test("--apply retargets a tracked symlink that leaves its run or points into the
   assert.equal(onMain("plans"), "pipeline", "a link to the legacy dir itself is left as written");
   assert.deepEqual(r.result.links.symlinks.map((x) => x.path).sort(), ["modules/flow", "sdlc/runs/2026-10-05-add-billing/brief", "sdlc/runs/2026-10-05-add-billing/cache"]);
   assert.ok(r.result.links.unresolved.some((u) => u.path === "plans" && u.target === "pipeline"), "and reported");
+  assert.match(onMain("sdlc/runs/2026-09-12-fix-crash/run.md"), /^# Run fix-crash$/m, "a legacy run.md symlink is replaced by the generated run.md, never planned as a retarget");
 });
 
 test("a partial wikilink that starts below a run is scanned, so an ambiguous one is reported", async () => {

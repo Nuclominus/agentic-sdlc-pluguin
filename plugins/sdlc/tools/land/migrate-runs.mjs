@@ -280,10 +280,10 @@ function needles(tree, source) {
 const ROOT = `/${Array(64).fill("r").join("/")}`;
 
 // Only a target under the source moves, so only there can a missing one be told apart from an untracked one.
-function retarget(reader, links, map, oldFiles, source) {
+function retarget(reader, links, map, oldFiles, source, generated) {
   const symlinks = [];
   const unresolved = [];
-  for (const [path, text] of reader.readMany([...links].sort())) {
+  for (const [path, text] of reader.readMany([...links].filter((p) => !generated.has(p)).sort())) {
     if (text === null || !text || text.startsWith("/")) continue;
     const old = posix.normalize(posix.join(posix.dirname(path), text)).replace(/\/+$/, "");
     const at = map(path) ?? path;
@@ -325,7 +325,7 @@ function planLinks(reader, cfg, source, plan) {
   const hints = [];
   const undecodable = [];
   const runDirs = plan.moves.map((m) => m.to);
-  const moved = retarget(reader, links, map, oldFiles, source);
+  const moved = retarget(reader, links, map, oldFiles, source, generated);
   unresolved.push(...moved.unresolved);
   for (const [file, text] of texts) {
     if (text === null) {
