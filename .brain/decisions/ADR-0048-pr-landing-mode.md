@@ -94,5 +94,5 @@ pushes living docs or code to a main branch itself.** `local` (ADR-0044) stays t
   branch; `land` deletes `sdlc/bump-docs/<branch>` itself once the bump is on the base.
 
 ## Related
-- Implemented by: (PR-1 engine, PR-2 surface; numbers added on merge)
+- Implemented by: #311 (PR-1, engine); PR-2 (surface: status, doctor, `/sdlc:land` text) owed
 - Relates to: [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]] / [[architecture/docs-repo-worktrees]] / [[planning/backlog]]

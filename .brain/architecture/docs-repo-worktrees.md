@@ -296,6 +296,43 @@ JSON result is `{branch, stage, pushed: {docs, code}, steps, warnings}`; a failu
 A PR `MERGED` outside `land` while the stage is below `landed` derives `pr-merged-externally`; the
 next action is `land --docs-only` (D19).
 
+## PR landing mode (ADR-0048)
+
+With `landing.mode: pr` (see [[decisions/ADR-0048-pr-landing-mode]]) `land` never pushes living
+docs or code to a main branch. Stages:
+
+```
+awaiting-decision -> pr:code-merging -> pr:docs-merging -> pr:bump-merging -> landed
+  pr:code-merging  -> landed           (no docs change)
+  pr:code-merging  -> pr:bump-merging  (docs PR already merged)
+  pr:docs-merging  -> landed           (base gitlink already covers the docs merge)
+```
+
+- **One pass per call** (`tools/land/land-pr.mjs`). The merge lock is held only for the pass; `land`
+  exits 0 naming the PR it waits for, and the next `land` continues. Up to 12 steps per pass, so a
+  repository that merges at once lands in one call.
+- **Code step.** Needs an open same-repository code PR from the branch to `base_branch`. A gitlink
+  move on the branch is undone with a commit restoring the fork point's value; the feature branch is
+  pushed (never the base); the docs branch is pushed and its PR opened for early review; then
+  `gh pr merge --auto --<merge_method>`, or a direct merge when auto-merge is disallowed.
+- **Merged** means `gh pr view` says `MERGED` and the merged head contains the local tip
+  (`headCarries`); `code_merge_commit`/`code_merged_head` and `docs_merge_commit`/`docs_merged_head`
+  are recorded. Cleanup and the docs-loss guard accept a squash-merged branch under the same rule.
+- **Docs step.** The docs PR's merge is enabled only after the code PR merged. A closed docs PR is
+  replaced by a newer same-repository PR for the docs branch, or accepted when the docs tip is on docs
+  main; a rewritten docs branch is refused until `land <branch> --accept-docs-rewrite`.
+- **Bump step.** A commit on `<remote>/<base_branch>` setting the gitlink to the current docs main
+  tip, pushed to `sdlc/bump-docs/<branch>`, with a PR merged by `merge_method`. Bumps are
+  monotonic: a bump PR whose base already covers the docs merge is closed as superseded; a
+  conflicting one is rebuilt on the moved base.
+- **abandon** at `pr:code-merging` asks gh first, refuses once the code PR merged, and after the loss
+  guards turns off auto-merge and closes the docs PR. From `pr:docs-merging` on, only `land` may
+  continue.
+- `--docs-only` is refused in pr mode; `pr-merged-externally` belongs to the local mode. The run
+  archive still pushes straight to docs main (D30-D32).
+- gh goes through one seam (`tools/land/pr.mjs`, injectable `exec`); the tests drive a fake gh that
+  performs real merges into bare remotes whose pre-receive hook rejects any other push to `main`.
+
 ## Lock (D8)
 
 `<git-common-dir>/sdlc-merge.lock`, created atomically, holding `{pid, host, branch, started_at}`.
@@ -634,6 +671,9 @@ docs_repo:
 worktrees_dir: .worktrees   # must be git-ignored
 base_branch: develop        # default: origin/HEAD
 runs_archive: sdlc/runs     # inside the docs repo; relative, ref-safe, no '..'
+landing:
+  mode: local               # local (default, local merge) | pr (ADR-0048)
+  merge_method: merge       # merge | squash | rebase; used for every PR in pr mode
 ```
 
 The feature is active only when `docs_repo` is present. When `base_branch` is unset and

@@ -14,19 +14,75 @@ files_changed: 18
 
 ## Summary
 
-Adds an opt-in PR landing mode to `/sdlc:land` for docs-repo projects (backlog K3-a, ADR-0048 in `.brain/decisions/ADR-0048-pr-landing-mode.md`). With `landing.mode: pr`, `land` no longer pushes to the code base branch or the docs main branch: it lands through pull requests, code first.
+`/sdlc:land` gains an opt-in PR landing mode for docs-repo projects. With `landing.mode: pr` in
+`.sdlc/sdlc.local.yaml`, `land` never pushes living docs or code to a main branch itself: it lands
+through three pull requests, code first — the code PR, then a docs PR into the docs main branch,
+then a small bump PR that points the gitlink at the docs main tip. Protected branches with required
+reviews and CI now work. The local mode of ADR-0044 stays the default and is unchanged. The decision
+is [[decisions/ADR-0048-pr-landing-mode]].
+
+## What changed
+
+- **Config.** `landing: {mode: local|pr, merge_method: merge|squash|rebase}`; invalid values warn
+  and fall back. `landing` is a known resolver key; `docs/CONFIGURATION.md` documents it.
+- **Stages.** `awaiting-decision -> pr:code-merging -> pr:docs-merging -> pr:bump-merging ->
+  landed`, with skip edges for a branch without docs and for a base that already covers the docs
+  merge. Each `pr:*` stage fails resumably.
+- **Engine (`tools/land/land-pr.mjs`).** One pass per `land` call, the merge lock held only for that
+  pass. `land` enables `gh pr merge --auto` (a direct merge when the repository disallows it) and
+  returns exit 0 while a PR waits for review or checks; the next `land` continues. A repository that
+  merges at once lands in one call.
+- **gh seam (`pr.mjs`).** `prFor` (`gh pr list --head --base`, same-repository PRs only, open
+  first), `prView`, `prCreate`, `prMerge`, `prClose`, `prDisableAuto`, all through one injectable
+  `exec`.
+- **abandon and cleanup (`retire.mjs`).** `abandon` at `pr:code-merging` checks the code PR, turns
+  off auto-merge and closes the docs PR after the loss guards pass, and refuses once the code PR
+  merged. `cleanup` accepts a squash-merged branch only while the merged PR head contains its tip.
+- **New flag.** `land <branch> --accept-docs-rewrite` adopts a rewritten docs branch after a closed
+  docs PR and reports the dropped commits; refused in local mode.
+- **Tests.** `land-pr-mode.test.mjs` (25 cases) on the real-git harness with a fake gh
+  (`helpers/fake-gh.mjs`) that performs real merges into bare remotes. Both remotes carry a
+  pre-receive hook rejecting any push to `main` the fake merge did not make, so every case also
+  proves `land` never pushes to a main branch. The whole land suite: 493/493.
+- **Review.** Six review rounds plus two automated security findings, all Critical/Important fixed
+  before merge:
+  - a gitlink move on the branch is undone to the fork point, so later bumps cannot make the code
+    PR conflict;
+  - a merged PR counts only when its head contains the local tip (handles GitHub's "Update branch"
+    and refuses a reused branch name or commits after the merge);
+  - a PR is adopted only when same-repository with the expected head and base, so a fork PR with the
+    same branch name is never merged;
+  - a closed docs PR is replaced by a newer same-repository docs PR, or accepted when the docs
+    branch is already on docs main; a rewritten docs branch needs `--accept-docs-rewrite` (the
+    user's decision after rounds 4, 5 and the security review pulled in opposite directions);
+  - the bump PR uses `merge_method`, so squash-only repositories land it.
+
+  Seven Minors stay open and are listed in the PR description under "Known minor follow-ups".
 
 ## Changed areas
 
-- [[components/sdlc]]
+- [[components/sdlc]]: `tools/land` (`land-pr.mjs` new; `land.mjs`, `pr.mjs`, `state.mjs`,
+  `config.mjs`, `retire.mjs`, `guards.mjs`, `landing-steps.mjs`, `status.mjs`),
+  `tools/resolve/profile.mjs`.
+- [[architecture/docs-repo-worktrees]]: new "PR landing mode" section; the config block gains
+  `landing`.
 
 ## Decisions & rationale
 
-- _Enrich: record or link the decision behind this change, e.g. `decisions/ADR-XXXX`._
+- [[decisions/ADR-0048-pr-landing-mode]] (new). Code first, because waiting for review must not
+  leave docs on main describing unmerged code, and because holding docs on main recreated the
+  `docs-without-code` blocking window. Bumps go to the docs main tip, which makes them monotonic:
+  parallel branches need no ordering and no lock while they wait.
+- [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]: D2 deferred PR landing to the
+  backlog; this delivers it. D7 (only `abandon` pushes the docs branch) does not hold in pr mode.
+  The run archive (D30-D32) still pushes straight to docs main.
 
 ## Planning
 
-- _No roadmap item tagged._
+- [[planning/backlog]]: K3-a delivered by #311 (engine); the surface follow-up (status next
+  actions, doctor gh checks, `/sdlc:land` text, orchestrator wording) is the second PR. K3-f
+  (`--docs-only` after a squash merge) is settled for pr mode only.
+- [[planning/roadmap]]: Track K follow-up; no roadmap row of its own.
 
 ---
 _Auto-generated by `tools/brain-sync`. Frontmatter and the index are machine-owned; every prose section, Summary included, is meant to be enriched — but `sync --pr` rewrites the whole file, so enrich after running it._
