@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-03 | #309 | `chore` | — | [[changes/2026-12-03-PR-309-bump-sdlc-to-3-6-0]] |
 | 2026-12-03 | #307 | `feat` | — | [[changes/2026-12-03-PR-307-archive-the-whole-run-dir-migrate-runs-empties-the-legacy-di]] |
 | 2026-12-02 | #304 | `chore` | — | [[changes/2026-12-02-PR-304-bump-sdlc-and-android-foundation-to-3-5-0]] |
 | 2026-12-02 | #302 | `docs` | — | [[changes/2026-12-02-PR-302-record-the-live-abandon-run]] |
