@@ -34,8 +34,9 @@ pushes living docs or code to a main branch itself.** `local` (ADR-0044) stays t
 - **D3 Stages.** `awaiting-decision → pr:code-merging → pr:docs-merging → pr:bump-merging → landed`.
   A branch with no docs change goes `pr:code-merging → landed`; a base whose gitlink already covers
   the docs merge goes `pr:docs-merging → landed`. Each `pr:*` stage may fail and resumes at the same
-  stage. `abandon` stays open at `pr:code-merging` (nothing is merged yet); from `pr:docs-merging`
-  on, the code is on the base branch and only `land` may continue.
+  stage. `abandon` stays open at `pr:code-merging` while the code PR is not merged: it asks gh
+  first, turns off auto-merge, closes the docs PR, and refuses once the code PR merged. From
+  `pr:docs-merging` on, the code is on the base branch and only `land` may continue.
 - **D4 One pass per call, no polling.** `land` advances as far as merged PRs allow and returns exit 0
   with the PR it waits for. It holds the merge lock only for that pass. Running `land` again
   continues; a repository that merges at once finishes in one call.
@@ -43,11 +44,16 @@ pushes living docs or code to a main branch itself.** `local` (ADR-0044) stays t
   auto-merge it tries a direct `gh pr merge`; when that is refused too, the stage fails with gh's
   reason and the next step "get the PR approved with green checks, or merge it on GitHub".
 - **D6 Merged means GitHub says merged.** A PR counts as merged when `gh pr view` reports `MERGED`;
-  its `mergeCommit` is recorded (`code_merge_commit`, `docs_merge_commit`). Ancestry is not
-  required, so squash and rebase merges land and clean up. (This settles backlog K3-f for pr mode.)
+  its `mergeCommit` and merged head are recorded (`code_merge_commit`/`code_merged_head`,
+  `docs_merge_commit`/`docs_merged_head`). Ancestry is not required, so squash and rebase merges
+  land and clean up (this settles backlog K3-f for pr mode). The merged head must equal the branch
+  tip: a reused branch name whose old PR is merged, or commits added after the merge, stop the land
+  instead of being marked landed, and cleanup deletes a branch only while its tip is that head.
 - **D7 Code PR.** `land` requires an open code PR for the branch targeting `base_branch` (the
-  document-writer opens it) and pushes the code branch first. A gitlink change on the branch is reset
-  to the base branch's value by a commit on the feature branch, the PR-mode form of ADR-0044 D4.
+  document-writer opens it) before it pushes the code branch. A gitlink move on the branch is undone
+  by a commit on the feature branch that restores the fork point's value, so the branch never
+  touches the gitlink and later bumps on the base cannot make the code PR conflict; this is the
+  PR-mode form of ADR-0044 D4.
 - **D8 Docs PR.** `land` pushes the docs branch and opens the docs PR when it opens the code-PR
   step, so it can be reviewed early, but enables its merge only after the code PR merged. ADR-0044 D7
   ("only `abandon` pushes the docs branch") does not hold in pr mode.
@@ -73,8 +79,11 @@ pushes living docs or code to a main branch itself.** `local` (ADR-0044) stays t
 - The run archive still needs direct push rights to the docs main branch. A docs main branch that
   requires PRs for every push defers archives (doctor reports them as `archive-pending`).
 - `--docs-only` belongs to the local mode and is refused in pr mode.
-- `status`, `abandon`, `doctor` and the `/sdlc:land` command learn the `pr:*` stages in a follow-up
-  PR; until then the handoff shows the stage and `/sdlc:land <branch>` as the next step.
+- The first PR teaches `land`, `abandon` and the handoff's stage line the `pr:*` stages. `status`
+  next actions, `doctor` and the `/sdlc:land` command follow in a second PR; until then the
+  handoff names `/sdlc:land <branch>` as the next step.
+- With `--auto`, GitHub (not gh) performs the merge, so `--delete-branch` may not remove the head
+  branch; `land` deletes `sdlc/bump-docs/<branch>` itself once the bump is on the base.
 
 ## Related
 - Implemented by: (PR-1 engine, PR-2 surface; numbers added on merge)

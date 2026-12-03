@@ -49,6 +49,7 @@ export function docsLosses(cfg, state, branch) {
 export function unpushedDocsBranch(cfg, state, branch) {
   const docs = docsOf(state);
   if (!isRepo(docs) || !hasRef(docs, `refs/heads/${branch}`)) return [];
+  if (state.docs_merged_head && runGit(["rev-parse", `refs/heads/${branch}`], { cwd: docs }).stdout === state.docs_merged_head) return [];
   const fetch = runGit(["fetch", cfg.remote], { cwd: docs });
   if (fetch.code !== 0) {
     return [{ what: `cannot verify docs branch ${branch} in ${docs}: fetching ${cfg.remote} failed`, detail: list(fetch.stderr || fetch.stdout || "git fetch failed") }];

@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { landHarness, DOCS } from "./helpers/land-harness.mjs";
 import { fakeGh, protectMain } from "./helpers/fake-gh.mjs";
 import { run as landRun } from "../../../plugins/sdlc/tools/land/land.mjs";
+import { run as retireRun } from "../../../plugins/sdlc/tools/land/retire.mjs";
 import { readState } from "../../../plugins/sdlc/tools/land/state.mjs";
 import { LOCK_NAME } from "../../../plugins/sdlc/tools/land/lock.mjs";
 import { bumpBranchOf } from "../../../plugins/sdlc/tools/land/land-pr.mjs";
@@ -26,6 +27,7 @@ beforeEach(() => {
 });
 
 const land = (args) => landRun(args, { cwd: fx.clone, json: false, verb: "land", exec: gh.exec });
+const abandon = (args) => retireRun(args, { cwd: fx.clone, json: false, verb: "abandon", exec: gh.exec });
 const codePr = (b) => gh.open({ repo: fx.codeRemote, head: b, title: `feat: ${b}` });
 const stage = (b) => readState(common(), b).stage;
 
@@ -206,7 +208,24 @@ function spawnPush(dir) {
   return spawnSync("git", ["push", "origin", "HEAD:main"], { cwd: dir, env: { ...process.env, FAKE_GH_MERGE: "1" } }).status;
 }
 
-test("cleanup keeps a squash-merged branch that gained commits after the merge", async () => {
+
+function bumpBase(to) {
+  const dir = otherClone();
+  fx.git(dir, "pull", "--ff-only", "origin", "main");
+  fx.git(dir, "update-index", "--cacheinfo", `160000,${to},${DOCS}`);
+  fx.git(dir, "commit", "-m", "chore: another branch's bump");
+  assert.equal(spawnPush(dir), 0);
+}
+
+test("the protected-main hook really rejects a direct push", () => {
+  const dir = otherClone();
+  fx.git(dir, "commit", "--allow-empty", "-m", "direct");
+  const r = spawnSync("git", ["push", "origin", "HEAD:main"], { cwd: dir, env: process.env, encoding: "utf8" });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /main is protected/);
+});
+
+test("commits added after the code PR merged stop the land instead of being dropped", async () => {
   prMode("  merge_method: squash\n");
   const b = "late";
   const p = await prepared(b, { docs: false });
@@ -215,8 +234,62 @@ test("cleanup keeps a squash-merged branch that gained commits after the merge",
   gh.complete(code.number);
   fx.git(p.wt, "commit", "--allow-empty", "-m", "feat: after the merge");
   const r = await land([b]);
-  assert.equal(r.code, 0, r.text);
-  assert.equal(r.result.stage, "landed");
-  assert.match(r.result.warnings.join("\n"), /cleanup refused: .*not merged/);
+  assert.equal(r.code, 1, r.text);
+  const st = readState(common(), b);
+  assert.equal(st.failed_at, "pr:code-merging");
+  assert.match(st.reason, /commits after the merge/);
   assert.equal(existsSync(p.wt), true);
+});
+
+test("an already merged PR whose head is not the branch tip is refused", async () => {
+  const b = "reused";
+  await prepared(b);
+  const old = codePr(b);
+  old.state = "MERGED";
+  old.headOid = "0".repeat(40);
+  const r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, /already merged at 000000000000/);
+  assert.equal(stage(b), "awaiting-decision");
+});
+
+test("the undone gitlink move keeps the code PR mergeable after another bump on base", async () => {
+  const b = "gl2";
+  const p = await prepared(b);
+  const forkLink = codeR("rev-parse", `main:${DOCS}`);
+  fx.git(p.wt, "update-index", "--cacheinfo", `160000,${p.docsTip},${DOCS}`);
+  fx.git(p.wt, "commit", "-m", "chore: move the pointer");
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  assert.equal(fx.git(p.wt, "rev-parse", `HEAD:${DOCS}`), forkLink);
+  fx.git(p.docs, "push", "origin", `${p.docsTip}:refs/heads/elsewhere`);
+  bumpBase(p.docsTip);
+  gh.complete(code.number);
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), p.docsTip);
+});
+
+test("abandon at pr:code-merging turns off auto-merge and closes the docs PR", async () => {
+  const b = "drop";
+  await prepared(b);
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  const docs = gh.prs.find((x) => x.repo === fx.docsRemote);
+  const r = await abandon([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(code.auto, false);
+  assert.equal(code.state, "OPEN");
+  assert.equal(docs.state, "CLOSED");
+  assert.equal(stage(b), "abandoned");
+});
+
+test("abandon is refused once the code PR merged", async () => {
+  const b = "toolate";
+  await prepared(b);
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  gh.complete(code.number);
+  const r = await abandon([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, /already merged/);
+  assert.equal(stage(b), "pr:code-merging");
 });

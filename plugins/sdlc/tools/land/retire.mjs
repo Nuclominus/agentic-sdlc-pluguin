@@ -7,6 +7,7 @@ import { readState, writeState, transition, stateKey, IllegalTransition } from "
 import { acquireLock } from "./lock.mjs";
 import { Refusal, LockBusy, gitFail } from "./errors.mjs";
 import { stashRun, setRunStatus, archiveRun, hasInterimRuns } from "./archive.mjs";
+import { prView, prDisableAuto, prClose, defaultExec } from "./pr.mjs";
 import {
   isRepo, docsLosses, unpushedDocsBranch, otherDocsRefs, codeLosses, docsRepoFor, refuseIfDocsOnMain,
 } from "./guards.mjs";
@@ -181,12 +182,46 @@ function report(state, extra) {
   return { branch: state.branch, stage: state.stage, worktreeRemoved: false, branchDeleted: false, docsBranchPushed: state.docs_branch_pushed === true, remoteDocsBranchDeleted: false, warnings: [], ...extra };
 }
 
-export async function abandonBranch({ cwd, branch, keepWorktree = false, discardDocs = false, discardChanges = false }, { locked = false, report: out = {} } = {}) {
+function retractPrs(ctx, cfg, state, exec, warnings) {
+  const n = state.code_pr?.number;
+  if (!n) return;
+  const look = () => {
+    try {
+      return prView(n, { cwd: ctx.mainRoot, exec });
+    } catch (e) {
+      throw refuse(`cannot check code PR #${n} before abandoning: ${e.message}`);
+    }
+  };
+  const merged = () => refuse(`code PR #${n} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
+  let v = look();
+  if (v.state === "MERGED") throw merged();
+  if (v.state === "OPEN" && v.autoMerge) {
+    const r = prDisableAuto(n, { cwd: ctx.mainRoot, exec });
+    v = look();
+    if (v.state === "MERGED") throw merged();
+    if (!r.ok || v.autoMerge) throw refuse(`could not turn off auto-merge on code PR #${n}: ${r.reason || "still on"}; turn it off on GitHub, then abandon again`);
+    warnings.push(`turned off auto-merge on code PR #${n}`);
+  }
+  const d = state.docs_pr?.number;
+  const docs = d && docsRepoFor(ctx, cfg, state);
+  if (!docs) return;
+  try {
+    if (prView(d, { cwd: docs, exec }).state === "OPEN") {
+      const r = prClose(d, { cwd: docs, exec, comment: `Closed: ${state.branch} was abandoned.` });
+      warnings.push(r.ok ? `closed docs PR #${d}` : `could not close docs PR #${d}: ${r.reason}`);
+    }
+  } catch (e) {
+    warnings.push(`could not close docs PR #${d}: ${e.message}`);
+  }
+}
+
+export async function abandonBranch({ cwd, branch, keepWorktree = false, discardDocs = false, discardChanges = false }, { locked = false, report: out = {}, exec = defaultExec } = {}) {
   const { ctx, cfg } = load(cwd);
   return withLock(ctx, branch, locked, (lock) => {
     let state = loadState(ctx, branch);
     const warnings = [...cfg.warnings];
     transition(state, "abandoned");
+    if ((state.stage === "failed" ? state.failed_at : state.stage) === "pr:code-merging") retractPrs(ctx, cfg, state, exec, warnings);
     refuseIfDocsOnMain(cfg, state, docsRepoFor(ctx, cfg, state));
     if (!keepWorktree && !state.adopted && existsSync(state.worktree)) guardLoss(cfg, state, branch, { discardDocs, discardChanges }, warnings);
     if (pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings) && !state.docs_branch_pushed) {
@@ -272,7 +307,7 @@ export async function run(args, ctx) {
   const out = {};
   try {
     if (abandonVerb) {
-      await abandonBranch({ cwd: ctx.cwd, branch, keepWorktree: parsed.values["keep-worktree"] === true, discardDocs: parsed.values["discard-docs"] === true, discardChanges: parsed.values["discard-changes"] === true }, { report: out });
+      await abandonBranch({ cwd: ctx.cwd, branch, keepWorktree: parsed.values["keep-worktree"] === true, discardDocs: parsed.values["discard-docs"] === true, discardChanges: parsed.values["discard-changes"] === true }, { report: out, ...(ctx.exec ? { exec: ctx.exec } : {}) });
     } else {
       await cleanupBranch({ cwd: ctx.cwd, branch }, { report: out });
     }

@@ -89,16 +89,16 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     const fork = git("code-merge", ["merge-base", I.base, tip], I.int);
     const link = (rev) => runGit(["rev-parse", `${rev}:${path}`], { cwd: I.int }).stdout;
     const own = link(tip);
-    const baseLink = link(I.base);
-    if (own === link(fork) || own === baseLink) return;
+    const forkLink = link(fork);
+    if (own === forkLink) return;
     git("integration", ["checkout", "--no-recurse-submodules", "--detach", "--force", tip], I.int);
-    git("code-merge", ["update-index", "--cacheinfo", `160000,${baseLink},${path}`], I.int);
-    git("code-merge", ["commit", "-m", `chore: keep the docs submodule at ${cfg.baseBranch} for ${branch}`], I.int);
+    git("code-merge", ["update-index", "--cacheinfo", `160000,${forkLink},${path}`], I.int);
+    git("code-merge", ["commit", "-m", `chore: undo the docs submodule move on ${branch}`], I.int);
     const sha = git("code-merge", ["rev-parse", "HEAD"], I.int);
     if (existsSync(state.worktree)) git("code-merge", ["merge", "--ff-only", sha], state.worktree);
     else git("code-merge", ["update-ref", `refs/heads/${branch}`, sha, tip], codeCwd);
     resetCode(I);
-    step(`reset the docs gitlink on ${branch} to the one on ${I.base} (the bump PR moves it)`);
+    step(`undid the docs gitlink move on ${branch} (the bump PR moves it after the docs merge)`);
   }
 
   function pushCodeBranch() {
@@ -124,8 +124,9 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     fence("docs-branch-push");
     git("docs-branch-push", ["push", "--no-recurse-submodules", cfg.remote, `${I.ref}:refs/heads/${branch}`], I.docs);
     if (!state.docs_branch_pushed) save({ docs_branch_pushed: true });
+    const pushed = git("docs-branch-push", ["rev-parse", I.ref], I.docs);
     const existing = view(branch, I.docs);
-    if (existing.state === "OPEN" || existing.state === "MERGED") {
+    if (existing.state === "OPEN" || (existing.state === "MERGED" && existing.headOid === pushed)) {
       step(`docs PR #${existing.number} carries docs branch ${branch} (${ahead} commit(s))`);
       return prOf(existing);
     }
@@ -138,8 +139,6 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
   }
 
   function openCode() {
-    neutraliseGitlink();
-    pushCodeBranch();
     const code = view(branch, codeCwd);
     if (code.state === "NONE") {
       throw new Refusal(`no pull request for ${branch}; open one (gh pr create --head ${branch} --base ${cfg.baseBranch}) or rerun the pipeline's docs phase, then ${again}`);
@@ -148,6 +147,12 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     if (code.state !== "OPEN" && code.state !== "MERGED") throw new Refusal(`cannot read the state of the pull request for ${branch}`);
     if (code.base && code.base !== cfg.baseBranch) {
       throw new Refusal(`pull request #${code.number} for ${branch} targets ${code.base}, not ${cfg.baseBranch}; retarget it, then ${again}`);
+    }
+    neutraliseGitlink();
+    pushCodeBranch();
+    const tip = git("integration", ["rev-parse", `refs/heads/${branch}`], codeCwd);
+    if (code.state === "MERGED" && code.headOid !== tip) {
+      throw new Refusal(`pull request #${code.number} for ${branch} is already merged at ${short(code.headOid)}, but ${branch} is at ${short(tip)}; open a new pull request for ${branch}, then ${again}`);
     }
     const docsPr = openDocs(code);
     persist("pr:code-merging", { landing_mode: "pr", code_pr: prOf(code), docs_pr: docsPr });
@@ -185,6 +190,10 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
       throw new StepFailed("code-pr", `${label} was closed without merging`, `reopen ${label}, then ${again}; or /sdlc:land abandon ${branch}`);
     }
     if (v.state !== "MERGED") throw new StepFailed("code-pr", `cannot read the state of ${label}`);
+    const tip = git("code-pr", ["rev-parse", `refs/heads/${branch}`], codeCwd);
+    if (v.headOid && v.headOid !== tip) {
+      throw new StepFailed("code-pr", `${label} merged ${short(v.headOid)}, but ${branch} is at ${short(tip)}: commits after the merge are not on ${cfg.baseBranch}`, `move those commits to a new branch and pull request, or reset ${branch} to ${short(v.headOid)}, then ${again}`);
+    }
     fetchCode(I);
     save({ code_merge_commit: v.mergeCommit, code_merged_head: v.headOid });
     step(`${label} is merged into ${cfg.baseBranch} (${short(v.mergeCommit)})`);
@@ -223,6 +232,11 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
         prClose(n, { cwd: codeCwd, exec, comment: `Superseded: ${cfg.baseBranch} already points ${cfg.path} at or past this docs merge.` });
         step(`closed ${label}: ${I.base} already carries the docs merge`);
       } else step(`${label} is merged`);
+      const head = bumpBranchOf(branch);
+      if (runGit(["rev-parse", "--verify", "-q", `refs/remotes/${cfg.remote}/${head}`], { cwd: codeCwd }).code === 0) {
+        const del = runGit(["push", "--no-recurse-submodules", cfg.remote, `:refs/heads/${head}`], { cwd: codeCwd });
+        if (del.code !== 0) report.warnings.push(`could not delete ${cfg.remote}/${head}: ${del.stderr || del.stdout}`);
+      }
       persist("landed");
       return true;
     }
