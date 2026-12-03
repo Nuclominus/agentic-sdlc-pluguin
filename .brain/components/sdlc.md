@@ -140,8 +140,9 @@ control neither, a constraint stated in Step 0a-1 and enforced doc-wide by sdlc-
   `docs_repo` config, verb dispatcher; every verb is implemented, `status` with the per-branch
   handoff and `gh` PR state, and `/sdlc:land` (`commands/land.md`) is the user-facing command;
   the orchestrator and document-writer drive it from the run plan's `docs_repo` field; `archive`
-  publishes sealed runs to the docs repo's `runs_archive` and `migrate-runs` moves the legacy
-  layout; `/sdlc:report` and `/sdlc:aar` also read that archive, deduplicated by slug and start
+  publishes the whole sealed run dir to the docs repo's `runs_archive` and `migrate-runs` moves the
+  legacy layout and rewrites the links into it, `links.mjs` (see
+  [[decisions/ADR-0047-archive-the-whole-run-dir]]); `/sdlc:report` and `/sdlc:aar` also read that archive, deduplicated by slug and start
   time, see [[architecture/docs-repo-worktrees]])
 - `tools/sdlc-lint/lib/read-discipline.mjs`
 - `tools/sdlc-lint/lib/plugin-paths.mjs`

@@ -514,7 +514,7 @@ export const KNOWN_LOCAL_KEYS = new Set([
   "post_pipeline_checks", "heal_checks", "phase_command_overrides", "extra_phase_prompts",
   "skip_phases", "convention_skills_extra", "extensions", "cost_caps",
   "active_workflow", "active_policy", "frameworks", "default_variant",
-  "docs_repo", "worktrees_dir", "base_branch", "runs_archive",
+  "docs_repo", "worktrees_dir", "base_branch", "runs_archive", "runs_archive_max_file_mb",
 ]);
 
 /**

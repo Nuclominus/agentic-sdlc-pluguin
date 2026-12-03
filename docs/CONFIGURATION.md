@@ -228,6 +228,7 @@ docs_repo:
 worktrees_dir: .worktrees  # default: .worktrees
 base_branch: develop       # default: the branch origin/HEAD points to, else main
 runs_archive: sdlc/runs    # default: sdlc/runs, inside the docs repo
+runs_archive_max_file_mb: 10  # default: 10; 0 means no limit
 ```
 
 The feature is active only when `docs_repo` is present and valid. Otherwise it is disabled and
@@ -270,15 +271,26 @@ The configuration rules:
   (backlog K3-a).
 - `runs_archive` must be a relative, ref-safe path inside the docs repo (no `..`, no segment
   starting with `-`); otherwise docs_repo is disabled with a warning.
+- `runs_archive_max_file_mb` must be a number >= 0; anything else falls back to 10 with a warning
+  and leaves docs_repo enabled.
 - An explicit `base_branch`, `main_branch` or `remote` always wins over the derived default.
 - Unparseable YAML or a `docs_repo` that is not a mapping disables the feature with a warning.
 
 Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
 
-- `run/cli.mjs finish` archives every sealed run it seals: the run's top-level `*.md` and `*.json`
-  files (no dotfiles, no subdirectories) are copied to
+- `run/cli.mjs finish` archives every sealed run it seals: every regular file of the run directory,
+  at any depth and of any type (HTML reports, screenshots, test evidence), is copied to
   `<docs_repo.path>/<runs_archive>/<YYYY-MM-DD>-<slug>/` (date from the telemetry's `started_at`)
-  with a generated `run.md`, committed straight onto the docs `main_branch` and pushed. The commit
+  with a generated `run.md`, committed straight onto the docs `main_branch` and pushed (ADR-0047).
+  A path with a segment starting with `.` (`.checkpoint/`, `.DS_Store`) is left out; a symlink is
+  never followed or copied, and each one gets a warning. An interim run keeps its dot paths
+  (except `.checkpoint/` and `.DS_Store`) and its symlinks, as symlinks (a relative one that
+  leaves the run made absolute), under `.git/sdlc/runs-kept/…`, so dropping the interim copy
+  deletes none of them. A file larger than
+  `runs_archive_max_file_mb` is left out with a warning (an interim run keeps it under
+  `.git/sdlc/runs-kept/…`, like an ignored file); `run.md` and `_telemetry.json` are never held
+  back for size. The archive only adds and updates files, never deletes one. `run.md` lists the
+  run's artifacts: each top-level file as a link, each subdirectory as one line with its file count. The commit
   is made in the `_integration` worktree's docs checkout under the merge lock, never in your
   checkout; archive fetches and resets only that docs checkout, never the code side.
 - The docs repo's `.gitignore` applies: an ignored optional file is left out with a warning (when
@@ -365,8 +377,31 @@ Legacy layout migration (`migrate-runs [--from <dir>] [--dry-run | --apply]`):
   pushed: push it or open a PR yourself; a dirty main checkout is refused before anything changes),
   and replaces a symlinked submodule (for example `.obsidian-vault`) in each clean worktree with a
   real submodule checkout. Run it through `/sdlc:doctor` or `/sdlc:land migrate-runs`.
-- Each run directory moves whole (`git mv`, every tracked file). The legacy `_journal.md` is kept
-  when any part of it did not parse as a `## <date> · <slug>` entry or names a run that is not there.
+- Each run directory moves whole (`git mv`, every tracked file). Everything else in the source
+  directory (an `_index.md`, a `_briefs/` folder, a log, a directory that is not a run) moves beside
+  the archive, into `dirname(runs_archive)`, so the legacy directory is gone afterwards; a name that
+  is taken there gets a `-legacy` suffix. The legacy `_journal.md` is folded and removed, or, when
+  any part of it did not parse as a `## <date> · <slug>` entry or names a run that is not there,
+  kept as `_journal-legacy.md` beside the Dataview journal note (ADR-0047).
+- In the same commit, links into the source directory are rewritten in every tracked `.md` of the
+  docs repo, the moved files included: vault-root wikilinks (with `|alias`, `#heading`, `^block`,
+  `![[…]]`) and partial-path wikilinks that Obsidian resolves by their trailing segments (also
+  one that starts at a directory under the source, `[[<slug>/01-analysis]]`, `[[assets/flow.png]]`); markdown
+  links, reference-style link definitions and HTML `src`/`href` attributes (relative ones
+  recomputed from the file's new place, keeping a trailing `/`, an `#anchor` and the original
+  percent-encoding, brackets in file names included); and vault paths in inline code (also behind
+  the `docs_repo.path/` prefix). Fenced code blocks (also inside a blockquote), indented code blocks,
+  basename wikilinks and `docs/plans/…` paths are left alone. A link to a file that does not exist
+  after the migration, or to the source directory itself, is left as written and listed as
+  `unresolved`. A link to a file under the source that does not move (a run archive inside it)
+  still resolves, so it is left as written and not listed. A tracked symlink that moves, or that
+  points into the source, is retargeted to the same file at its new place (`retarget symlink` in
+  the dry run). An absolute symlink is left alone. One that points at the source directory itself,
+  or at a file missing under it, is left as written and listed as `unresolved`. A note that is not valid UTF-8 is never rewritten and is listed with `skip`. The
+  generated `run.md` and the Dataview journal note are never overwritten by a legacy file's
+  rewritten text. The dry run prints the rewrites per file, the unresolved links, a `hint` for each
+  note that describes the legacy layout (update its prose by hand), and each code repo file that
+  names `<docs_repo.path>/<source>` (never changed).
 - Any staged change in the main checkout, including a staged submodule pointer, is refused. If the
   process dies after the symlink is removed but before its commit, run
   `git restore --staged --worktree -- docs/plans .gitignore` in the main checkout and `--apply`
@@ -398,7 +433,7 @@ A typo used to be ignored in complete silence, which is how a dead `frameworks:`
 honoured for seven releases. The supported set is exactly: `active_policy`, `active_workflow`,
 `base_branch`, `convention_skills_extra`, `cost_caps`, `default_variant`, `docs_repo`,
 `extensions`, `extra_phase_prompts`, `frameworks`, `heal_checks`, `phase_command_overrides`,
-`post_pipeline_checks`, `runs_archive`, `skip_phases`, `worktrees_dir`.
+`post_pipeline_checks`, `runs_archive`, `runs_archive_max_file_mb`, `skip_phases`, `worktrees_dir`.
 
 [#197]: https://github.com/Nuclominus/agentic-sdlc-pluguin/issues/197
 

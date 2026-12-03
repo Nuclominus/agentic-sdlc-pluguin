@@ -476,5 +476,7 @@ test("archive-kept: files kept out of the run archive are counted with the absol
   const [f] = find(doctorChecks(fx.clone), "archive-kept");
   assert.equal(f.level, "ok");
   assert.match(f.message, /2 files/);
+  assert.match(f.message, /runs_archive_max_file_mb/, "every reason a file is kept is named");
+  assert.match(f.message, /dot path or symlink/);
   assert.ok(f.message.includes(join(common(), "sdlc", "runs-kept")));
 });

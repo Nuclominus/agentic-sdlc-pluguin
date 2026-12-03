@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync, mkdirSync, readFileSync, mkdtempSync, readdirSync, chmodSync, rmSync, utimesSync, symlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, writeFileSync, mkdirSync, readFileSync, mkdtempSync, readdirSync, chmodSync, rmSync, utimesSync, symlinkSync, readlinkSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -303,23 +303,157 @@ test("session-recorder keeps the journal outside docs_repo and archives the note
   assert.match(md, /never .*_journal\.md.* in docs_repo mode|docs_repo mode.*never.*_journal\.md/i);
 });
 
-test("only top-level md and json run artifacts are archived, and docs-repo ignores hold", async () => {
+test("the whole run dir is archived at any depth and of any type; dot paths stay out and docs-repo ignores hold", async () => {
   const other = join(fx.root, "docs-ign");
   fx.git(fx.root, "clone", fx.docsRemote, other);
   commitFile(other, ".gitignore", "*.private.md\n", "docs: ignore private notes");
   fx.git(other, "push", "origin", "HEAD:main");
   await setup(["feat/al"]);
   const dir = sealedRun("feat/al", "al");
-  writeFileSync(join(dir, "secret.env"), "TOKEN=x\n");
   writeFileSync(join(dir, ".hidden.md"), "dot\n");
   writeFileSync(join(dir, "notes.private.md"), "private\n");
-  mkdirSync(join(dir, "sub"));
+  mkdirSync(join(dir, "sub", "deeper"), { recursive: true });
   writeFileSync(join(dir, "sub", "x.md"), "nested\n");
+  writeFileSync(join(dir, "sub", "deeper", "shot.webp"), Buffer.from([0x52, 0x49, 0x46, 0x46, 0, 1, 2]));
+  mkdirSync(join(dir, "sub", ".cache"));
+  writeFileSync(join(dir, "sub", ".cache", "x.json"), "{}\n");
   writeFileSync(join(dir, "report.html"), "<html></html>\n");
+  writeFileSync(join(dir, "leaks.db"), "SQLite format 3\0");
   const r = await archive(["al"], wtOf("feat/al"));
   assert.equal(r.code, 0, r.text);
   const files = docsR("ls-tree", "-r", "--name-only", "main", "sdlc/runs/2026-11-30-al").split("\n").sort();
-  assert.deepEqual(files, ["01-analysis.md", "_telemetry.json", "run.md"].map((f) => `sdlc/runs/2026-11-30-al/${f}`));
+  assert.deepEqual(files, ["01-analysis.md", "_telemetry.json", "leaks.db", "report.html", "run.md", "sub/deeper/shot.webp", "sub/x.md"]
+    .map((f) => `sdlc/runs/2026-11-30-al/${f}`));
+  assert.equal(docsR("cat-file", "-s", "main:sdlc/runs/2026-11-30-al/sub/deeper/shot.webp"), "7");
+  const manifest = JSON.parse(readFileSync(join(dir, ".checkpoint", "_archived.manifest"), "utf8")).files;
+  assert.deepEqual(Object.keys(manifest).sort(), ["01-analysis.md", "_telemetry.json", "leaks.db", "report.html", "sub/deeper/shot.webp", "sub/x.md"]);
+});
+
+test("a symlink inside the run dir is never followed or archived; the archive warns about it", async () => {
+  await setup(["feat/ls"]);
+  const dir = sealedRun("feat/ls", "ls");
+  const outside = join(fx.root, "outside-secret.md");
+  writeFileSync(outside, "not part of the run\n");
+  symlinkSync(outside, join(dir, "linked.md"));
+  mkdirSync(join(dir, "shots"));
+  symlinkSync(fx.root, join(dir, "shots", "everything"));
+  const r = await archive(["ls"], wtOf("feat/ls"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(hasOnMain("sdlc/runs/2026-11-30-ls/linked.md"), false);
+  assert.equal(docsR("ls-tree", "-r", "--name-only", "main", "sdlc/runs/2026-11-30-ls/shots"), "");
+  assert.ok(r.result.warnings.some((w) => /linked\.md/.test(w) && /symlink/.test(w)), r.result.warnings.join("\n"));
+  assert.ok(r.result.warnings.some((w) => /shots\/everything/.test(w) && /symlink/.test(w)), r.result.warnings.join("\n"));
+});
+
+function maxFileMb(mb) {
+  const file = join(fx.clone, ".sdlc", "sdlc.local.yaml");
+  writeFileSync(file, `${readFileSync(file, "utf8")}runs_archive_max_file_mb: ${mb}\n`);
+}
+
+test("a file over runs_archive_max_file_mb is left out with a warning; the required files never are", async () => {
+  await setup(["feat/big"]);
+  maxFileMb(0.001);
+  const dir = sealedRun("feat/big", "big");
+  const telPath = join(dir, "_telemetry.json");
+  writeFileSync(telPath, JSON.stringify({ ...JSON.parse(readFileSync(telPath, "utf8")), padding: "x".repeat(4096) }));
+  mkdirSync(join(dir, "device"));
+  writeFileSync(join(dir, "device", "screen.mp4"), Buffer.alloc(4096, 1));
+  writeFileSync(join(dir, "device", "small.png"), Buffer.alloc(16, 1));
+  const r = await archive(["big"], wtOf("feat/big"));
+  assert.equal(r.code, 0, r.text);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-big/_telemetry.json"));
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-big/device/small.png"));
+  assert.equal(hasOnMain("sdlc/runs/2026-11-30-big/device/screen.mp4"), false);
+  assert.ok(r.result.warnings.some((w) => /device\/screen\.mp4/.test(w) && /runs_archive_max_file_mb/.test(w)), r.result.warnings.join("\n"));
+});
+
+test("an oversized file of an interim run is kept under runs-kept, never deleted with the interim copy", async () => {
+  const b = "feat/bigk";
+  await setup([b]);
+  maxFileMb(0.001);
+  const dir = sealedRun(b, "bigk");
+  mkdirSync(join(dir, "device"));
+  writeFileSync(join(dir, "device", "screen.mp4"), Buffer.alloc(4096, 2));
+  stashRun(common(), b, "bigk", dir);
+  const r = await archive([], fx.clone);
+  assert.equal(r.code, 0, r.text);
+  const kept = join(common(), "sdlc", "runs-kept", stateKey(b), "bigk", "device", "screen.mp4");
+  assert.equal(readFileSync(kept).length, 4096);
+  assert.equal(existsSync(interim(b, "bigk")), false);
+  assert.equal(hasOnMain("sdlc/runs/2026-11-30-bigk/device/screen.mp4"), false);
+});
+
+test("an interim run's dot paths and symlinks are kept under runs-kept, never deleted with the interim copy; .checkpoint and .DS_Store are not", async () => {
+  const b = "feat/dotk";
+  await setup([b]);
+  const dir = sealedRun(b, "dotk");
+  mkdirSync(join(dir, ".playwright"));
+  writeFileSync(join(dir, ".playwright", "trace.zip"), "trace");
+  writeFileSync(join(dir, ".DS_Store"), "junk");
+  symlinkSync(join(fx.root, "nowhere"), join(dir, "evidence"));
+  stashRun(common(), b, "dotk", dir);
+  symlinkSync(join("..", "..", "..", "..", "outside"), join(interim(b, "dotk"), "rel"));
+  const r = await archive([], fx.clone);
+  assert.equal(r.code, 0, r.text);
+  const kept = join(common(), "sdlc", "runs-kept", stateKey(b), "dotk");
+  assert.equal(readFileSync(join(kept, ".playwright", "trace.zip"), "utf8"), "trace");
+  assert.equal(readlinkSync(join(kept, "evidence")), join(fx.root, "nowhere"), "the symlink is kept as a symlink, never followed");
+  assert.equal(readlinkSync(join(kept, "rel")), resolve(interim(b, "dotk"), "../../../../outside"), "a relative link that leaves the run is kept absolute");
+  assert.equal(existsSync(join(kept, ".DS_Store")), false);
+  assert.equal(existsSync(join(kept, ".checkpoint")), false);
+  assert.equal(existsSync(interim(b, "dotk")), false);
+  assert.equal(docsR("ls-tree", "-r", "--name-only", "main", "sdlc/runs/2026-11-30-dotk/.playwright"), "");
+  assert.ok(r.result.warnings.some((w) => w.includes(join(kept, ".playwright")) && /dot paths/.test(w)), r.result.warnings.join("\n"));
+});
+
+test("runs_archive_max_file_mb: 0 archives a file of any size", async () => {
+  await setup(["feat/nolim"]);
+  maxFileMb(0);
+  const dir = sealedRun("feat/nolim", "nolim");
+  writeFileSync(join(dir, "trace.bin"), Buffer.alloc(64 * 1024, 3));
+  const r = await archive(["nolim"], wtOf("feat/nolim"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(docsR("cat-file", "-s", "main:sdlc/runs/2026-11-30-nolim/trace.bin"), String(64 * 1024));
+});
+
+test("re-archiving picks up a file added in a subdir after the first archive", async () => {
+  const b = "feat/late";
+  await setup([b]);
+  const dir = sealedRun(b, "late");
+  assert.equal((await archive(["late"], wtOf(b))).code, 0);
+  mkdirSync(join(dir, "qa"));
+  writeFileSync(join(dir, "qa", "after.png"), Buffer.alloc(8, 4));
+  const r = await archive(["late"], wtOf(b));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.changed, true);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-late/qa/after.png"));
+  assert.match(onMain("sdlc/runs/2026-11-30-late/run.md"), /`qa\/` — 1 file/);
+});
+
+test("run.md lists the run's artifacts: top-level files as links, each subdir as one line with its file count", async () => {
+  await setup(["feat/art"]);
+  const dir = sealedRun("feat/art", "art");
+  writeFileSync(join(dir, "report.html"), "<html></html>\n");
+  writeFileSync(join(dir, "notes on qa.md"), "spaced\n");
+  writeFileSync(join(dir, "report#2.html"), "<html></html>\n");
+  writeFileSync(join(dir, "a]b.md"), "bracket\n");
+  mkdirSync(join(dir, "screenshots", "pre-fix"), { recursive: true });
+  for (const n of ["a.webp", "b.webp"]) writeFileSync(join(dir, "screenshots", n), "x");
+  writeFileSync(join(dir, "screenshots", "pre-fix", "c.webp"), "x");
+  const r = await archive(["art"], wtOf("feat/art"));
+  assert.equal(r.code, 0, r.text);
+  const md = onMain("sdlc/runs/2026-11-30-art/run.md");
+  const section = /## Artifacts\n\n([\s\S]*?)\n\n/.exec(md)?.[1];
+  assert.equal(section, [
+    "- [01-analysis.md](01-analysis.md)",
+    "- [_telemetry.json](_telemetry.json)",
+    "- [a\\]b.md](a%5Db.md)",
+    "- [notes on qa.md](notes%20on%20qa.md)",
+    "- [report#2.html](report%232.html)",
+    "- [report.html](report.html)",
+    "- `screenshots/` — 3 files",
+  ].join("\n"));
+  assert.ok(md.indexOf("## Artifacts") < md.indexOf("<!-- sdlc-run:end"), "the list is generated, inside the markers");
 });
 
 test("a foreign _integration is never reset or cleaned", async () => {
@@ -1083,4 +1217,25 @@ test("the publish record is not a .json file, so resume never reads it as a unit
   assert.ok(existsSync(join(dir, ".checkpoint", "_archived.manifest")));
   assert.deepEqual(readdirSync(join(dir, ".checkpoint")).filter((f) => f.endsWith(".json") && f.startsWith("_archived")), []);
   assert.deepEqual(loadCheckpoints(join(dir, ".checkpoint")).warnings, []);
+});
+
+test("a publish record written before nested paths existed (top-level names only) still drives the re-archive", async () => {
+  const b = "feat/oldm";
+  await setup([b]);
+  const dir = sealedRun(b, "oldm");
+  assert.equal((await archive(["oldm"], wtOf(b))).code, 0);
+  const file = join(dir, ".checkpoint", "_archived.manifest");
+  const flat = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(Object.keys(flat.files).sort(), ["01-analysis.md", "_telemetry.json"]);
+  const before = docsR("rev-parse", "main");
+  writeFileSync(join(dir, "report.html"), "<html></html>\n");
+  mkdirSync(join(dir, "qa"));
+  writeFileSync(join(dir, "qa", "shot.png"), Buffer.alloc(4, 9));
+  const r = await archive(["oldm"], wtOf(b));
+  assert.equal(r.code, 0, r.text);
+  const changed = docsR("diff", "--name-only", before, "main").split("\n").sort();
+  assert.deepEqual(changed, ["qa/shot.png", "report.html", "run.md"].map((f) => `sdlc/runs/2026-11-30-oldm/${f}`), "unchanged top-level files are not republished");
+  const now = JSON.parse(readFileSync(file, "utf8")).files;
+  assert.equal(now["01-analysis.md"], flat.files["01-analysis.md"]);
+  assert.ok(now["qa/shot.png"], "the record gains the nested path");
 });

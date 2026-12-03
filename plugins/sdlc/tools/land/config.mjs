@@ -20,6 +20,8 @@ function submoduleNameFor(repoRoot, path) {
   return null;
 }
 
+export const DEFAULT_MAX_FILE_MB = 10;
+
 const dashSegment = (p) => p.split("/").some((seg) => seg.startsWith("-"));
 
 const REF_SAFE = /^(?!-)[A-Za-z0-9._/-]+$/;
@@ -73,6 +75,12 @@ export function loadDocsRepoConfig(repoRoot) {
     warnings.push(`runs_archive '${rawArchive}' must be a relative, ref-safe path inside the docs repo — docs_repo disabled`);
     return off();
   }
+  const rawMax = doc.runs_archive_max_file_mb ?? DEFAULT_MAX_FILE_MB;
+  let runsArchiveMaxFileMb = rawMax;
+  if (typeof rawMax !== "number" || !Number.isFinite(rawMax) || rawMax < 0) {
+    warnings.push(`runs_archive_max_file_mb '${JSON.stringify(rawMax)}' must be a number of MiB >= 0 (0: no limit); using ${DEFAULT_MAX_FILE_MB}`);
+    runsArchiveMaxFileMb = DEFAULT_MAX_FILE_MB;
+  }
   const submoduleName = submoduleNameFor(repoRoot, path);
   if (!submoduleName) {
     warnings.push(`docs_repo.path '${path}' is not a submodule path in .gitmodules — docs_repo disabled`);
@@ -99,5 +107,5 @@ export function loadDocsRepoConfig(repoRoot) {
     warnings.push("base_branch must be a non-empty ref-safe string without a leading '-' — docs_repo disabled");
     return off();
   }
-  return { enabled: true, path, mainBranch, remote, worktreesDir, baseBranch, submoduleName, runsArchive, warnings };
+  return { enabled: true, path, mainBranch, remote, worktreesDir, baseBranch, submoduleName, runsArchive, runsArchiveMaxFileMb, warnings };
 }

@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, writeFileSync, readFileSync, rmSync, 
 import { join } from "node:path";
 import { makeFixture } from "./helpers/git-fixture.mjs";
 import { seedLegacyLayout, publishLegacyRuns } from "./helpers/legacy-layout.mjs";
-import { run as migrateVerb } from "../../../plugins/sdlc/tools/land/migrate-runs.mjs";
+import { run as migrateVerb, migrateRuns } from "../../../plugins/sdlc/tools/land/migrate-runs.mjs";
 import { VERBS } from "../../../plugins/sdlc/tools/land/cli.mjs";
 import { acquireLock } from "../../../plugins/sdlc/tools/land/lock.mjs";
 import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
@@ -155,7 +155,129 @@ test("a journal entry without a run keeps the legacy journal", async () => {
   assert.equal(r.code, 0, r.text);
   assert.equal(r.result.journal.action, "keep");
   assert.deepEqual(r.result.journal.unmatched, ["gone-run"]);
-  assert.ok(hasOnMain("pipeline/_journal.md"));
+  assert.equal(hasOnMain("pipeline/_journal.md"), false);
+  assert.match(onMain("sdlc/_journal-legacy.md"), /gone-run/, "the kept journal moves beside the archive under a name that does not clash with the Dataview note");
+  assert.match(onMain("sdlc/_journal.md"), /```dataview/);
+});
+
+const NOTES = {
+  "pipeline/_index.md": "# Plans index\n\n| [add-billing](add-billing/) | [fix-crash](fix-crash/02-dev.md) |\n\nSee [journal](_journal.md).\n",
+  "pipeline/_briefs/next-idea.md": "Builds on [the crash fix](../fix-crash/02-dev.md).\n",
+  "pipeline/_model-enforcement.log": "2026-10-05 add-billing ok\n",
+  "modules/billing.md": [
+    "# Billing",
+    "Analysis: [[pipeline/add-billing/01-analysis|BA]] and ![[pipeline/add-billing/assets/flow.txt]].",
+    "Evidence: `pipeline/fix-crash/02-dev.md`; historic `docs/plans/fix-crash/02-dev.md`.",
+    "Broken before: [[pipeline/never-existed/x]].",
+    "```",
+    "[[pipeline/add-billing/01-analysis]]",
+    "```",
+    "",
+  ].join("\n"),
+  "sdlc-moc.md": "Runs live in [`pipeline/`](pipeline/); the [index](pipeline/_index.md#runs).\n",
+  "audit/q3.md": "Shortest path: [[add-billing/01-analysis|analysis]].\n",
+};
+
+test("--apply moves the non-run rest beside the archive, so the legacy dir disappears", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  publishLegacyRuns(fx, NOTES);
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual(r.result.relocations, [
+    { from: "pipeline/_briefs", to: "sdlc/_briefs" },
+    { from: "pipeline/_index.md", to: "sdlc/_index.md" },
+    { from: "pipeline/_model-enforcement.log", to: "sdlc/_model-enforcement.log" },
+  ]);
+  assert.equal(docsR("ls-tree", "--name-only", "main", "pipeline/"), "", "nothing is left in the legacy dir");
+  assert.equal(onMain("sdlc/_model-enforcement.log"), "2026-10-05 add-billing ok");
+  assert.match(docsR("log", "-1", "--format=%s", "main"), /^docs\(runs\): migrate 2 legacy runs from pipeline$/);
+});
+
+test("--apply rewrites the links into the legacy dir in the same commit; fences, docs/plans paths and dead links stay", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  publishLegacyRuns(fx, NOTES);
+  const before = docsR("rev-parse", "main");
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(docsR("rev-parse", "main^"), before, "moves and link rewrites are one commit");
+  assert.equal(onMain("modules/billing.md"), [
+    "# Billing",
+    "Analysis: [[sdlc/runs/2026-10-05-add-billing/01-analysis|BA]] and ![[sdlc/runs/2026-10-05-add-billing/assets/flow.txt]].",
+    "Evidence: `sdlc/runs/2026-09-12-fix-crash/02-dev.md`; historic `docs/plans/fix-crash/02-dev.md`.",
+    "Broken before: [[pipeline/never-existed/x]].",
+    "```",
+    "[[pipeline/add-billing/01-analysis]]",
+    "```",
+  ].join("\n"));
+  assert.equal(onMain("sdlc/_index.md"),
+    "# Plans index\n\n| [add-billing](runs/2026-10-05-add-billing/) | [fix-crash](runs/2026-09-12-fix-crash/02-dev.md) |\n\nSee [journal](_journal.md).");
+  assert.equal(onMain("sdlc/_briefs/next-idea.md"), "Builds on [the crash fix](../runs/2026-09-12-fix-crash/02-dev.md).");
+  assert.equal(onMain("sdlc-moc.md"), "Runs live in [`pipeline/`](pipeline/); the [index](sdlc/_index.md#runs).");
+  assert.equal(onMain("audit/q3.md"), "Shortest path: [[2026-10-05-add-billing/01-analysis|analysis]].", "a partial wikilink without the source name is found and rewritten");
+  assert.deepEqual(r.result.links.unresolved.map((u) => [u.path, u.target]).sort(), [
+    ["modules/billing.md", "pipeline/never-existed/x"],
+    ["sdlc-moc.md", "pipeline/"],
+  ]);
+  assert.deepEqual(r.result.links.hints, ["sdlc-moc.md", "sdlc/_index.md"]);
+});
+
+test("the dry run prints the relocations, the link rewrites, the dead links, the hints and the code repo's mentions; nothing changes", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  publishLegacyRuns(fx, NOTES);
+  writeFileSync(join(fx.clone, "CLAUDE.md"), `Run records: ${VAULT}/pipeline/<slug>/ and ${VAULT}/pipeline/_index.md\n`);
+  fx.git(fx.clone, "add", "CLAUDE.md");
+  fx.git(fx.clone, "commit", "-q", "-m", "docs: mention the run dir");
+  const before = snapshot();
+  const r = await migrate(["--dry-run"]);
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual(snapshot(), before);
+  assert.match(r.text, /^move pipeline\/_index\.md -> sdlc\/_index\.md \(not a run/m);
+  assert.match(r.text, /^rewrite \d+ links in \d+ files to the new paths$/m);
+  assert.match(r.text, /^  modules\/billing\.md: 3$/m);
+  assert.match(r.text, /^unresolved: sdlc-moc\.md -> pipeline\/ /m);
+  assert.match(r.text, /^hint: sdlc\/_index\.md describes the legacy pipeline layout/m);
+  assert.match(r.text, /^code repo: CLAUDE\.md names \.obsidian-vault\/pipeline on 1 line; not changed$/m);
+  assert.doesNotMatch(r.text, /^leave /m);
+});
+
+test("--apply retargets a tracked symlink that leaves its run or points into the legacy dir; one inside its run stays as it is", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  publishLegacyRuns(fx, {
+    ...NOTES,
+    "pipeline/add-billing/brief": { symlink: "../_briefs/next-idea.md" },
+    "pipeline/add-billing/latest": { symlink: "assets/flow.txt" },
+    "modules/flow": { symlink: "../pipeline/add-billing/assets/flow.txt" },
+    "pipeline/add-billing/cache": { symlink: "../../.cache/billing" },
+    "plans": { symlink: "pipeline" },
+    "pipeline/fix-crash/run.md": { symlink: "../_index.md" },
+  });
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/brief"), "../../_briefs/next-idea.md");
+  assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/latest"), "assets/flow.txt");
+  assert.equal(onMain("modules/flow"), "../sdlc/runs/2026-10-05-add-billing/assets/flow.txt");
+  assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/cache"), "../../../.cache/billing", "an untracked target outside the source keeps resolving");
+  assert.equal(onMain("plans"), "pipeline", "a link to the legacy dir itself is left as written");
+  assert.deepEqual(r.result.links.symlinks.map((x) => x.path).sort(), ["modules/flow", "sdlc/runs/2026-10-05-add-billing/brief", "sdlc/runs/2026-10-05-add-billing/cache"]);
+  assert.ok(r.result.links.unresolved.some((u) => u.path === "plans" && u.target === "pipeline"), "and reported");
+  assert.match(onMain("sdlc/runs/2026-09-12-fix-crash/run.md"), /^# Run fix-crash$/m, "a legacy run.md symlink is replaced by the generated run.md, never planned as a retarget");
+});
+
+test("a partial wikilink that starts below a run is scanned, so an ambiguous one is reported", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  publishLegacyRuns(fx, { "pipeline/fix-crash/assets/flow.txt": "flow too\n", "modules/flow.md": "Flow: ![[assets/flow.txt]].\n" });
+  const r = await migrate(["--dry-run"]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.result.links.unresolved.some((u) => u.path === "modules/flow.md" && u.target === "assets/flow.txt"), r.text);
+});
+
+test("a migrated run.md lists the run's artifacts; .checkpoint stays out of the list", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  const md = onMain("sdlc/runs/2026-10-05-add-billing/run.md");
+  const section = /## Artifacts\n\n([\s\S]*?)\n\n/.exec(md)?.[1];
+  assert.equal(section, ["- [01-analysis.md](01-analysis.md)", "- [_telemetry.json](_telemetry.json)", "- [report.html](report.html)", "- `assets/` — 1 file"].join("\n"));
 });
 
 test("symlink docs/plans removed from code repo", async () => {
@@ -299,7 +421,8 @@ test("a journal heading that does not parse keeps the legacy journal", async () 
   assert.equal(dry.result.journal.unparsed, 2, "the deviating heading and its body line");
   const r = await migrate(["--apply"]);
   assert.equal(r.code, 0, r.text);
-  assert.ok(hasOnMain("pipeline/_journal.md"));
+  assert.equal(hasOnMain("pipeline/_journal.md"), false);
+  assert.ok(hasOnMain("sdlc/_journal-legacy.md"), "a kept journal moves beside the archive");
 });
 
 test("a journal without parsed entries but with a body is kept", async () => {
@@ -308,7 +431,8 @@ test("a journal without parsed entries but with a body is kept", async () => {
   const r = await migrate(["--apply"]);
   assert.equal(r.code, 0, r.text);
   assert.equal(r.result.journal.action, "keep");
-  assert.ok(hasOnMain("pipeline/_journal.md"));
+  assert.equal(hasOnMain("pipeline/_journal.md"), false);
+  assert.ok(hasOnMain("sdlc/_journal-legacy.md"), "a kept journal moves beside the archive");
 });
 
 test("a journal with neither entries nor --- delimiters but with text is kept", async () => {
@@ -318,7 +442,8 @@ test("a journal with neither entries nor --- delimiters but with text is kept", 
   assert.equal(dry.result.journal.action, "keep");
   const r = await migrate(["--apply"]);
   assert.equal(r.code, 0, r.text);
-  assert.ok(hasOnMain("pipeline/_journal.md"));
+  assert.equal(hasOnMain("pipeline/_journal.md"), false);
+  assert.ok(hasOnMain("sdlc/_journal-legacy.md"), "a kept journal moves beside the archive");
 });
 
 test("an ignored run.md refuses the migration and keeps the legacy journal", async () => {
@@ -409,4 +534,59 @@ test("a worktree with in-flight run files is skipped", async () => {
   const r = await migrate(["--apply"]);
   assert.equal(r.code, 0, r.text);
   assert.ok(isLink(join(L.wtLegacy, VAULT)));
+});
+
+test("a folded journal that links into the runs never overwrites the Dataview journal note; a legacy run.md never overwrites the generated one", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  journalOnMain([
+    "# SDLC Run Journal", "",
+    "## 2026-10-05 · add-billing", "Added billing, see [analysis](add-billing/01-analysis.md).", "", "---", "",
+    "## 2026-09-12 · fix-crash", "Fixed the crash: [[pipeline/fix-crash/02-dev]].", "", "---", "",
+  ].join("\n"));
+  publishLegacyRuns(fx, { "pipeline/add-billing/run.md": "legacy run note linking [[pipeline/fix-crash/02-dev]]\n" });
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.journal.action, "remove");
+  assert.match(onMain("sdlc/_journal.md"), /```dataview/, "the journal note is the generated Dataview query");
+  assert.doesNotMatch(onMain("sdlc/_journal.md"), /Added billing/);
+  assert.match(onMain("sdlc/runs/2026-10-05-add-billing/run.md"), /^---\nslug: "add-billing"/);
+  assert.match(onMain("sdlc/runs/2026-10-05-add-billing/run.md"), /see \[analysis\]\(add-billing\/01-analysis\.md\)/, "the folded entry is the run's record, kept as written");
+});
+
+test("a docs push rejected during the migration is retried against the moved main, planning from its fresh tree", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  let calls = 0;
+  const r = migrateRuns({ cwd: fx.clone, apply: true }, {
+    beforeDocsPush: () => {
+      calls += 1;
+      if (calls === 1) {
+        publishLegacyRuns(fx, {
+          "pipeline/add-billing/late.md": "added while the migration ran\n",
+          "modules/late-note.md": "See [[pipeline/add-billing/late]].\n",
+        });
+      }
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(r.pushed, true);
+  assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/late.md"), "added while the migration ran");
+  assert.equal(onMain("modules/late-note.md"), "See [[sdlc/runs/2026-10-05-add-billing/late]].");
+  assert.deepEqual(r.links.unresolved, []);
+  assert.match(onMain("sdlc/runs/2026-10-05-add-billing/run.md"), /\[late\.md\]\(late\.md\)/);
+});
+
+test("a note that is not valid UTF-8 is never rewritten, and the dry run names it", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  const seed = join(fx.root, "seed-docs");
+  mkdirSync(join(seed, "modules"), { recursive: true });
+  writeFileSync(join(seed, "modules", "latin1.md"), Buffer.concat([Buffer.from("Caf"), Buffer.from([0xe9]), Buffer.from(" [[pipeline/fix-crash/02-dev]]\n")]));
+  fx.git(seed, "add", "modules/latin1.md");
+  fx.git(seed, "commit", "-q", "-m", "docs: latin-1 note");
+  fx.git(seed, "push", "-q", "origin", "HEAD:main");
+  const blob = docsR("rev-parse", "main:modules/latin1.md");
+  const dry = await migrate([]);
+  assert.match(dry.text, /^skip modules\/latin1\.md: not valid UTF-8/m);
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(docsR("rev-parse", "main:modules/latin1.md"), blob, "its bytes are untouched");
 });

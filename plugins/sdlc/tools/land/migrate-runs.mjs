@@ -1,12 +1,14 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runGit, isDirIgnored, NON_INTERACTIVE, NON_INTERACTIVE_CLONE } from "./git.mjs";
 import { acquireLock } from "./lock.mjs";
 import { Refusal, LockBusy } from "./errors.mjs";
 import { StepFailed, integrationOf, prepareDocsIntegration } from "./landing-steps.mjs";
-import { ARCHIVE_WAIT_SEC, ARTIFACT, ISO_DATE, SLUG_SAFE, commitAndPush, ensureJournal, guardPath, ignoreRules, load, renderRunMd, safeReset } from "./archive.mjs";
+import { ARCHIVE_WAIT_SEC, RUN_RECORD, ISO_DATE, SLUG_SAFE, commitAndPush, ensureJournal, guardPath, hiddenPath, ignoreRules, load, renderRunMd, safeReset } from "./archive.mjs";
+import { existsIn, pathMapper, rewriteLinks } from "./links.mjs";
 
 const JOURNAL = "_journal.md";
 const ENTRY = /^## (\d{4}-\d{2}-\d{2}) (?:·|-) (\S+)\s*$/;
@@ -94,7 +96,46 @@ function treeReader(repo, ref) {
     const oldest = r.code === 0 ? r.stdout.split("\n").filter(Boolean).at(-1) : null;
     return oldest && DAY.test(oldest) ? oldest : null;
   };
-  return { list, read, date };
+  let all = null;
+  const tree = () => {
+    if (all) return all;
+    const r = runGit(["ls-tree", "-r", "-z", ref], { cwd: repo });
+    all = r.code !== 0 ? [] : r.stdout.split("\0").filter(Boolean).map((line) => {
+      const [meta, path] = line.split("\t");
+      return { mode: meta.split(" ")[0], path };
+    });
+    return all;
+  };
+  const grep = (needles) => {
+    const r = runGit(["grep", "-l", "-z", "-I", "-F", ...needles.flatMap((n) => ["-e", n]), ref, "--", "*.md"], { cwd: repo });
+    return r.code !== 0 ? [] : r.stdout.split("\0").filter(Boolean).map((p) => p.slice(ref.length + 1));
+  };
+  // A note that is not valid UTF-8 comes back as null: rewriting it would corrupt its bytes.
+  const readMany = (paths) => {
+    const out = new Map();
+    if (!paths.length) return out;
+    const r = spawnSync("git", ["cat-file", "--batch"], { cwd: repo, input: paths.map((p) => `${ref}:${p}\n`).join(""), maxBuffer: 1 << 30 });
+    if (r.error || r.status !== 0) throw refuse(`reading the notes to rewrite their links failed (git cat-file --batch): ${r.error?.message ?? r.stderr?.toString().trim()}`);
+    const buf = r.stdout;
+    const utf8 = new TextDecoder("utf-8", { fatal: true });
+    let at = 0;
+    for (const p of paths) {
+      const nl = buf.indexOf(10, at);
+      if (nl < 0) throw refuse(`git cat-file --batch returned fewer objects than asked for; stopped at ${p}`);
+      const head = buf.subarray(at, nl).toString("utf8").split(" ");
+      at = nl + 1;
+      if (head[1] !== "blob") continue;
+      const size = Number(head[2]);
+      let text = null;
+      try {
+        text = utf8.decode(buf.subarray(at, at + size));
+      } catch {}
+      out.set(p, text);
+      at += size + 1;
+    }
+    return out;
+  };
+  return { list, read, date, tree, grep, readMany };
 }
 
 // Anything outside a parsed entry after the header counts as unparsed, so the journal is kept.
@@ -135,7 +176,7 @@ function parseJournal(text) {
 const foldNote = (note, entries) =>
   [String(note ?? "").trim(), ...entries.map((e) => `## Journal ${e.date}\n\n${e.body}`)].filter(Boolean).join("\n\n");
 
-const isArtifact = (f) => f.type === "blob" && f.mode !== "120000" && ARTIFACT.test(f.name);
+const isArtifact = (f) => f.type === "blob" && f.mode !== "120000" && RUN_RECORD.test(f.name);
 
 function planMoves(reader, cfg, source) {
   const archive = cfg.runsArchive;
@@ -184,20 +225,134 @@ function planMoves(reader, cfg, source) {
     taken.add(name);
     const found = journal.get(e.name) ?? [];
     const note = artifacts.includes("_note.md") ? reader.read(`${rel}/_note.md`) : null;
+    const listed = reader.tree().filter((f) => f.path.startsWith(`${rel}/`) && f.mode !== "120000")
+      .map((f) => f.path.slice(rel.length + 1)).filter((f) => !hiddenPath(f));
     moves.push({
       from: rel, to: posix.join(archive, name), slug: e.name, date, date_source: dateSource,
       journal_entries: found.length, entries: files.map((f) => f.name),
-      telemetry, note: foldNote(note, found),
+      telemetry, note: foldNote(note, found), artifacts: listed,
     });
   }
   const unmatched = [...journal.keys()].filter((s) => !moves.some((m) => m.slug === s));
+  const journalAction = jText === null ? null : unmatched.length || unparsed ? "keep" : "remove";
+  const rest = [...skipped.map((x) => x.path), ...leftovers, ...(journalAction === "keep" ? [`${source}/${JOURNAL}`] : [])].sort();
   return {
-    moves, skipped, leftovers,
-    journal: jText === null ? null : { path: `${source}/${JOURNAL}`, action: unmatched.length || unparsed ? "keep" : "remove", unmatched, unparsed },
+    moves, skipped, leftovers, relocations: relocate(reader, cfg, source, rest),
+    journal: jText === null ? null : { path: `${source}/${JOURNAL}`, action: journalAction, unmatched, unparsed },
   };
 }
 
-const publicMove = ({ telemetry, note, ...m }) => m;
+const journalRel = (cfg) => posix.join(posix.dirname(cfg.runsArchive), JOURNAL);
+
+// Everything in the legacy dir that is not a run moves beside the archive, so the dir itself disappears.
+function relocate(reader, cfg, source, paths) {
+  const parent = posix.dirname(cfg.runsArchive);
+  const home = parent === "." ? "" : parent;
+  if (home === source || home.startsWith(`${source}/`)) return [];
+  const taken = new Set(reader.list(home || ".").map((e) => posix.join(home, e.name)));
+  taken.add(cfg.runsArchive);
+  taken.add(journalRel(cfg));
+  const out = [];
+  for (const from of paths) {
+    const name = posix.basename(from);
+    const dot = name.lastIndexOf(".");
+    const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+    let to = posix.join(home, name);
+    for (let n = 1; taken.has(to); n += 1) to = posix.join(home, `${stem}-legacy${n > 1 ? `-${n}` : ""}${ext}`);
+    taken.add(to);
+    out.push({ from, to });
+  }
+  return out;
+}
+
+// A partial wikilink starts at any directory under the source (`[[add-billing/01-analysis]]`, `[[assets/flow.txt]]`), so the source name alone misses it.
+function needles(tree, source) {
+  const out = new Set([posix.basename(source)]);
+  for (const f of tree) {
+    if (!f.path.startsWith(`${source}/`)) continue;
+    const segs = f.path.slice(source.length + 1).split("/").slice(0, -1);
+    for (const d of segs) out.add(`${d}/`);
+  }
+  return [...out].sort();
+}
+
+// A deep stand-in root keeps a target that climbs out of the docs repo exact.
+const ROOT = `/${Array(64).fill("r").join("/")}`;
+
+// Only a target under the source moves, so only there can a missing one be told apart from an untracked one.
+function retarget(reader, links, map, oldFiles, source, generated) {
+  const symlinks = [];
+  const unresolved = [];
+  for (const [path, text] of reader.readMany([...links].filter((p) => !generated.has(p)).sort())) {
+    if (text === null || !text || text.startsWith("/")) continue;
+    const old = posix.normalize(posix.join(posix.dirname(path), text)).replace(/\/+$/, "");
+    const at = map(path) ?? path;
+    if (old === source || (old.startsWith(`${source}/`) && !existsIn(oldFiles, old))) {
+      unresolved.push({ path: at, target: text });
+      continue;
+    }
+    const to = map(old) ?? old;
+    if (at === path && to === old) continue;
+    const next = posix.relative(posix.join(ROOT, posix.dirname(at)), posix.join(ROOT, to)) || ".";
+    if (next !== text.replace(/\/+$/, "")) symlinks.push({ path: at, from: text, to: next });
+  }
+  return { symlinks, unresolved };
+}
+
+// Plans every link rewrite from the pre-migration tree, so a dry run and --apply print the same plan.
+function planLinks(reader, cfg, source, plan) {
+  const entries = [
+    ...plan.moves.map((m) => ({ from: m.from, to: m.to })),
+    ...plan.relocations,
+    ...(plan.journal?.action === "remove" ? [{ from: plan.journal.path, to: journalRel(cfg) }] : []),
+  ];
+  const map = pathMapper(entries);
+  const tree = reader.tree();
+  const oldFiles = new Set(tree.map((f) => f.path));
+  const links = new Set(tree.filter((f) => f.mode === "120000").map((f) => f.path));
+  const candidates = new Set([
+    ...tree.filter((f) => f.path.startsWith(`${source}/`) && f.path.endsWith(".md")).map((f) => f.path),
+    ...reader.grep(needles(tree, source)),
+  ].filter((f) => !links.has(f)));
+  // Generated in this commit: the legacy copy's rewritten text must never land on top of them.
+  const generated = new Set([
+    ...plan.moves.map((m) => `${m.from}/run.md`),
+    ...(plan.journal?.action === "remove" ? [plan.journal.path] : []),
+  ]);
+  const texts = reader.readMany([...candidates].filter((f) => !generated.has(f)).sort());
+  const files = [];
+  const unresolved = [];
+  const hints = [];
+  const undecodable = [];
+  const runDirs = plan.moves.map((m) => m.to);
+  const moved = retarget(reader, links, map, oldFiles, source, generated);
+  unresolved.push(...moved.unresolved);
+  for (const [file, text] of texts) {
+    if (text === null) {
+      undecodable.push(map(file) ?? file);
+      continue;
+    }
+    const r = rewriteLinks(text, { file, map, oldFiles, source, docsPath: cfg.path });
+    const to = map(file) ?? file;
+    const inRun = runDirs.some((d) => to.startsWith(`${d}/`));
+    for (const u of r.unresolved) unresolved.push({ path: to, target: u.target });
+    if (!inRun && (r.layout || plan.relocations.some((x) => x.to === to))) hints.push(to);
+    if (r.rewritten) files.push({ from: file, path: to, rewritten: r.rewritten, text: r.text });
+  }
+  return { files, unresolved, hints: [...new Set(hints)].sort(), undecodable, symlinks: moved.symlinks };
+}
+
+const publicMove = ({ telemetry, note, artifacts, ...m }) => m;
+const publicLinks = (l) => ({ files: l.files.map(({ path, rewritten }) => ({ path, rewritten })), unresolved: l.unresolved, hints: l.hints, undecodable: l.undecodable, symlinks: l.symlinks });
+
+function codeRefs(ctx, cfg, source) {
+  const r = runGit(["grep", "-c", "-I", "-F", "-e", `${cfg.path}/${source}`, "--", ".", ":(exclude)docs/plans"], { cwd: ctx.mainRoot });
+  if (r.code !== 0) return [];
+  return r.stdout.split("\n").filter(Boolean).map((line) => {
+    const i = line.lastIndexOf(":");
+    return { path: line.slice(0, i), count: Number(line.slice(i + 1)) };
+  });
+}
 
 function unpublished(docsRoot, source, reader) {
   const dir = join(docsRoot, source);
@@ -330,21 +485,25 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
   const source = from !== null ? docsDir(from, cfg, "--from") : detect(ctx, cfg);
   const result = {
     apply, source, docs_path: cfg.path, archive: cfg.runsArchive, noop: source === null,
-    moves: [], skipped: [], leftovers: [], journal: null, unpublished: [],
+    moves: [], skipped: [], leftovers: [], relocations: [], links: { files: [], unresolved: [], hints: [], undecodable: [], symlinks: [] }, code_refs: [], journal: null, unpublished: [],
     commit: null, pushed: false, code_repo: { action: "none" }, code_commit: null,
     worktrees: { replace: [], replaced: [], skipped: [], failed: [] }, errors: [], warnings,
   };
   if (source === null) return result;
   result.code_repo = codeRepoPlan(ctx, trackedLink(ctx));
-  const take = (plan, reader) => {
-    Object.assign(result, { moves: plan.moves.map(publicMove), skipped: plan.skipped, leftovers: plan.leftovers, journal: plan.journal });
+  const take = (plan, reader, links) => {
+    Object.assign(result, {
+      moves: plan.moves.map(publicMove), skipped: plan.skipped, leftovers: plan.leftovers, relocations: plan.relocations,
+      links: publicLinks(links), code_refs: codeRefs(ctx, cfg, source), journal: plan.journal,
+    });
     result.unpublished = unpublished(join(ctx.mainRoot, cfg.path), source, reader);
     Object.assign(result.worktrees, worktreePlan(ctx, cfg, source, reader));
   };
   if (!apply) {
     const { docs, ref } = dryRef(ctx, cfg, warnings);
     const reader = treeReader(docs, ref);
-    take(planMoves(reader, cfg, source), reader);
+    const plan = planMoves(reader, cfg, source);
+    take(plan, reader, planLinks(reader, cfg, source, plan));
     return result;
   }
   if (result.code_repo.action === "blocked") {
@@ -355,11 +514,14 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
   const I = integrationOf(ctx, cfg, LOCK_BRANCH);
   try {
     prepareDocsIntegration(I, NON_INTERACTIVE_CLONE);
-    const reader = treeReader(I.docs, "HEAD");
+    let reader = null;
     let plan = null;
+    let links = null;
     const write = () => {
+      reader = treeReader(I.docs, "HEAD");
       plan = planMoves(reader, cfg, source);
-      if (!plan.moves.length && plan.journal?.action !== "remove") return [];
+      links = planLinks(reader, cfg, source, plan);
+      if (!plan.moves.length && !plan.relocations.length && plan.journal?.action !== "remove") return [];
       guardPath(I.docs, cfg.runsArchive);
       const ignored = ignoreRules(I.docs, plan.moves.map((m) => posix.join(m.to, "run.md")));
       if (ignored.size) {
@@ -377,12 +539,34 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
         if (mv.code !== 0) throw new StepFailed("migrate-move", mv.stderr || mv.stdout || `git mv ${m.from} failed`);
         const runMd = contained(dest, "run.md");
         rmSync(runMd, { force: true });
-        writeFileSync(runMd, renderRunMd(m.telemetry, { branch: null }, m.note, { slug: m.slug, date: m.date, status: "migrated", docsPath: cfg.path }));
+        writeFileSync(runMd, renderRunMd(m.telemetry, { branch: null }, m.note, { slug: m.slug, date: m.date, status: "migrated", docsPath: cfg.path, artifacts: m.artifacts }));
         paths.push(m.to);
+      }
+      for (const x of plan.relocations) {
+        contained(I.docs, x.from);
+        const dest = contained(I.docs, x.to);
+        if (existsSync(dest) || isLink(dest)) throw new StepFailed("migrate-move", `${x.to} already exists`);
+        guardPath(I.docs, posix.dirname(x.to) === "." ? "" : posix.dirname(x.to));
+        const mv = runGit(["mv", "--", x.from, x.to], { cwd: I.docs });
+        if (mv.code !== 0) throw new StepFailed("migrate-move", mv.stderr || mv.stdout || `git mv ${x.from} failed`);
+        paths.push(x.to);
       }
       if (plan.journal?.action === "remove") {
         rmSync(contained(I.docs, plan.journal.path), { force: true });
         paths.push(plan.journal.path);
+      }
+      for (const x of links.symlinks) {
+        const file = contained(I.docs, x.path);
+        if (!isLink(file)) continue;
+        unlinkSync(file);
+        symlinkSync(x.to, file);
+        paths.push(x.path);
+      }
+      for (const f of links.files) {
+        const file = contained(I.docs, f.path);
+        if (isLink(file)) continue;
+        writeFileSync(file, f.text);
+        paths.push(f.path);
       }
       const journal = ensureJournal(I, cfg);
       if (journal) paths.push(journal);
@@ -390,12 +574,13 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
     };
     const message = () => {
       const n = plan.moves.length;
-      return n ? `docs(runs): migrate ${n} legacy run${n === 1 ? "" : "s"} from ${source}` : `docs(runs): fold ${source}/${JOURNAL} into the run archive`;
+      if (n) return `docs(runs): migrate ${n} legacy run${n === 1 ? "" : "s"} from ${source}`;
+      return plan.relocations.length ? `docs(runs): move the rest of ${source} beside the run archive` : `docs(runs): fold ${source}/${JOURNAL} into the run archive`;
     };
     const out = commitAndPush(ctx, cfg, I, lock.raw, write, message, seams);
     result.commit = out.changed ? out.commit : null;
     result.pushed = out.changed;
-    take(plan, reader);
+    take(plan, reader, links);
   } catch (e) {
     safeReset(I, e);
     if (e instanceof Refusal) throw e;
@@ -443,10 +628,20 @@ export function describe(r) {
     if (r.journal.unparsed) why.push(`${r.journal.unparsed} line(s) outside a parsed '## <date> · <slug>' entry`);
     lines.push(`keep ${r.journal.path} (${why.join("; ")}); fold or delete those by hand`);
   }
-  for (const p of r.leftovers) lines.push(`leave ${p} in place`);
+  const relocated = new Set(r.relocations.map((x) => x.from));
+  for (const x of r.relocations) lines.push(`move ${x.from} -> ${x.to} (not a run: kept beside the archive)`);
+  for (const p of r.leftovers) if (!relocated.has(p)) lines.push(`leave ${p} in place`);
+  const nLinks = r.links.files.reduce((a, f) => a + f.rewritten, 0);
+  if (nLinks) lines.push(`rewrite ${nLinks} link${nLinks === 1 ? "" : "s"} in ${r.links.files.length} file${r.links.files.length === 1 ? "" : "s"} to the new paths`);
+  for (const f of r.links.files) lines.push(`  ${f.path}: ${f.rewritten}`);
+  for (const u of r.links.unresolved) lines.push(`unresolved: ${u.path} -> ${u.target} (no such file after the migration; left as written)`);
+  for (const x of r.links.symlinks) lines.push(`retarget symlink ${x.path}: ${x.from} -> ${x.to}`);
+  for (const p of r.links.undecodable) lines.push(`skip ${p}: not valid UTF-8, so its links were not rewritten; check them by hand`);
+  for (const h of r.links.hints) lines.push(`hint: ${h} describes the legacy ${r.source} layout; update its prose by hand (ADR-0044 D34: the run list is the Dataview note in the journal)`);
+  for (const c of r.code_refs) lines.push(`code repo: ${c.path} names ${r.docs_path}/${r.source} on ${c.count} line${c.count === 1 ? "" : "s"}; not changed`);
   for (const p of r.unpublished) lines.push(`warning: ${r.docs_path}/${p} is in the main checkout but not on the docs main branch; commit and push it there, then re-run, or it is not migrated`);
   if (r.apply) lines.push(r.pushed ? `pushed ${r.commit.slice(0, 12)} to the docs main branch` : "run archive unchanged");
-  else if (n || r.journal?.action === "remove") lines.push("one commit on the docs main branch moves each run directory (git mv) and adds its run.md, then pushes");
+  else if (n || r.relocations.length || r.journal?.action === "remove") lines.push("one commit on the docs main branch moves each run directory (git mv) and adds its run.md, moves the rest beside the archive, rewrites the links, then pushes");
   const c = r.code_repo;
   if (c.action === "remove-symlink") {
     lines.push(r.apply
