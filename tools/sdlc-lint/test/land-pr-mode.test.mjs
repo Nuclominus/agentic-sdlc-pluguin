@@ -293,3 +293,34 @@ test("abandon is refused once the code PR merged", async () => {
   assert.match(r.result.error, /already merged/);
   assert.equal(stage(b), "pr:code-merging");
 });
+
+test("a PR head updated on GitHub past the local tip still lands", async () => {
+  const b = "updated";
+  const p = await prepared(b);
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  const dir = otherClone();
+  fx.git(dir, "fetch", "origin");
+  fx.git(dir, "checkout", "-q", "-B", b, `origin/${b}`);
+  fx.git(dir, "commit", "--allow-empty", "-m", "Apply suggestion from review");
+  fx.git(dir, "push", "origin", `HEAD:refs/heads/${b}`);
+  gh.complete(code.number);
+  assert.notEqual(code.headOid, p.codeTip);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(stage(b), "pr:docs-merging");
+});
+
+test("a refused abandon leaves the PRs as they were", async () => {
+  const b = "keepprs";
+  const p = await prepared(b);
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  const docs = gh.prs.find((x) => x.repo === fx.docsRemote);
+  writeFileSync(join(p.wt, "dirty.txt"), "wip\n");
+  const r = await abandon([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.equal(code.auto, true);
+  assert.equal(docs.state, "OPEN");
+  assert.equal(stage(b), "pr:code-merging");
+});

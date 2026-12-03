@@ -76,6 +76,14 @@ export function isAncestor(cwd, a, b) {
 
 export const hasCommit = (cwd, sha) => ok(["cat-file", "-e", `${sha}^{commit}`], cwd);
 
+// A merged PR head may run ahead of the local tip (GitHub's "Update branch", a committed suggestion).
+export function headCarries(cwd, remote, head, tip) {
+  if (!head || !tip) return false;
+  if (head === tip) return true;
+  if (!hasCommit(cwd, head)) runGit(["fetch", "--no-recurse-submodules", remote, head], { cwd });
+  return hasCommit(cwd, head) && hasCommit(cwd, tip) && runGit(["merge-base", "--is-ancestor", tip, head], { cwd }).code === 0;
+}
+
 export function fetchCode(I, opts) {
   git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.ctx.mainRoot, opts);
 }

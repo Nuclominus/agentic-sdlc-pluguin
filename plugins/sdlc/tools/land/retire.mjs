@@ -8,6 +8,7 @@ import { acquireLock } from "./lock.mjs";
 import { Refusal, LockBusy, gitFail } from "./errors.mjs";
 import { stashRun, setRunStatus, archiveRun, hasInterimRuns } from "./archive.mjs";
 import { prView, prDisableAuto, prClose, defaultExec } from "./pr.mjs";
+import { headCarries } from "./landing-steps.mjs";
 import {
   isRepo, docsLosses, unpushedDocsBranch, otherDocsRefs, codeLosses, docsRepoFor, refuseIfDocsOnMain,
 } from "./guards.mjs";
@@ -182,7 +183,7 @@ function report(state, extra) {
   return { branch: state.branch, stage: state.stage, worktreeRemoved: false, branchDeleted: false, docsBranchPushed: state.docs_branch_pushed === true, remoteDocsBranchDeleted: false, warnings: [], ...extra };
 }
 
-function retractPrs(ctx, cfg, state, exec, warnings) {
+function retractPrs(ctx, cfg, state, exec, warnings, { checkOnly = false } = {}) {
   const n = state.code_pr?.number;
   if (!n) return;
   const look = () => {
@@ -195,6 +196,7 @@ function retractPrs(ctx, cfg, state, exec, warnings) {
   const merged = () => refuse(`code PR #${n} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
   let v = look();
   if (v.state === "MERGED") throw merged();
+  if (checkOnly) return;
   if (v.state === "OPEN" && v.autoMerge) {
     const r = prDisableAuto(n, { cwd: ctx.mainRoot, exec });
     v = look();
@@ -202,9 +204,14 @@ function retractPrs(ctx, cfg, state, exec, warnings) {
     if (!r.ok || v.autoMerge) throw refuse(`could not turn off auto-merge on code PR #${n}: ${r.reason || "still on"}; turn it off on GitHub, then abandon again`);
     warnings.push(`turned off auto-merge on code PR #${n}`);
   }
+  if (v.state === "OPEN") warnings.push(`code PR #${n} stays open (${v.url ?? "no url"}); close it on GitHub unless you will land ${state.branch} again — merging it lands the code without the docs`);
   const d = state.docs_pr?.number;
-  const docs = d && docsRepoFor(ctx, cfg, state);
-  if (!docs) return;
+  if (!d) return;
+  const docs = docsRepoFor(ctx, cfg, state);
+  if (!docs) {
+    warnings.push(`docs PR #${d} left open: no docs checkout to run gh from; close it on GitHub`);
+    return;
+  }
   try {
     if (prView(d, { cwd: docs, exec }).state === "OPEN") {
       const r = prClose(d, { cwd: docs, exec, comment: `Closed: ${state.branch} was abandoned.` });
@@ -221,9 +228,11 @@ export async function abandonBranch({ cwd, branch, keepWorktree = false, discard
     let state = loadState(ctx, branch);
     const warnings = [...cfg.warnings];
     transition(state, "abandoned");
-    if ((state.stage === "failed" ? state.failed_at : state.stage) === "pr:code-merging") retractPrs(ctx, cfg, state, exec, warnings);
+    const prLanding = (state.stage === "failed" ? state.failed_at : state.stage) === "pr:code-merging";
+    if (prLanding) retractPrs(ctx, cfg, state, exec, warnings, { checkOnly: true });
     refuseIfDocsOnMain(cfg, state, docsRepoFor(ctx, cfg, state));
     if (!keepWorktree && !state.adopted && existsSync(state.worktree)) guardLoss(cfg, state, branch, { discardDocs, discardChanges }, warnings);
+    if (prLanding) retractPrs(ctx, cfg, state, exec, warnings);
     if (pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings) && !state.docs_branch_pushed) {
       state = writeState(ctx.commonDir, branch, { ...state, docs_branch_pushed: true });
     }
@@ -254,7 +263,7 @@ export async function cleanupBranch({ cwd, branch }, { locked = false, report: o
       const base = `${cfg.remote}/${cfg.baseBranch}`;
       const anc = runGit(["merge-base", "--is-ancestor", branch, base], { cwd: ctx.mainRoot });
       const tip = runGit(["rev-parse", `refs/heads/${branch}`], { cwd: ctx.mainRoot }).stdout;
-      const prMerged = Boolean(state.code_merged_head) && tip === state.code_merged_head;
+      const prMerged = headCarries(ctx.mainRoot, cfg.remote, state.code_merged_head, tip);
       if (anc.code === 1 && !prMerged) throw refuse(`${branch} is not merged into ${base}; nothing was removed`);
       if (anc.code !== 0 && anc.code !== 1) throw gitFail(anc);
     }

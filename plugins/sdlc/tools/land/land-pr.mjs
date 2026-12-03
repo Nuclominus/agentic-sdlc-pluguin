@@ -5,7 +5,7 @@ import { Refusal } from "./errors.mjs";
 import { prView, prCreate, prMerge, prClose, GhFailed, defaultExec } from "./pr.mjs";
 import {
   StepFailed, integrationOf, isAncestor, hasCommit, prepareIntegration, fetchCode, fetchDocs, resetCode,
-  deliverDocs, bump, docsSource, refuseRemoteAhead,
+  deliverDocs, bump, docsSource, refuseRemoteAhead, headCarries,
 } from "./landing-steps.mjs";
 
 export const bumpBranchOf = (branch) => `sdlc/bump-docs/${branch}`;
@@ -126,7 +126,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     if (!state.docs_branch_pushed) save({ docs_branch_pushed: true });
     const pushed = git("docs-branch-push", ["rev-parse", I.ref], I.docs);
     const existing = view(branch, I.docs);
-    if (existing.state === "OPEN" || (existing.state === "MERGED" && existing.headOid === pushed)) {
+    if (existing.state === "OPEN" || (existing.state === "MERGED" && headCarries(I.docs, cfg.remote, existing.headOid, pushed))) {
       step(`docs PR #${existing.number} carries docs branch ${branch} (${ahead} commit(s))`);
       return prOf(existing);
     }
@@ -148,11 +148,14 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     if (code.base && code.base !== cfg.baseBranch) {
       throw new Refusal(`pull request #${code.number} for ${branch} targets ${code.base}, not ${cfg.baseBranch}; retarget it, then ${again}`);
     }
-    neutraliseGitlink();
-    pushCodeBranch();
-    const tip = git("integration", ["rev-parse", `refs/heads/${branch}`], codeCwd);
-    if (code.state === "MERGED" && code.headOid !== tip) {
-      throw new Refusal(`pull request #${code.number} for ${branch} is already merged at ${short(code.headOid)}, but ${branch} is at ${short(tip)}; open a new pull request for ${branch}, then ${again}`);
+    if (code.state === "MERGED") {
+      const tip = git("integration", ["rev-parse", `refs/heads/${branch}`], codeCwd);
+      if (!headCarries(codeCwd, cfg.remote, code.headOid, tip)) {
+        throw new Refusal(`pull request #${code.number} for ${branch} is already merged at ${short(code.headOid)}, but ${branch} is at ${short(tip)} with commits that PR does not carry; open a new pull request for ${branch}, then ${again}`);
+      }
+    } else {
+      neutraliseGitlink();
+      pushCodeBranch();
     }
     const docsPr = openDocs(code);
     persist("pr:code-merging", { landing_mode: "pr", code_pr: prOf(code), docs_pr: docsPr });
@@ -191,7 +194,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     }
     if (v.state !== "MERGED") throw new StepFailed("code-pr", `cannot read the state of ${label}`);
     const tip = git("code-pr", ["rev-parse", `refs/heads/${branch}`], codeCwd);
-    if (v.headOid && v.headOid !== tip) {
+    if (v.headOid && !headCarries(codeCwd, cfg.remote, v.headOid, tip)) {
       throw new StepFailed("code-pr", `${label} merged ${short(v.headOid)}, but ${branch} is at ${short(tip)}: commits after the merge are not on ${cfg.baseBranch}`, `move those commits to a new branch and pull request, or reset ${branch} to ${short(v.headOid)}, then ${again}`);
     }
     fetchCode(I);
@@ -233,7 +236,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
         step(`closed ${label}: ${I.base} already carries the docs merge`);
       } else step(`${label} is merged`);
       const head = bumpBranchOf(branch);
-      if (runGit(["rev-parse", "--verify", "-q", `refs/remotes/${cfg.remote}/${head}`], { cwd: codeCwd }).code === 0) {
+      if (runGit(["ls-remote", "--exit-code", "--heads", cfg.remote, head], { cwd: codeCwd }).code === 0) {
         const del = runGit(["push", "--no-recurse-submodules", cfg.remote, `:refs/heads/${head}`], { cwd: codeCwd });
         if (del.code !== 0) report.warnings.push(`could not delete ${cfg.remote}/${head}: ${del.stderr || del.stdout}`);
       }
