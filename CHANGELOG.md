@@ -4,6 +4,8 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+## [4.6.0] — 2026-12-03
+
 `sdlc` `3.5.0` → `3.6.0` (minor: the run archive publishes the whole run directory, and
 `migrate-runs` empties the legacy directory and keeps its links working, from #307.)
 
