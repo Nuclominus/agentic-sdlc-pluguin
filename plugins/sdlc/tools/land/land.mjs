@@ -3,16 +3,17 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
-import { readState, writeState, listStates, transition, LOCAL_LANDING, IllegalTransition } from "./state.mjs";
+import { readState, writeState, listStates, transition, LOCAL_LANDING, PR_LANDING, IllegalTransition } from "./state.mjs";
 import { acquireLock, stillHeld } from "./lock.mjs";
 import { Refusal, LockBusy, cleanupBranch, docsLosses, codeLosses, markRuns, drainRuns } from "./retire.mjs";
 import { stageLabel, docsPushedStage, codeNotPushed, docsShas, unsealedRuns } from "./guards.mjs";
 import {
   StepFailed, integrationOf, isAncestor, hasCommit, prepareIntegration, resetIntegration, fetchCode, fetchDocs, resetCode,
-  deliverDocs, mergeDocs, mergeCode, bump, pushDocs, pushCode,
+  deliverDocs, mergeDocs, mergeCode, bump, pushDocs, pushCode, docsSource, refuseRemoteAhead,
 } from "./landing-steps.mjs";
+import { landPrPass } from "./land-pr.mjs";
 
-const LANDABLE = ["awaiting-decision", "failed", ...LOCAL_LANDING, "docs-pushed", "code-pushed"];
+const LANDABLE = ["awaiting-decision", "failed", ...LOCAL_LANDING, "docs-pushed", "code-pushed", ...PR_LANDING];
 const LOCK_LOST = "merge lock lost before push";
 
 export class LandFailed extends Refusal {
@@ -23,23 +24,7 @@ export class LandFailed extends Refusal {
 }
 
 const refuse = (msg) => new Refusal(msg);
-const isRepo = (dir) => existsSync(join(dir, ".git"));
 const hasRef = (cwd, ref) => runGit(["show-ref", "--verify", "--quiet", ref], { cwd }).code === 0;
-
-function docsSource(cfg, state, branch) {
-  const local = join(state.worktree, state.docs_path);
-  if (isRepo(local) && hasRef(local, `refs/heads/${branch}`)) return local;
-  return state.docs_branch_pushed ? cfg.remote : null;
-}
-
-function refuseRemoteAhead(cwd, remoteRef, localRef, where) {
-  if (runGit(["rev-parse", "--verify", "-q", remoteRef], { cwd }).code !== 0) return;
-  const ahead = runGit(["rev-list", remoteRef, "--not", localRef], { cwd });
-  if (ahead.code !== 0) throw refuse(ahead.stderr || `rev-list ${remoteRef} failed`);
-  if (ahead.stdout) {
-    throw refuse(`the remote branch has commits your local branch lacks; update it first (${where}):\n${ahead.stdout.split("\n").map((l) => `  ${l}`).join("\n")}`);
-  }
-}
 
 function refuseOverlap(ctx, branch, onMain = null) {
   const other = listStates(ctx.commonDir).find((s) => !s.corrupt && s.branch !== branch &&
@@ -56,7 +41,7 @@ function check(ctx, cfg, state, branch) {
   if (!LANDABLE.includes(state.stage)) throw refuse(`cannot land ${branch} at stage ${state.stage}; land needs awaiting-decision or a landing stage`);
   if (state.stage === "failed" && !LANDABLE.includes(state.failed_at)) throw refuse(`cannot resume ${branch} from failed_at ${state.failed_at}`);
   const at = resumeAt(state);
-  if (at === "code-pushed") return;
+  if (at === "code-pushed" || PR_LANDING.includes(at)) return;
   const wt = state.worktree;
   if (existsSync(wt)) {
     const open = unsealedRuns(wt);
@@ -79,12 +64,16 @@ function check(ctx, cfg, state, branch) {
   }
 }
 
+const prPath = (cfg, state) => PR_LANDING.includes(resumeAt(state)) || (resumeAt(state) === "awaiting-decision" && cfg.landing.mode === "pr");
+
 export async function landBranch({ cwd, branch, docsOnly = false, keep = false, waitSec = 0 }, seams = {}) {
   const ctx = projectContext(cwd);
   if (!ctx.mainRoot) throw refuse("not inside a git repository");
   const cfg = loadDocsRepoConfig(ctx.mainRoot);
   if (!cfg.enabled) throw refuse(`docs_repo is not configured in .sdlc/sdlc.local.yaml${cfg.warnings.length ? ` (${cfg.warnings.join("; ")})` : ""}`);
-  check(ctx, cfg, readState(ctx.commonDir, branch), branch);
+  const first = readState(ctx.commonDir, branch);
+  check(ctx, cfg, first, branch);
+  if (docsOnly && prPath(cfg, first)) throw refuse("--docs-only belongs to the local landing mode; in pr mode run land without it");
   const lock = acquireLock(ctx.commonDir, { branch, waitSec });
   if (!lock.ok) throw new LockBusy(lock.holder);
   try {
@@ -132,6 +121,20 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
   const fence = (stepName) => {
     if (!stillHeld(ctx.commonDir, lock.raw)) throw new StepFailed(stepName, LOCK_LOST);
   };
+
+  if (prPath(cfg, state)) {
+    report.mode = "pr";
+    try {
+      state = landPrPass({ ctx, cfg, branch, state, report, fence, exec: seams.exec });
+    } catch (e) {
+      state = readState(ctx.commonDir, branch);
+      if (e instanceof StepFailed) throw fail(e, e.next ?? nextFor(e.step));
+      throw e;
+    }
+    if (state.stage !== "landed") return report;
+    state = writeState(ctx.commonDir, branch, { ...state, last_error: undefined });
+    return afterLanded({ cwd, ctx, cfg, branch, keep, lock, report, state });
+  }
 
   try {
     let at = resumeAt(state);
@@ -220,11 +223,17 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
       persist("code-pushed");
     }
   } catch (e) {
-    if (e instanceof StepFailed) throw fail(e, nextFor(e.step));
+    if (e instanceof StepFailed) throw fail(e, e.next ?? nextFor(e.step));
     throw e;
   }
 
   persist("landed", { last_error: undefined, docs_published: undefined });
+  return afterLanded({ cwd, ctx, cfg, branch, keep, lock, report, state });
+}
+
+async function afterLanded({ cwd, ctx, cfg, branch, keep, lock, report, state }) {
+  const step = (s) => report.steps.push(s);
+  report.stage = state.stage;
   step(`${branch} landed`);
   if (!keep) {
     const out = {};
@@ -260,7 +269,7 @@ export async function run(args, ctx) {
   if (positionals.length !== 1 || !Number.isFinite(waitSec) || waitSec < 0) return { code: 2, result: { error: usage }, text: usage };
   const branch = positionals[0];
   try {
-    const r = await landBranch({ cwd: ctx.cwd, branch, docsOnly: values["docs-only"] === true, keep: values.keep === true, waitSec });
+    const r = await landBranch({ cwd: ctx.cwd, branch, docsOnly: values["docs-only"] === true, keep: values.keep === true, waitSec }, ctx.exec ? { exec: ctx.exec } : {});
     const text = [...r.warnings.map((w) => `warning: ${w}`), ...r.steps, `${branch}: ${r.stage}`].join("\n");
     return { code: 0, result: r, text };
   } catch (e) {

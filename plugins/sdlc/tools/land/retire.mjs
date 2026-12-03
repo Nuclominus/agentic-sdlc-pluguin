@@ -160,7 +160,7 @@ function deleteLandRef(ctx, cfg, state, branch, warnings) {
   return integ;
 }
 
-function deleteRemoteDocsBranch(cfg, from, branch, warnings) {
+function deleteRemoteDocsBranch(cfg, from, branch, warnings, merged = false) {
   const keep = (why) => {
     warnings.push(`remote docs branch ${cfg.remote}/${branch} kept: ${why}`);
     return false;
@@ -171,7 +171,7 @@ function deleteRemoteDocsBranch(cfg, from, branch, warnings) {
   if (tip.code !== 0) return false;
   const extra = runGit(["rev-list", tip.stdout, "--not", `${cfg.remote}/${cfg.mainBranch}`], { cwd: from });
   if (extra.code !== 0) return keep(extra.stderr || "rev-list failed");
-  if (extra.stdout) return keep(`it holds commits not on ${cfg.remote}/${cfg.mainBranch}:\n${extra.stdout}`);
+  if (extra.stdout && !merged) return keep(`it holds commits not on ${cfg.remote}/${cfg.mainBranch}:\n${extra.stdout}`);
   const r = runGit(["push", `--force-with-lease=refs/heads/${branch}:${tip.stdout}`, cfg.remote, `:refs/heads/${branch}`], { cwd: from });
   if (r.code === 0) return true;
   return keep(`delete failed: ${r.stderr || r.stdout}`);
@@ -218,8 +218,8 @@ export async function cleanupBranch({ cwd, branch }, { locked = false, report: o
       if (fetch.code !== 0) throw gitFail(fetch);
       const base = `${cfg.remote}/${cfg.baseBranch}`;
       const anc = runGit(["merge-base", "--is-ancestor", branch, base], { cwd: ctx.mainRoot });
-      if (anc.code === 1) throw refuse(`${branch} is not merged into ${base}; nothing was removed`);
-      if (anc.code !== 0) throw gitFail(anc);
+      if (anc.code === 1 && !state.code_merge_commit) throw refuse(`${branch} is not merged into ${base}; nothing was removed`);
+      if (anc.code !== 0 && anc.code !== 1) throw gitFail(anc);
     }
     if (!state.adopted && existsSync(state.worktree)) {
       const losses = postLandingLosses(cfg, state, branch);
@@ -243,7 +243,7 @@ export async function cleanupBranch({ cwd, branch }, { locked = false, report: o
       const main = join(ctx.mainRoot, state.docs_path);
       const from = isRepo(integ) ? integ : isRepo(main) ? main : null;
       if (!from) warnings.push(`no docs repo found to delete ${cfg.remote}/${branch}`);
-      else remoteDocsBranchDeleted = deleteRemoteDocsBranch(cfg, from, branch, warnings);
+      else remoteDocsBranchDeleted = deleteRemoteDocsBranch(cfg, from, branch, warnings, Boolean(state.docs_merge_commit));
     }
     state = writeState(ctx.commonDir, branch, transition(state, "cleaned"));
     Object.assign(out, report(state, { worktreeRemoved, branchDeleted, remoteDocsBranchDeleted, warnings }));
