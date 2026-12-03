@@ -91,8 +91,9 @@ problems:
   another. A file under the source that does not move (a run archive inside it) still resolves,
   so a link to it is left alone and not reported.
 - A tracked symlink that moves, or that points into the source, is retargeted to the same file at
-  its new place, since the archive may sit at another depth. An absolute or dangling symlink is
-  left alone.
+  its new place, since the archive may sit at another depth, also when its target is untracked
+  (only a target under the source moves). An absolute symlink is left alone. One that points at
+  the source directory itself, or at a missing file under it, is reported as `unresolved`.
 - The dry run and `/sdlc:doctor` print:
   - the relocations;
   - the rewrites per file;

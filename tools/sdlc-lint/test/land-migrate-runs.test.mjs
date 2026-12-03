@@ -247,13 +247,18 @@ test("--apply retargets a tracked symlink that leaves its run or points into the
     "pipeline/add-billing/brief": { symlink: "../_briefs/next-idea.md" },
     "pipeline/add-billing/latest": { symlink: "assets/flow.txt" },
     "modules/flow": { symlink: "../pipeline/add-billing/assets/flow.txt" },
+    "pipeline/add-billing/cache": { symlink: "../../.cache/billing" },
+    "plans": { symlink: "pipeline" },
   });
   const r = await migrate(["--apply"]);
   assert.equal(r.code, 0, r.text);
   assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/brief"), "../../_briefs/next-idea.md");
   assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/latest"), "assets/flow.txt");
   assert.equal(onMain("modules/flow"), "../sdlc/runs/2026-10-05-add-billing/assets/flow.txt");
-  assert.deepEqual(r.result.links.symlinks.map((x) => x.path).sort(), ["modules/flow", "sdlc/runs/2026-10-05-add-billing/brief"]);
+  assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/cache"), "../../../.cache/billing", "an untracked target outside the source keeps resolving");
+  assert.equal(onMain("plans"), "pipeline", "a link to the legacy dir itself is left as written");
+  assert.deepEqual(r.result.links.symlinks.map((x) => x.path).sort(), ["modules/flow", "sdlc/runs/2026-10-05-add-billing/brief", "sdlc/runs/2026-10-05-add-billing/cache"]);
+  assert.ok(r.result.links.unresolved.some((u) => u.path === "plans" && u.target === "pipeline"), "and reported");
 });
 
 test("a partial wikilink that starts below a run is scanned, so an ambiguous one is reported", async () => {

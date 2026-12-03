@@ -396,7 +396,8 @@ Legacy layout migration (`migrate-runs [--from <dir>] [--dry-run | --apply]`):
   `unresolved`. A link to a file under the source that does not move (a run archive inside it)
   still resolves, so it is left as written and not listed. A tracked symlink that moves, or that
   points into the source, is retargeted to the same file at its new place (`retarget symlink` in
-  the dry run); an absolute or dangling one is left alone. A note that is not valid UTF-8 is never rewritten and is listed with `skip`. The
+  the dry run). An absolute symlink is left alone. One that points at the source directory itself,
+  or at a file missing under it, is left as written and listed as `unresolved`. A note that is not valid UTF-8 is never rewritten and is listed with `skip`. The
   generated `run.md` and the Dataview journal note are never overwritten by a legacy file's
   rewritten text. The dry run prints the rewrites per file, the unresolved links, a `hint` for each
   note that describes the legacy layout (update its prose by hand), and each code repo file that

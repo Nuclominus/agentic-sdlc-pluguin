@@ -279,20 +279,24 @@ function needles(tree, source) {
 // A deep stand-in root keeps a target that climbs out of the docs repo exact.
 const ROOT = `/${Array(64).fill("r").join("/")}`;
 
-function retarget(reader, links, map, oldFiles) {
-  const out = [];
+// Only a target under the source moves, so only there can a missing one be told apart from an untracked one.
+function retarget(reader, links, map, oldFiles, source) {
+  const symlinks = [];
+  const unresolved = [];
   for (const [path, text] of reader.readMany([...links].sort())) {
     if (text === null || !text || text.startsWith("/")) continue;
     const old = posix.normalize(posix.join(posix.dirname(path), text)).replace(/\/+$/, "");
-    const outside = old === ".." || old.startsWith("../");
-    if (!outside && !existsIn(oldFiles, old)) continue;
     const at = map(path) ?? path;
-    const to = outside ? old : (map(old) ?? old);
+    if (old === source || (old.startsWith(`${source}/`) && !existsIn(oldFiles, old))) {
+      unresolved.push({ path: at, target: text });
+      continue;
+    }
+    const to = map(old) ?? old;
     if (at === path && to === old) continue;
     const next = posix.relative(posix.join(ROOT, posix.dirname(at)), posix.join(ROOT, to)) || ".";
-    if (next !== text.replace(/\/+$/, "")) out.push({ path: at, from: text, to: next });
+    if (next !== text.replace(/\/+$/, "")) symlinks.push({ path: at, from: text, to: next });
   }
-  return out;
+  return { symlinks, unresolved };
 }
 
 // Plans every link rewrite from the pre-migration tree, so a dry run and --apply print the same plan.
@@ -321,6 +325,8 @@ function planLinks(reader, cfg, source, plan) {
   const hints = [];
   const undecodable = [];
   const runDirs = plan.moves.map((m) => m.to);
+  const moved = retarget(reader, links, map, oldFiles, source);
+  unresolved.push(...moved.unresolved);
   for (const [file, text] of texts) {
     if (text === null) {
       undecodable.push(map(file) ?? file);
@@ -333,7 +339,7 @@ function planLinks(reader, cfg, source, plan) {
     if (!inRun && (r.layout || plan.relocations.some((x) => x.to === to))) hints.push(to);
     if (r.rewritten) files.push({ from: file, path: to, rewritten: r.rewritten, text: r.text });
   }
-  return { files, unresolved, hints: [...new Set(hints)].sort(), undecodable, symlinks: retarget(reader, links, map, oldFiles) };
+  return { files, unresolved, hints: [...new Set(hints)].sort(), undecodable, symlinks: moved.symlinks };
 }
 
 const publicMove = ({ telemetry, note, artifacts, ...m }) => m;
