@@ -11,7 +11,7 @@ import { readState } from "../../../plugins/sdlc/tools/land/state.mjs";
 import { LOCK_NAME } from "../../../plugins/sdlc/tools/land/lock.mjs";
 import { bumpBranchOf } from "../../../plugins/sdlc/tools/land/land-pr.mjs";
 
-const { fx, common, codeR, docsR, prepared, otherClone, path, isAncestor } = landHarness();
+const { fx, common, codeR, docsR, commitFile, prepared, otherClone, path, isAncestor } = landHarness();
 
 let gh;
 
@@ -358,14 +358,55 @@ test("a closed docs PR is replaced by a newer docs PR for the same branch", asyn
 });
 
 test("a fork PR with the same branch name is never adopted or merged", async () => {
+  gh.policy.autoAllowed = false;
   const b = "forked";
   await prepared(b);
   const fork = codePr(b);
   fork.cross = true;
-  const r = await land([b]);
+  let r = await land([b]);
   assert.equal(r.code, 1, r.text);
-  assert.match(r.result.error, /does not come from forked in this repository/);
-  assert.equal(fork.auto, false);
+  assert.match(r.result.error, /no pull request for forked/);
+  const own = codePr(b);
+  r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(readState(common(), b).code_pr.number, own.number);
   assert.equal(fork.state, "OPEN");
-  assert.equal(stage(b), "awaiting-decision");
+  assert.equal(fork.auto, false);
+});
+
+test("a replacement docs PR after a new docs commit is followed", async () => {
+  const b = "reworked";
+  const p = await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(code.number);
+  gh.prs.find((x) => x.repo === fx.docsRemote).state = "CLOSED";
+  commitFile(p.docs, "more.md", "more\n", "docs: rework");
+  fx.git(p.docs, "push", "origin", `HEAD:refs/heads/${b}`);
+  const fresh = gh.open({ repo: fx.docsRemote, head: b });
+  gh.policy.autoAllowed = false;
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(readState(common(), b).docs_pr.number, fresh.number);
+  assert.equal(r.result.stage, "cleaned");
+  assert.equal(docsR("show", "main:more.md"), "more");
+});
+
+test("a closed docs PR whose branch already reached docs main still lands", async () => {
+  const b = "handmerged";
+  const p = await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(code.number);
+  gh.prs.find((x) => x.repo === fx.docsRemote).state = "CLOSED";
+  const dir = join(fx.root, "docs-hand");
+  fx.git(fx.root, "clone", "-q", fx.docsRemote, dir);
+  fx.git(dir, "merge", "--no-ff", "-m", "manual docs merge", `origin/${b}`);
+  assert.equal(spawnSync("git", ["push", "origin", "HEAD:main"], { cwd: dir, env: { ...process.env, FAKE_GH_MERGE: "1" } }).status, 0);
+  gh.policy.autoAllowed = false;
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "cleaned");
+  assert.ok(isAncestor(fx.docsRemote, p.docsTip, "main"));
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
 });

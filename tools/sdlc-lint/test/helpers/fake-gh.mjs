@@ -93,6 +93,12 @@ export function fakeGh() {
         mergeable: pr.mergeable ?? "MERGEABLE", reviewDecision: "", statusCheckRollup: [],
       }));
     }
+    if (verb === "list") {
+      const head = flag("--head");
+      const base = flag("--base");
+      const rows = prs.filter((p) => p.repo === repo && p.head === head && p.base === base);
+      return ok(JSON.stringify(rows.map((p) => ({ number: p.number, isCrossRepository: p.cross === true }))));
+    }
     if (verb === "create") {
       const pr = open({ repo, base: flag("--base"), head: flag("--head"), title: flag("--title") });
       return ok(`${pr.url}\n`);

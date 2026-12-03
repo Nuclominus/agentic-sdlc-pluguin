@@ -133,3 +133,17 @@ export function prDisableAuto(number, { cwd, exec = defaultExec }) {
   const r = gh("merge", exec, ["pr", "merge", String(number), "--disable-auto"], cwd);
   return { ok: r.ok, reason: r.err || r.out };
 }
+
+export function prFor(head, base, { cwd, exec = defaultExec }) {
+  const r = gh("view", exec, ["pr", "list", "--head", head, "--base", base, "--state", "all", "--limit", "30", "--json", "number,isCrossRepository"], cwd);
+  if (!r.ok) throw new GhFailed("view", `gh pr list --head ${head} failed: ${r.err || r.out}`);
+  let list;
+  try {
+    list = JSON.parse(r.out || "[]");
+  } catch {
+    throw new GhFailed("view", `gh pr list --head ${head} returned no JSON`);
+  }
+  const own = (Array.isArray(list) ? list : []).filter((p) => p?.isCrossRepository === false && Number.isInteger(p.number));
+  if (!own.length) return { state: "NONE" };
+  return prView(Math.max(...own.map((p) => p.number)), { cwd, exec });
+}

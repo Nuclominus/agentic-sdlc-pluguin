@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { runGit } from "./git.mjs";
 import { writeState, transition } from "./state.mjs";
 import { Refusal } from "./errors.mjs";
-import { prView, prCreate, prMerge, prClose, GhFailed, defaultExec } from "./pr.mjs";
+import { prView, prFor, prCreate, prMerge, prClose, GhFailed, defaultExec } from "./pr.mjs";
 import {
   StepFailed, integrationOf, isAncestor, hasCommit, prepareIntegration, fetchCode, fetchDocs, resetCode,
   deliverDocs, bump, docsSource, refuseRemoteAhead, headCarries,
@@ -45,6 +45,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
   };
   const resumeAt = () => (state.stage === "failed" ? state.failed_at : state.stage);
   const view = (ref, cwd) => prView(ref, { cwd, exec });
+  const find = (head, base, cwd) => prFor(head, base, { cwd, exec });
   const codeCwd = ctx.mainRoot;
 
   function covered(docsSha) {
@@ -129,7 +130,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     git("docs-branch-push", ["push", "--no-recurse-submodules", cfg.remote, `${I.ref}:refs/heads/${branch}`], I.docs);
     if (!state.docs_branch_pushed) save({ docs_branch_pushed: true });
     const pushed = git("docs-branch-push", ["rev-parse", I.ref], I.docs);
-    const existing = view(branch, I.docs);
+    const existing = find(branch, cfg.mainBranch, I.docs);
     const mine = ours(existing, branch, cfg.mainBranch);
     if (mine && (existing.state === "OPEN" || (existing.state === "MERGED" && headCarries(I.docs, cfg.remote, existing.headOid, pushed)))) {
       step(`docs PR #${existing.number} carries docs branch ${branch} (${ahead} commit(s))`);
@@ -144,7 +145,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
   }
 
   function openCode() {
-    const code = view(branch, codeCwd);
+    const code = find(branch, cfg.baseBranch, codeCwd);
     if (code.state === "NONE") {
       throw new Refusal(`no pull request for ${branch}; open one (gh pr create --head ${branch} --base ${cfg.baseBranch}) or rerun the pipeline's docs phase, then ${again}`);
     }
@@ -179,7 +180,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     fence("bump-push");
     git("bump-push", ["push", "--no-recurse-submodules", "--force", cfg.remote, `HEAD:refs/heads/${head}`], I.int);
     resetCode(I);
-    const existing = view(head, codeCwd);
+    const existing = find(head, cfg.baseBranch, codeCwd);
     if (existing.state === "OPEN" && ours(existing, head, cfg.baseBranch)) {
       step(`pushed the gitlink bump to ${short(tip)} onto bump PR #${existing.number}`);
       return { ...prOf(existing), head };
@@ -228,7 +229,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
   }
 
   function docsTip() {
-    for (const ref of [I.ref, `refs/remotes/${cfg.remote}/${branch}`]) {
+    for (const ref of [`refs/remotes/${cfg.remote}/${branch}`, I.ref]) {
       const r = runGit(["rev-parse", "--verify", "-q", ref], { cwd: I.docs });
       if (r.code === 0) return r.stdout;
     }
@@ -238,7 +239,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
   function replaceClosedDocs(label) {
     fetchDocs(I);
     const tip = docsTip();
-    const newer = view(branch, I.docs);
+    const newer = find(branch, cfg.mainBranch, I.docs);
     if (newer.number !== state.docs_pr.number && ours(newer, branch, cfg.mainBranch) &&
         ((newer.state === "OPEN" && newer.headOid === tip) || (newer.state === "MERGED" && headCarries(I.docs, cfg.remote, newer.headOid, tip)))) {
       save({ docs_pr: prOf(newer) });
