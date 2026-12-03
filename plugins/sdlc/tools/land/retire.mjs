@@ -10,7 +10,7 @@ import { stashRun, setRunStatus, archiveRun, hasInterimRuns } from "./archive.mj
 import { prView, prDisableAuto, prClose, defaultExec } from "./pr.mjs";
 import { headCarries } from "./landing-steps.mjs";
 import {
-  isRepo, docsLosses, unpushedDocsBranch, otherDocsRefs, codeLosses, docsRepoFor, refuseIfDocsOnMain,
+  isRepo, docsLosses, unpushedDocsBranch, otherDocsRefs, codeLosses, docsRepoFor, refuseIfDocsOnMain, earlyDocsWayOut,
 } from "./guards.mjs";
 
 export { Refusal, LockBusy, docsLosses, codeLosses };
@@ -193,8 +193,8 @@ function refuseEarlyDocs(ctx, cfg, state, exec) {
   } catch (e) {
     throw refuse(`cannot check docs PR #${d} before abandoning: ${e.message}; check gh access to the docs repository, then abandon again`);
   }
-  if (!v) throw refuse(`cannot check docs PR #${d} before abandoning: no docs checkout to run gh from; run git submodule update --init ${cfg.path} in the main checkout (or land ${state.branch} once, which recreates the integration checkout), then abandon again`);
-  if (v.state === "MERGED") throw refuse(`docs PR #${d} is already merged into ${cfg.mainBranch}; abandoning would leave those docs without their code. Land the code PR; if it will never land, only a hand edit of the branch's land state clears it (a revert on the docs main branch does not: GitHub keeps the PR merged)`);
+  if (!v) throw refuse(`cannot check docs PR #${d} before abandoning: no docs checkout to run gh from; run git submodule update --init ${state.docs_path ?? cfg.path} in the main checkout, then abandon again`);
+  if (v.state === "MERGED") throw refuse(`docs PR #${d} is already merged into ${cfg.mainBranch}; abandoning would leave those docs without their code. Land the code PR; ${earlyDocsWayOut(ctx.commonDir, state.branch)}`);
 }
 
 function retractPrs(ctx, cfg, state, exec, warnings, { checkOnly = false } = {}) {

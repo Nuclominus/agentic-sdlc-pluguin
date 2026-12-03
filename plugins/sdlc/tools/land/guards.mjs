@@ -3,11 +3,15 @@ import { join } from "node:path";
 import { runGit } from "./git.mjs";
 import { Refusal, gitFail } from "./errors.mjs";
 import { headCarries } from "./landing-steps.mjs";
+import { stateFileOf } from "./state.mjs";
 
 export const isRepo = (dir) => existsSync(join(dir, ".git"));
 export const list = (out) => out.split("\n").map((l) => `  ${l}`).join("\n");
 const hasRef = (cwd, ref) => runGit(["show-ref", "--verify", "--quiet", ref], { cwd }).code === 0;
 const docsOf = (state) => join(state.worktree, state.docs_path);
+
+export const earlyDocsWayOut = (commonDir, branch) =>
+  `if the code will never land, set "stage" to "abandoned" in ${stateFileOf(commonDir, branch)} by hand, then remove the worktree and the code and docs branches and close the code PR yourself; a revert on the docs main branch does not clear it (GitHub keeps the PR merged)`;
 
 export const DOCS_ON_MAIN = "docs already on main; only land may continue";
 

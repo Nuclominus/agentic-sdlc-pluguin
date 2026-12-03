@@ -47,6 +47,7 @@ export const TRANSITIONS = {
 export class IllegalTransition extends Error {}
 
 const landDir = (commonDir) => join(commonDir, "sdlc", "land");
+export const stateFileOf = (commonDir, branch) => join(landDir(commonDir), `${stateKey(branch)}.json`);
 
 export const stateKey = (branch) => encodeURIComponent(branch);
 

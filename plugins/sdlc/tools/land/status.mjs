@@ -146,7 +146,7 @@ export function prNextAction(s, w, early = null) {
   if (!w || !["OPEN", "CLOSED"].includes(w.state)) return land;
   const label = `${w.kind} PR #${w.number}`;
   if (w.state === "CLOSED") {
-    if (w.kind === "code" && early) return `reopen ${label}, then ${land}; docs PR #${early.number} is already merged, so abandon is closed and only a hand edit of the land state clears the branch`;
+    if (w.kind === "code" && early) return `reopen ${label}, then ${land}; docs PR #${early.number} is already merged, so abandon is closed (/sdlc:doctor shows the manual way out)`;
     if (w.kind === "code") return `reopen ${label}, then ${land}; or /sdlc:land abandon ${s.branch}`;
     if (w.kind === "docs") return `reopen ${label} or open a new docs PR for ${s.branch}, then ${land}`;
     return land;

@@ -594,7 +594,7 @@ test("status finds the docs PR through the integration checkout after the task w
 
 test("a docs PR merged by hand before the code PR: doctor errors, status notes it, abandon refuses", async () => {
   const b = "earlydocs";
-  await prepared(b);
+  const p = await prepared(b);
   const code = codePr(b);
   await land([b]);
   const docs = gh.prs.find((x) => x.repo === fx.docsRemote);
@@ -612,8 +612,10 @@ test("a docs PR merged by hand before the code PR: doctor errors, status notes i
   assert.equal(r.code, 1, r.text);
   assert.match(r.result.error, /already merged into main/);
   assert.match(r.result.error, /a revert on the docs main branch does not/);
+  assert.match(r.result.error, /set "stage" to "abandoned" in .*earlydocs\.json/);
   assert.equal(stage(b), "pr:code-merging");
-  writeState(common(), b, { ...readState(common(), b), docs_commit: docsR("rev-parse", "main") });
+  writeState(common(), b, { ...readState(common(), b), docs_commit: p.docsTip });
+  fx.git(join(fx.clone, ".worktrees", "_integration", DOCS), "fetch", "-q", "origin");
   assert.equal((await doctor()).filter((x) => x.id === "docs-without-code").length, 1, "reported once");
 });
 

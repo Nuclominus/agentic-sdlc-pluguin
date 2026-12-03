@@ -9,7 +9,7 @@ import { listStates, PR_LANDING } from "./state.mjs";
 import { defaultExec, failFast } from "./pr.mjs";
 import { waitingPr, earlyDocsPr, prNextAction } from "./status.mjs";
 import { LOCK_NAME, defaultPidAlive, isStale, releaseStaleLock as releaseStale } from "./lock.mjs";
-import { isRepo, docsRepoFor, stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
+import { isRepo, docsRepoFor, earlyDocsWayOut, stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
 import { legacyRunLayout, MIGRATE_CLI } from "./migrate-runs.mjs";
 import { readLastError } from "./archive.mjs";
 
@@ -21,7 +21,6 @@ const LAND_CLI = `node "${fileURLToPath(new URL("./cli.mjs", import.meta.url))}"
 const CLI = `${LAND_CLI} doctor`;
 
 const CODE_MERGED = ["pr:docs-merging", "pr:bump-merging"];
-const STUCK = "if the code will never land, only a hand edit of the branch's land state clears it (a revert on docs main does not: GitHub keeps the PR merged)";
 const finding = (id, level, message, fix = null) => ({ id, level, message, fix });
 const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
@@ -205,7 +204,7 @@ function prModeFindings(ctx, cfg, gh, earlyDocs) {
     const early = earlyDocsPr(s, { mainRoot: ctx.mainRoot, cfg, gh });
     if (early) {
       earlyDocs.add(s.branch);
-      out.push(finding("docs-without-code", "error", `${s.branch}: docs PR #${early.number} was merged before code PR #${s.code_pr?.number}; the docs main branch describes code that is not landed`, `get code PR #${s.code_pr?.number} merged, then land ${s.branch}; ${STUCK}`));
+      out.push(finding("docs-without-code", "error", `${s.branch}: docs PR #${early.number} was merged before code PR #${s.code_pr?.number}; the docs main branch describes code that is not landed`, `get code PR #${s.code_pr?.number} merged, then land ${s.branch}; ${earlyDocsWayOut(ctx.commonDir, s.branch)}`));
     }
     if (w?.state === "CLOSED") {
       out.push(finding("landing-pr-closed", "warn", `${s.branch} is at ${stageLabel(s)}, but its ${w.kind} PR #${w.number} was closed without merging`, prNextAction(s, w, early)));
