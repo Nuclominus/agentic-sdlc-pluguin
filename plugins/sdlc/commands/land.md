@@ -29,8 +29,9 @@ node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" <verb> …
 
 `mark` and `doctor` are not exposed as verbs (the orchestrator and `/sdlc:doctor` own them); the
 one `mark` this command runs is the step before landing below. Pass only flags the user typed;
-never invent flags. The exceptions: add `--docs-only` or `--accept-docs-rewrite` to `land` when
-the handoff's next step names it.
+never invent flags. The exceptions: add `--docs-only` to `land` when the handoff's next step names
+it, and `--accept-docs-rewrite` when the next step names it and the user gave its own yes (see PR
+landing mode).
 
 ## Landing a branch
 
@@ -52,8 +53,8 @@ the handoff's next step names it.
    `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> awaiting-decision --json`; `land`
    accepts only `awaiting-decision` and the landing stages. If `mark` exits non-zero, show its
    `error` and stop.
-5. Run `land <branch>` with the flags the user passed, plus `--docs-only` or
-   `--accept-docs-rewrite` when the handoff's next step names it.
+5. Run `land <branch>` with the flags the user passed, plus `--docs-only` when the handoff's next
+   step names it, and `--accept-docs-rewrite` only after its own yes (see PR landing mode).
 6. Show `status <branch> --handoff` again, whether `land` succeeded or failed.
 
 ## PR landing mode

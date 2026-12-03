@@ -21,6 +21,7 @@ const LAND_CLI = `node "${fileURLToPath(new URL("./cli.mjs", import.meta.url))}"
 const CLI = `${LAND_CLI} doctor`;
 
 const CODE_MERGED = ["pr:docs-merging", "pr:bump-merging"];
+const STUCK = "if the code will never land, only a hand edit of the branch's land state clears it (a revert on docs main does not: GitHub keeps the PR merged)";
 const finding = (id, level, message, fix = null) => ({ id, level, message, fix });
 const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
@@ -96,6 +97,7 @@ const describe = (h) => (h.corrupt ? "an unreadable holder" : `pid ${h.pid} on $
 
 function inspect(cwd, { gitVersion = realGitVersion, exec = defaultExec } = {}) {
   const findings = [];
+  const earlyDocs = new Set();
   const v = gitVersion();
   const vs = v.join(".");
   findings.push(
@@ -134,7 +136,7 @@ function inspect(cwd, { gitVersion = realGitVersion, exec = defaultExec } = {}) 
     if (pending) findings.push(finding("archive-pending", "warn", pending, `${LAND_CLI} archive`));
     const kept = archiveKept(ctx.commonDir);
     if (kept) findings.push(finding("archive-kept", "ok", kept));
-    if (cfg.landing.mode === "pr") findings.push(...prModeFindings(ctx, cfg, failFast(exec)));
+    if (cfg.landing.mode === "pr") findings.push(...prModeFindings(ctx, cfg, failFast(exec), earlyDocs));
   }
 
   for (const w of cfg.warnings) {
@@ -164,7 +166,7 @@ function inspect(cwd, { gitVersion = realGitVersion, exec = defaultExec } = {}) 
     }
     const liveHolder = h && !h.corrupt && !isStale(h) ? h.branch : null;
     for (const s of listStates(ctx.commonDir)) {
-      if (!s.corrupt && s.branch !== liveHolder && !CODE_MERGED.includes(s.stage === "failed" ? s.failed_at : s.stage) && (docsPushedStage(s) || (cfg.enabled && codeNotPushed(s) && docsOnMainLocally(ctx, cfg, s)))) {
+      if (!s.corrupt && s.branch !== liveHolder && !earlyDocs.has(s.branch) && !CODE_MERGED.includes(s.stage === "failed" ? s.failed_at : s.stage) && (docsPushedStage(s) || (cfg.enabled && codeNotPushed(s) && docsOnMainLocally(ctx, cfg, s)))) {
         findings.push(finding("docs-without-code", "error", `${s.branch} has its docs on the docs main branch but its code is not landed (stage ${stageLabel(s)})`, `land ${s.branch}`));
       }
       if (s.corrupt) findings.push(finding("corrupt-state", "warn", `corrupt land state file ${s.file}: ${s.error}`));
@@ -192,7 +194,7 @@ function ghAuth(exec, cwd) {
   return finding("gh-auth", "ok", "gh is installed and authenticated (landing.mode pr)");
 }
 
-function prModeFindings(ctx, cfg, gh) {
+function prModeFindings(ctx, cfg, gh, earlyDocs) {
   const auth = ghAuth(gh, ctx.mainRoot);
   if (auth.level !== "ok") return [auth];
   const out = [auth];
@@ -202,7 +204,8 @@ function prModeFindings(ctx, cfg, gh) {
     const w = waitingPr(s, { mainRoot: ctx.mainRoot, cfg, gh });
     const early = earlyDocsPr(s, { mainRoot: ctx.mainRoot, cfg, gh });
     if (early) {
-      out.push(finding("docs-without-code", "error", `${s.branch}: docs PR #${early.number} was merged before code PR #${s.code_pr?.number}; the docs main branch describes code that is not landed`, `get code PR #${s.code_pr?.number} merged, then land ${s.branch}; or revert the docs merge in the docs repo`));
+      earlyDocs.add(s.branch);
+      out.push(finding("docs-without-code", "error", `${s.branch}: docs PR #${early.number} was merged before code PR #${s.code_pr?.number}; the docs main branch describes code that is not landed`, `get code PR #${s.code_pr?.number} merged, then land ${s.branch}; ${STUCK}`));
     }
     if (w?.state === "CLOSED") {
       out.push(finding("landing-pr-closed", "warn", `${s.branch} is at ${stageLabel(s)}, but its ${w.kind} PR #${w.number} was closed without merging`, prNextAction(s, w, early)));

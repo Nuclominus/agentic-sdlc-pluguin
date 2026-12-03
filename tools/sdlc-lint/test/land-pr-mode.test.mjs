@@ -575,14 +575,21 @@ test("status finds the docs PR through the integration checkout after the task w
   const docs = gh.prs.find((x) => x.repo === fx.docsRemote);
   assert.equal(docs.number, other.number + 1);
   rmSync(p.wt, { recursive: true, force: true });
-  const row = await handoff(b);
-  assert.equal(row.waiting.kind, "docs");
-  assert.equal(row.waiting.state, "OPEN");
-  assert.match(row.nextAction, new RegExp(`^wait for docs PR #${docs.number}`));
-  docs.state = "CLOSED";
-  assert.equal((await handoff(b)).nextAction, `reopen docs PR #${docs.number} or open a new docs PR for ${b}, then /sdlc:land ${b}`);
-  const closed = (await doctor()).find((x) => x.id === "landing-pr-closed");
-  assert.match(closed.message, new RegExp(`docs PR #${docs.number}`));
+  fx.git(fx.clone, "submodule", "deinit", "-q", "-f", DOCS);
+  try {
+    assert.equal(existsSync(join(fx.clone, DOCS, ".git")), false, "main submodule not initialised");
+    const row = await handoff(b);
+    assert.equal(row.waiting.kind, "docs");
+    assert.equal(row.waiting.number, docs.number);
+    assert.equal(row.waiting.state, "OPEN");
+    assert.match(row.nextAction, new RegExp(`^wait for docs PR #${docs.number}`));
+    docs.state = "CLOSED";
+    assert.equal((await handoff(b)).nextAction, `reopen docs PR #${docs.number} or open a new docs PR for ${b}, then /sdlc:land ${b}`);
+    const closed = (await doctor()).find((x) => x.id === "landing-pr-closed");
+    assert.match(closed.message, new RegExp(`docs PR #${docs.number}`));
+  } finally {
+    fx.git(fx.clone, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init", DOCS);
+  }
 });
 
 test("a docs PR merged by hand before the code PR: doctor errors, status notes it, abandon refuses", async () => {
@@ -604,7 +611,10 @@ test("a docs PR merged by hand before the code PR: doctor errors, status notes i
   const r = await abandon([b]);
   assert.equal(r.code, 1, r.text);
   assert.match(r.result.error, /already merged into main/);
+  assert.match(r.result.error, /a revert on the docs main branch does not/);
   assert.equal(stage(b), "pr:code-merging");
+  writeState(common(), b, { ...readState(common(), b), docs_commit: docsR("rev-parse", "main") });
+  assert.equal((await doctor()).filter((x) => x.id === "docs-without-code").length, 1, "reported once");
 });
 
 test("status: gh unavailable points at gh; a failed row follows a PR that merged since", async () => {
@@ -630,10 +640,15 @@ test("status: gh unavailable points at gh; a failed row follows a PR that merged
 test("prNextAction: failing checks, requested changes and review text", () => {
   const s = { branch: "x" };
   const w = { kind: "code", number: 7, state: "OPEN", autoMerge: true, mergeable: "MERGEABLE", checks: { pass: 2, fail: 1, pending: 0 } };
-  assert.match(prNextAction(s, w), /^fix the failing checks on code PR #7/);
+  assert.match(prNextAction(s, w), /^checks are failing on code PR #7; fix the required ones/);
   assert.match(prNextAction(s, { ...w, checks: { pass: 0, fail: 0, pending: 0 }, reviewDecision: "CHANGES_REQUESTED" }), /^address the requested changes on code PR #7/);
   assert.equal(prNextAction(s, { ...w, checks: { pass: 1, fail: 0, pending: 2 }, reviewDecision: "REVIEW_REQUIRED" }), "wait for code PR #7 to merge (auto-merge is on, review required, checks 1✓ 0✗ 2…), then /sdlc:land x");
   assert.equal(prNextAction(s, { ...w, autoMerge: false, checks: null }), "/sdlc:land x");
+  const bump = { ...w, kind: "bump", checks: null };
+  assert.match(prNextAction(s, bump), /^wait for bump PR #7 to merge/);
+  assert.equal(prNextAction(s, { ...bump, mergeable: "CONFLICTING" }), "/sdlc:land x");
+  assert.equal(prNextAction(s, { ...bump, mergeable: "UNKNOWN" }), "/sdlc:land x");
+  assert.equal(prNextAction(s, { kind: "docs", number: 3, state: "UNKNOWN", reason: "no docs checkout to query gh from" }), "/sdlc:land x");
 });
 
 test("local mode: rows carry no pr-mode lines", async () => {
@@ -644,4 +659,17 @@ test("local mode: rows carry no pr-mode lines", async () => {
   assert.equal(r.result.row.pr_mode, false);
   assert.equal(r.result.row.waiting, null);
   assert.doesNotMatch(r.text, /Landing mode|Landing pull requests|pr:code-merging/);
+});
+
+test("status keeps a failed row's own next step when the failure came after the merge", async () => {
+  gh.policy.autoAllowed = false;
+  const b = "aftermerge";
+  await prepared(b);
+  const code = codePr(b);
+  fx.git(fx.clone, "push", "-q", "origin", `refs/heads/${b}:refs/heads/${b}`);
+  gh.exec("gh", ["pr", "merge", String(code.number), "--merge"], { cwd: fx.clone });
+  await land([b]);
+  const st = readState(common(), b);
+  writeState(common(), b, { ...st, stage: "failed", failed_at: "pr:code-merging", reason: "code PR merged x, but b is at y", next_action: "move those commits to a new branch", last_error: { step: "code-pr", reason: "code PR merged x, but b is at y", next_action: "move those commits to a new branch", at: new Date().toISOString() }, history: st.history });
+  assert.equal((await handoff(b)).nextAction, "move those commits to a new branch");
 });

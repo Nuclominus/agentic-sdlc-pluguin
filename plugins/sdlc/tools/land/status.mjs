@@ -141,19 +141,20 @@ function viewLandingPr(s, kind, field, { mainRoot, cfg, gh }) {
 
 export function prNextAction(s, w, early = null) {
   const land = `/sdlc:land ${s.branch}`;
+  if (w?.state === "UNKNOWN" && /no (docs )?checkout/.test(w.reason ?? "")) return land;
   if (w?.state === "UNKNOWN") return `check gh (installed, gh auth status, network), then ${land}`;
   if (!w || !["OPEN", "CLOSED"].includes(w.state)) return land;
   const label = `${w.kind} PR #${w.number}`;
   if (w.state === "CLOSED") {
-    if (w.kind === "code" && early) return `reopen ${label}, then ${land}; docs PR #${early.number} is already merged, so abandon is closed (or revert that docs merge)`;
+    if (w.kind === "code" && early) return `reopen ${label}, then ${land}; docs PR #${early.number} is already merged, so abandon is closed and only a hand edit of the land state clears the branch`;
     if (w.kind === "code") return `reopen ${label}, then ${land}; or /sdlc:land abandon ${s.branch}`;
     if (w.kind === "docs") return `reopen ${label} or open a new docs PR for ${s.branch}, then ${land}`;
     return land;
   }
-  if (w.kind === "bump") return land;
+  if (w.kind === "bump" && w.mergeable !== "MERGEABLE") return land;
   if (w.mergeable === "CONFLICTING") return `resolve the conflicts in ${label}, then ${land}`;
   if (!w.autoMerge) return land;
-  if (w.checks?.fail) return `fix the failing checks on ${label} (it merges automatically afterwards), then ${land}`;
+  if (w.checks?.fail) return `checks are failing on ${label}; fix the required ones (it merges automatically afterwards), then ${land}`;
   if (w.reviewDecision === "CHANGES_REQUESTED") return `address the requested changes on ${label} (it merges automatically afterwards), then ${land}`;
   return `wait for ${label} to merge (${waitText(w)}), then ${land}`;
 }
@@ -199,7 +200,9 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
       const errorCurrent = currentError(s);
       const waiting = resumeAt(s) in WAITS_ON ? waitingPr(s, { mainRoot, cfg, gh }) : null;
       const early = waiting && waiting.state !== "UNKNOWN" ? earlyDocsPr(s, { mainRoot, cfg, gh }) : null;
-      const liveOverFailure = s.stage === "failed" && (waiting?.state === "MERGED" || (waiting?.state === "OPEN" && waiting.autoMerge));
+      const failedStep = s.last_error?.step ?? "";
+      const liveOverFailure = s.stage === "failed" && /^gh-|-pr-merge$|^(code|docs|bump)-pr$/.test(failedStep) &&
+        ((waiting?.state === "MERGED" && (failedStep !== "code-pr" || /closed without merging/.test(s.last_error?.reason ?? ""))) || (waiting?.state === "OPEN" && waiting.autoMerge));
       const proposed = !openRuns.length && (resumeAt(s) in WAITS_ON) && (liveOverFailure || (!errorCurrent && s.stage in WAITS_ON))
         ? prNextAction(s, waiting, early) : nextActionOf(s, { derived, openRuns, errorCurrent });
       const blocks = blocker && blocker.branch !== s.branch && (!kind || blockedBy === "certain");

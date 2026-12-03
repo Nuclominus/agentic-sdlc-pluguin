@@ -191,10 +191,10 @@ function refuseEarlyDocs(ctx, cfg, state, exec) {
   try {
     v = docs ? prView(d, { cwd: docs, exec }) : null;
   } catch (e) {
-    throw refuse(`cannot check docs PR #${d} before abandoning: ${e.message}`);
+    throw refuse(`cannot check docs PR #${d} before abandoning: ${e.message}; check gh access to the docs repository, then abandon again`);
   }
-  if (!v) throw refuse(`cannot check docs PR #${d} before abandoning: no docs checkout to run gh from`);
-  if (v.state === "MERGED") throw refuse(`docs PR #${d} is already merged into ${cfg.mainBranch}; abandoning would leave those docs without their code. Land the code PR, or revert the docs merge first`);
+  if (!v) throw refuse(`cannot check docs PR #${d} before abandoning: no docs checkout to run gh from; run git submodule update --init ${cfg.path} in the main checkout (or land ${state.branch} once, which recreates the integration checkout), then abandon again`);
+  if (v.state === "MERGED") throw refuse(`docs PR #${d} is already merged into ${cfg.mainBranch}; abandoning would leave those docs without their code. Land the code PR; if it will never land, only a hand edit of the branch's land state clears it (a revert on the docs main branch does not: GitHub keeps the PR merged)`);
 }
 
 function retractPrs(ctx, cfg, state, exec, warnings, { checkOnly = false } = {}) {

@@ -90,7 +90,10 @@ pushes living docs or code to a main branch itself.** `local` (ADR-0044) stays t
 - `status` names the PR each `pr:*` stage waits on and never derives `pr-merged-externally` in pr
   mode; `doctor` checks gh (`gh-auth`) and reports a closed landing PR (`landing-pr-closed`). Docs
   on docs main are expected from `pr:docs-merging` on, so they are not `docs-without-code` there;
-  a docs PR merged by hand while the code PR is still open is, and `abandon` refuses it.
+  a docs PR merged by hand while the code PR is still open is, and `abandon` refuses it. A revert
+  on docs main does not clear that (GitHub keeps the PR merged): if the code will never land, only
+  a hand edit of the branch's land state does, as for ADR-0044's `docs-pushed`. Such an early merge
+  does not block other branches; their bump PRs may carry those docs to the base.
 - With `--auto`, GitHub (not gh) performs the merge, so `--delete-branch` may not remove the head
   branch; `land` deletes `sdlc/bump-docs/<branch>` itself once the bump is on the base.
 
