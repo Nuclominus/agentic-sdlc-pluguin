@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
@@ -33,10 +33,14 @@ export const hiddenPath = (rel) => rel.split("/").some((seg) => seg.startsWith("
 export function runFiles(dir) {
   const files = [];
   const links = [];
+  const hidden = [];
   const walk = (rel) => {
     for (const e of readdirSync(rel ? join(dir, rel) : dir, { withFileTypes: true })) {
-      if (e.name.startsWith(".")) continue;
       const p = rel ? `${rel}/${e.name}` : e.name;
+      if (e.name.startsWith(".")) {
+        if (p !== ".checkpoint" && e.name !== ".DS_Store") hidden.push(p);
+        continue;
+      }
       if (e.isSymbolicLink()) links.push(p);
       else if (e.isDirectory()) walk(p);
       else if (e.isFile()) files.push(p);
@@ -44,7 +48,7 @@ export function runFiles(dir) {
   };
   walk("");
   const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-  return { files: files.sort(order), links: links.sort(order) };
+  return { files: files.sort(order), links: links.sort(order), hidden: hidden.sort(order) };
 }
 
 const mib = (bytes) => `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
@@ -56,9 +60,10 @@ function artifactLines(files) {
     const i = f.indexOf("/");
     if (i > 0) dirs.set(f.slice(0, i), (dirs.get(f.slice(0, i)) ?? 0) + 1);
   }
-  const href = (f) => encodeURI(f).replace(/\(/g, "%28").replace(/\)/g, "%29");
+  const href = (f) => encodeURIComponent(f).replace(/\(/g, "%28").replace(/\)/g, "%29");
+  const label = (f) => f.replace(/[\\[\]]/g, "\\$&");
   return [
-    ...top.map((f) => `- [${f}](${href(f)})`),
+    ...top.map((f) => `- [${label(f)}](${href(f)})`),
     ...[...dirs].sort(([a], [b]) => (a < b ? -1 : 1)).map(([d, n]) => `- \`${d}/\` — ${n} file${n === 1 ? "" : "s"}`),
   ];
 }
@@ -408,7 +413,7 @@ function placeRun(I, cfg, item, warnings) {
   const prior = frontmatterOf(readPlain(join(dest, "run.md")))?.status;
   let status = statusFor(item.state);
   if (status === "sealed" && KEPT_STATUSES.includes(prior)) status = prior;
-  const { files: found, links } = runFiles(item.src);
+  const { files: found, links, hidden } = runFiles(item.src);
   for (const l of links) warnings.push(`${posix.join(rel, l)} not archived: it is a symlink in the run dir, and the archive never follows one`);
   const maxBytes = (cfg.runsArchiveMaxFileMb ?? 0) * 1024 * 1024;
   const oversized = [];
@@ -447,6 +452,8 @@ function placeRun(I, cfg, item, warnings) {
     ...skipped.map((name) => ({ name, why: "the docs repo ignores it, so it is not in the run archive" })),
     ...oversized.map((name) => ({ name, why: `it is over runs_archive_max_file_mb (${cfg.runsArchiveMaxFileMb}), so it is not in the run archive` })),
     ...diverged.map((name) => ({ name, why: `it differs from ${posix.join(rel, name)} and the run has no publish record, so neither copy was overwritten` })),
+    ...hidden.map((name) => ({ name, why: "the run archive leaves out dot paths" })),
+    ...links.map((name) => ({ name, why: "the run archive never follows a symlink" })),
   ];
   mkdirSync(dest, { recursive: true });
   for (const n of placed) {
@@ -512,9 +519,11 @@ function keepFiles(commonDir, item, kept, warnings) {
     mkdirSync(dir, { recursive: true });
     for (const { name, why } of kept) {
       let target = join(dir, name);
-      for (let k = 2; existsSync(target); k += 1) target = join(dir, `${name}.${k}`);
+      for (let k = 2; lexists(target); k += 1) target = join(dir, `${name}.${k}`);
       mkdirSync(dirname(target), { recursive: true });
-      copyFileSync(join(item.src, name), target);
+      const from = join(item.src, name);
+      if (lstatSync(from).isSymbolicLink()) symlinkSync(readlinkSync(from), target);
+      else cpSync(from, target, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
       warnings.push(`${target}: kept here because ${why}`);
     }
     return true;

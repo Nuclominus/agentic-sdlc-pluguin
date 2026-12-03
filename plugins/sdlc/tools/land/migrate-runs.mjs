@@ -106,8 +106,8 @@ function treeReader(repo, ref) {
     });
     return all;
   };
-  const grep = (needle) => {
-    const r = runGit(["grep", "-l", "-z", "-I", "-F", "-e", needle, ref, "--", "*.md"], { cwd: repo });
+  const grep = (needles) => {
+    const r = runGit(["grep", "-l", "-z", "-I", "-F", ...needles.flatMap((n) => ["-e", n]), ref, "--", "*.md"], { cwd: repo });
     return r.code !== 0 ? [] : r.stdout.split("\0").filter(Boolean).map((p) => p.slice(ref.length + 1));
   };
   // A note that is not valid UTF-8 comes back as null: rewriting it would corrupt its bytes.
@@ -278,7 +278,8 @@ function planLinks(reader, cfg, source, plan) {
   const links = new Set(tree.filter((f) => f.mode === "120000").map((f) => f.path));
   const candidates = new Set([
     ...tree.filter((f) => f.path.startsWith(`${source}/`) && f.path.endsWith(".md")).map((f) => f.path),
-    ...reader.grep(posix.basename(source)),
+    // A partial wikilink starts at any moved dir (`[[add-billing/01-requirements]]`), so the source name alone misses it.
+    ...reader.grep([...new Set([posix.basename(source), ...entries.map((e) => `${posix.basename(e.from)}/`)])]),
   ].filter((f) => !links.has(f)));
   // Generated in this commit: the legacy copy's rewritten text must never land on top of them.
   const generated = new Set([
@@ -309,7 +310,6 @@ function planLinks(reader, cfg, source, plan) {
 const publicMove = ({ telemetry, note, artifacts, ...m }) => m;
 const publicLinks = (l) => ({ files: l.files.map(({ path, rewritten }) => ({ path, rewritten })), unresolved: l.unresolved, hints: l.hints, undecodable: l.undecodable });
 
-// Read-only: the code repo's tracked files that still name the legacy dir through the submodule path.
 function codeRefs(ctx, cfg, source) {
   const r = runGit(["grep", "-c", "-I", "-F", "-e", `${cfg.path}/${source}`, "--", ".", ":(exclude)docs/plans"], { cwd: ctx.mainRoot });
   if (r.code !== 0) return [];

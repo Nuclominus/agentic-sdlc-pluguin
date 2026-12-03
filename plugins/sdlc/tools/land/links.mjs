@@ -50,7 +50,6 @@ const fenceOf = (line) => {
   return BACKTICK_FENCE.exec(bare)?.[1] ?? TILDE_FENCE.exec(bare)?.[1] ?? null;
 };
 
-// Old paths resolve against the file's old place, new ones are written from its new place.
 export function rewriteLinks(text, { file, map, oldFiles, source, docsPath }) {
   const newFile = map(file) ?? file;
   const moved = newFile !== file;
@@ -59,9 +58,10 @@ export function rewriteLinks(text, { file, map, oldFiles, source, docsPath }) {
   const unresolved = [];
   let layout = false;
   let rewritten = 0;
+  // A path under the source that does not move (the archive inside it, a leftover) still resolves.
   const target = (p) => {
     if (p === source) layout = true;
-    return map(p);
+    return map(p) ?? (p === source ? null : p);
   };
   const relTo = (p) => posix.relative(newDir, p) || ".";
   const exists = (p) => existsIn(oldFiles, p);
@@ -112,7 +112,6 @@ export function rewriteLinks(text, { file, map, oldFiles, source, docsPath }) {
     return close(relative ? `./${relTo(to)}`.replace(/^\.\/\.\.\//, "../") : `${path.startsWith("/") ? "/" : ""}${to}`);
   };
 
-  // A url as written (no angle brackets): returns its replacement, or null to leave it.
   const rewriteUrl = (url, angled) => {
     if (!url || url.startsWith("#") || SCHEME.test(url)) return null;
     const cut = url.search(/[#?]/);
@@ -188,6 +187,7 @@ export function rewriteLinks(text, { file, map, oldFiles, source, docsPath }) {
         unresolved.push({ target: /^[^\s`]*/.exec(all.slice(at + pre.length))[0] });
         return m;
       }
+      if (to === entry) return m;
       rewritten += 1;
       return `${pre}${to}`;
     });

@@ -175,6 +175,7 @@ const NOTES = {
     "",
   ].join("\n"),
   "sdlc-moc.md": "Runs live in [`pipeline/`](pipeline/); the [index](pipeline/_index.md#runs).\n",
+  "audit/q3.md": "Shortest path: [[add-billing/01-analysis|analysis]].\n",
 };
 
 test("--apply moves the non-run rest beside the archive, so the legacy dir disappears", async () => {
@@ -212,6 +213,7 @@ test("--apply rewrites the links into the legacy dir in the same commit; fences,
     "# Plans index\n\n| [add-billing](runs/2026-10-05-add-billing/) | [fix-crash](runs/2026-09-12-fix-crash/02-dev.md) |\n\nSee [journal](_journal.md).");
   assert.equal(onMain("sdlc/_briefs/next-idea.md"), "Builds on [the crash fix](../runs/2026-09-12-fix-crash/02-dev.md).");
   assert.equal(onMain("sdlc-moc.md"), "Runs live in [`pipeline/`](pipeline/); the [index](sdlc/_index.md#runs).");
+  assert.equal(onMain("audit/q3.md"), "Shortest path: [[2026-10-05-add-billing/01-analysis|analysis]].", "a partial wikilink without the source name is found and rewritten");
   assert.deepEqual(r.result.links.unresolved.map((u) => [u.path, u.target]).sort(), [
     ["modules/billing.md", "pipeline/never-existed/x"],
     ["sdlc-moc.md", "pipeline/"],

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync, mkdirSync, readFileSync, mkdtempSync, readdirSync, chmodSync, rmSync, utimesSync, symlinkSync } from "node:fs";
+import { existsSync, writeFileSync, mkdirSync, readFileSync, mkdtempSync, readdirSync, chmodSync, rmSync, utimesSync, symlinkSync, readlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
@@ -383,6 +383,27 @@ test("an oversized file of an interim run is kept under runs-kept, never deleted
   assert.equal(hasOnMain("sdlc/runs/2026-11-30-bigk/device/screen.mp4"), false);
 });
 
+test("an interim run's dot paths and symlinks are kept under runs-kept, never deleted with the interim copy; .checkpoint and .DS_Store are not", async () => {
+  const b = "feat/dotk";
+  await setup([b]);
+  const dir = sealedRun(b, "dotk");
+  mkdirSync(join(dir, ".playwright"));
+  writeFileSync(join(dir, ".playwright", "trace.zip"), "trace");
+  writeFileSync(join(dir, ".DS_Store"), "junk");
+  symlinkSync(join(fx.root, "nowhere"), join(dir, "evidence"));
+  stashRun(common(), b, "dotk", dir);
+  const r = await archive([], fx.clone);
+  assert.equal(r.code, 0, r.text);
+  const kept = join(common(), "sdlc", "runs-kept", stateKey(b), "dotk");
+  assert.equal(readFileSync(join(kept, ".playwright", "trace.zip"), "utf8"), "trace");
+  assert.equal(readlinkSync(join(kept, "evidence")), join(fx.root, "nowhere"), "the symlink is kept as a symlink, never followed");
+  assert.equal(existsSync(join(kept, ".DS_Store")), false);
+  assert.equal(existsSync(join(kept, ".checkpoint")), false);
+  assert.equal(existsSync(interim(b, "dotk")), false);
+  assert.equal(docsR("ls-tree", "-r", "--name-only", "main", "sdlc/runs/2026-11-30-dotk/.playwright"), "");
+  assert.ok(r.result.warnings.some((w) => w.includes(join(kept, ".playwright")) && /dot paths/.test(w)), r.result.warnings.join("\n"));
+});
+
 test("runs_archive_max_file_mb: 0 archives a file of any size", async () => {
   await setup(["feat/nolim"]);
   maxFileMb(0);
@@ -412,6 +433,8 @@ test("run.md lists the run's artifacts: top-level files as links, each subdir as
   const dir = sealedRun("feat/art", "art");
   writeFileSync(join(dir, "report.html"), "<html></html>\n");
   writeFileSync(join(dir, "notes on qa.md"), "spaced\n");
+  writeFileSync(join(dir, "report#2.html"), "<html></html>\n");
+  writeFileSync(join(dir, "a]b.md"), "bracket\n");
   mkdirSync(join(dir, "screenshots", "pre-fix"), { recursive: true });
   for (const n of ["a.webp", "b.webp"]) writeFileSync(join(dir, "screenshots", n), "x");
   writeFileSync(join(dir, "screenshots", "pre-fix", "c.webp"), "x");
@@ -422,7 +445,9 @@ test("run.md lists the run's artifacts: top-level files as links, each subdir as
   assert.equal(section, [
     "- [01-analysis.md](01-analysis.md)",
     "- [_telemetry.json](_telemetry.json)",
+    "- [a\\]b.md](a%5Db.md)",
     "- [notes on qa.md](notes%20on%20qa.md)",
+    "- [report#2.html](report%232.html)",
     "- [report.html](report.html)",
     "- `screenshots/` — 3 files",
   ].join("\n"));

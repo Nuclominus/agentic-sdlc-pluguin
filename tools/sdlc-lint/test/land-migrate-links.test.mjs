@@ -205,3 +205,16 @@ test("inline code naming a missing file inside an existing run is reported, not 
   assert.equal(r.text, "`sdlc/plans/chat-cards/missing.md` and `sdlc/runs/2026-11-05-chat-cards/02-dev.md`.");
   assert.deepEqual(r.unresolved.map((u) => u.target), ["sdlc/plans/chat-cards/missing.md"]);
 });
+
+test("a path under the source that does not move still resolves: left as written, never reported; a moved file's relative link to it is recomputed", () => {
+  const old = new Set([...OLD, "sdlc/plans/archive/runs/2026-05-01-x/run.md", "sdlc/plans/assets/logo.png"]);
+  const opts = (file) => ({ ...ctx(file), oldFiles: old });
+  const text = "[[sdlc/plans/archive/runs/2026-05-01-x/run]] ![[sdlc/plans/assets/logo.png]] [logo](sdlc/plans/assets/logo.png) `sdlc/plans/assets/logo.png`";
+  const r = rewriteLinks(text, opts("modules/model.md"));
+  assert.equal(r.text, text);
+  assert.equal(r.rewritten, 0);
+  assert.deepEqual(r.unresolved, []);
+  const moved = rewriteLinks("![logo](../assets/logo.png)", opts("sdlc/plans/chat-cards/02-dev.md"));
+  assert.equal(moved.text, "![logo](../../plans/assets/logo.png)");
+  assert.deepEqual(moved.unresolved, []);
+});
