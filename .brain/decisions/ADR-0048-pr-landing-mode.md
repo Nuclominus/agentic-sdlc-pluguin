@@ -87,12 +87,12 @@ pushes living docs or code to a main branch itself.** `local` (ADR-0044) stays t
 - The run archive still needs direct push rights to the docs main branch. A docs main branch that
   requires PRs for every push defers archives (doctor reports them as `archive-pending`).
 - `--docs-only` belongs to the local mode and is refused in pr mode.
-- The first PR teaches `land`, `abandon` and the handoff's stage line the `pr:*` stages. `status`
-  next actions, `doctor` and the `/sdlc:land` command follow in a second PR; until then the
-  handoff names `/sdlc:land <branch>` as the next step.
+- `status` names the PR each `pr:*` stage waits on and never derives `pr-merged-externally` in pr
+  mode; `doctor` checks gh (`gh-auth`) and reports a closed landing PR (`landing-pr-closed`), and
+  does not count docs on docs main as `docs-without-code` while a `pr:*` land is under way.
 - With `--auto`, GitHub (not gh) performs the merge, so `--delete-branch` may not remove the head
   branch; `land` deletes `sdlc/bump-docs/<branch>` itself once the bump is on the base.
 
 ## Related
-- Implemented by: #311 (PR-1, engine); PR-2 (surface: status, doctor, `/sdlc:land` text) owed
+- Implemented by: #311 (PR-1, engine), #313 (PR-2, surface: status, doctor, `/sdlc:land` text)
 - Relates to: [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]] / [[architecture/docs-repo-worktrees]] / [[planning/backlog]]
