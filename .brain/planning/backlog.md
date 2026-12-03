@@ -289,7 +289,10 @@ pass per call. #311 shipped the engine; #313 the surface (`status` next actions 
 stages, `doctor` gh checks, the `/sdlc:land` command text, the orchestrator's land question).
 Still owed: one pr-mode land on a real GitHub repository pair with branch protection. Open Minors from the #311 review: no bump when docs reached docs main by hand before
 `land`; a closed code PR is never replaced; no rebase-merge test; a force-push onto an open docs PR
-is merged as GitHub holds it.
+is merged as GitHub holds it. Open Minors from the #313 review: the manual way out after an early
+docs merge skips what `abandon` does (keep run records, mark runs, delete the land ref), so a
+supported `abandon --docs-merged-early` is the candidate; `stateFileOf` duplicates the private
+`stateFile`; doctor's `gh auth status` is not scoped to the remote's host.
 
 ### K3-b — Configurable Android vault path *(standalone, small; follows K3, ADR-0044 D15)*
 The Android vault path stays hard-coded (`.obsidian-vault`). Make it a config key so

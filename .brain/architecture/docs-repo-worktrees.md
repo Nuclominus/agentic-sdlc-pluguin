@@ -325,9 +325,21 @@ awaiting-decision -> pr:code-merging -> pr:docs-merging -> pr:bump-merging -> la
   tip, pushed to `sdlc/bump-docs/<branch>`, with a PR merged by `merge_method`. Bumps are
   monotonic: a bump PR whose base already covers the docs merge is closed as superseded; a
   conflicting one is rebuilt on the moved base.
-- **abandon** at `pr:code-merging` asks gh first, refuses once the code PR merged, and after the loss
+- **abandon** at `pr:code-merging` asks gh first, refuses once the code PR merged or the docs PR
+  merged (`refuseEarlyDocs`; also when no docs checkout or gh cannot tell), and after the loss
   guards turns off auto-merge and closes the docs PR. From `pr:docs-merging` on, only `land` may
-  continue.
+  continue. A docs PR merged by hand before its code PR has no supported exit except landing the
+  code: `earlyDocsWayOut` names the state file to set to `abandoned` by hand (a revert does not
+  help, GitHub keeps the PR merged).
+- **status** (#313) names the PR the stage waits on, read live from gh in the code checkout or the
+  first real docs repo of `_integration/<path>`, the task worktree and the main checkout. Next
+  steps: wait (auto-merge on, checks pending), `/sdlc:land` (merged, auto-merge off, a bump PR not
+  `MERGEABLE`, no docs checkout), fix checks / address changes / resolve conflicts, reopen a closed
+  PR, or check gh. A failed `pr:*` row follows the live PR only when that removes the failure's
+  premise. The handoff adds `Landing mode: pr` and a landing-PRs block.
+- **doctor** (#313), pr mode only: `gh-auth` and `landing-pr-closed`. `docs-without-code` skips
+  `pr:docs-merging`/`pr:bump-merging` (docs on main are expected there) but fires, once, for a docs
+  PR merged before its code PR.
 - `--docs-only` is refused in pr mode; `pr-merged-externally` belongs to the local mode. The run
   archive still pushes straight to docs main (D30-D32).
 - gh goes through one seam (`tools/land/pr.mjs`, injectable `exec`); the tests drive a fake gh that
