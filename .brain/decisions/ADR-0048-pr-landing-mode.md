@@ -88,8 +88,9 @@ pushes living docs or code to a main branch itself.** `local` (ADR-0044) stays t
   requires PRs for every push defers archives (doctor reports them as `archive-pending`).
 - `--docs-only` belongs to the local mode and is refused in pr mode.
 - `status` names the PR each `pr:*` stage waits on and never derives `pr-merged-externally` in pr
-  mode; `doctor` checks gh (`gh-auth`) and reports a closed landing PR (`landing-pr-closed`), and
-  does not count docs on docs main as `docs-without-code` while a `pr:*` land is under way.
+  mode; `doctor` checks gh (`gh-auth`) and reports a closed landing PR (`landing-pr-closed`). Docs
+  on docs main are expected from `pr:docs-merging` on, so they are not `docs-without-code` there;
+  a docs PR merged by hand while the code PR is still open is, and `abandon` refuses it.
 - With `--auto`, GitHub (not gh) performs the merge, so `--delete-branch` may not remove the head
   branch; `land` deletes `sdlc/bump-docs/<branch>` itself once the bump is on the base.
 

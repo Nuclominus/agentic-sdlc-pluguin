@@ -1,16 +1,16 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { landHarness, DOCS } from "./helpers/land-harness.mjs";
 import { fakeGh, protectMain } from "./helpers/fake-gh.mjs";
 import { run as landRun } from "../../../plugins/sdlc/tools/land/land.mjs";
 import { run as retireRun } from "../../../plugins/sdlc/tools/land/retire.mjs";
-import { readState } from "../../../plugins/sdlc/tools/land/state.mjs";
+import { readState, writeState } from "../../../plugins/sdlc/tools/land/state.mjs";
 import { LOCK_NAME } from "../../../plugins/sdlc/tools/land/lock.mjs";
 import { bumpBranchOf } from "../../../plugins/sdlc/tools/land/land-pr.mjs";
-import { run as statusRun } from "../../../plugins/sdlc/tools/land/status.mjs";
+import { run as statusRun, prNextAction } from "../../../plugins/sdlc/tools/land/status.mjs";
 import { run as doctorRun } from "../../../plugins/sdlc/tools/land/doctor.mjs";
 
 const { fx, common, codeR, docsR, commitFile, prepared, otherClone, path, isAncestor } = landHarness();
@@ -537,6 +537,7 @@ test("doctor does not report docs-without-code while the bump PR waits", async (
   gh.complete(gh.prs.find((x) => x.repo === fx.docsRemote).number);
   await land([b]);
   assert.equal(stage(b), "pr:bump-merging");
+  writeState(common(), b, { ...readState(common(), b), docs_commit: docsR("rev-parse", "main") });
   const f = await doctor();
   assert.equal(f.some((x) => x.id === "docs-without-code"), false, JSON.stringify(f));
   assert.equal((await handoff(b)).waiting.kind, "bump");
@@ -546,4 +547,101 @@ test("doctor in local mode does not call gh", async () => {
   writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), `docs_repo:\n  path: ${DOCS}\n`);
   const f = await doctor(() => assert.fail("gh called"));
   assert.equal(f.some((x) => x.id === "gh-auth"), false);
+});
+
+test("status: a conflicting bump PR points at land, which rebuilds it", async () => {
+  const b = "bumpconflict";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(code.number);
+  await land([b]);
+  gh.complete(gh.prs.find((x) => x.repo === fx.docsRemote).number);
+  await land([b]);
+  const [bumpPr] = gh.byHead(bumpBranchOf(b));
+  bumpPr.mergeable = "CONFLICTING";
+  assert.equal((await handoff(b)).nextAction, `/sdlc:land ${b}`);
+});
+
+test("status finds the docs PR through the integration checkout after the task worktree is gone", async () => {
+  const b = "nowt";
+  const p = await prepared(b);
+  const code = codePr(b);
+  const other = gh.open({ repo: fx.codeRemote, head: "decoy", title: "decoy" });
+  other.state = "CLOSED";
+  await land([b]);
+  gh.complete(code.number);
+  await land([b]);
+  const docs = gh.prs.find((x) => x.repo === fx.docsRemote);
+  assert.equal(docs.number, other.number + 1);
+  rmSync(p.wt, { recursive: true, force: true });
+  const row = await handoff(b);
+  assert.equal(row.waiting.kind, "docs");
+  assert.equal(row.waiting.state, "OPEN");
+  assert.match(row.nextAction, new RegExp(`^wait for docs PR #${docs.number}`));
+  docs.state = "CLOSED";
+  assert.equal((await handoff(b)).nextAction, `reopen docs PR #${docs.number} or open a new docs PR for ${b}, then /sdlc:land ${b}`);
+  const closed = (await doctor()).find((x) => x.id === "landing-pr-closed");
+  assert.match(closed.message, new RegExp(`docs PR #${docs.number}`));
+});
+
+test("a docs PR merged by hand before the code PR: doctor errors, status notes it, abandon refuses", async () => {
+  const b = "earlydocs";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  const docs = gh.prs.find((x) => x.repo === fx.docsRemote);
+  gh.exec("gh", ["pr", "merge", String(docs.number), "--merge"], { cwd: join(fx.clone, DOCS) });
+  assert.equal(docs.state, "MERGED");
+  const f = (await doctor()).find((x) => x.id === "docs-without-code");
+  assert.ok(f, "reported");
+  assert.match(f.message, new RegExp(`docs PR #${docs.number} was merged before code PR #${code.number}`));
+  const row = await handoff(b);
+  assert.match(row.note, /merged before the code PR/);
+  code.state = "CLOSED";
+  code.auto = false;
+  assert.match((await handoff(b)).nextAction, /abandon is closed/);
+  const r = await abandon([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, /already merged into main/);
+  assert.equal(stage(b), "pr:code-merging");
+});
+
+test("status: gh unavailable points at gh; a failed row follows a PR that merged since", async () => {
+  const b = "ghdown";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  const down = (cmd, args, opts) => (cmd === "gh" ? { status: null, error: Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" }) } : gh.exec(cmd, args, opts));
+  const row = (await statusRun([b, "--handoff"], { cwd: fx.clone, exec: down })).result.row;
+  assert.equal(row.waiting.state, "UNKNOWN");
+  assert.equal(row.nextAction, `check gh (installed, gh auth status, network), then /sdlc:land ${b}`);
+
+  code.state = "CLOSED";
+  assert.equal((await land([b])).code, 1);
+  assert.equal(stage(b), "failed");
+  assert.match((await handoff(b)).nextAction, /^reopen code PR/);
+  code.state = "OPEN";
+  code.auto = true;
+  gh.complete(code.number);
+  assert.equal((await handoff(b)).nextAction, `/sdlc:land ${b}`);
+});
+
+test("prNextAction: failing checks, requested changes and review text", () => {
+  const s = { branch: "x" };
+  const w = { kind: "code", number: 7, state: "OPEN", autoMerge: true, mergeable: "MERGEABLE", checks: { pass: 2, fail: 1, pending: 0 } };
+  assert.match(prNextAction(s, w), /^fix the failing checks on code PR #7/);
+  assert.match(prNextAction(s, { ...w, checks: { pass: 0, fail: 0, pending: 0 }, reviewDecision: "CHANGES_REQUESTED" }), /^address the requested changes on code PR #7/);
+  assert.equal(prNextAction(s, { ...w, checks: { pass: 1, fail: 0, pending: 2 }, reviewDecision: "REVIEW_REQUIRED" }), "wait for code PR #7 to merge (auto-merge is on, review required, checks 1✓ 0✗ 2…), then /sdlc:land x");
+  assert.equal(prNextAction(s, { ...w, autoMerge: false, checks: null }), "/sdlc:land x");
+});
+
+test("local mode: rows carry no pr-mode lines", async () => {
+  writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), `docs_repo:\n  path: ${DOCS}\n`);
+  const b = "plainlocal";
+  await prepared(b);
+  const r = await statusRun([b, "--handoff"], { cwd: fx.clone, exec: gh.exec });
+  assert.equal(r.result.row.pr_mode, false);
+  assert.equal(r.result.row.waiting, null);
+  assert.doesNotMatch(r.text, /Landing mode|Landing pull requests|pr:code-merging/);
 });

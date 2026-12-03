@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { loadDocsRepoConfig } from "./config.mjs";
 import { projectContext, runGit } from "./git.mjs";
 import { LOCK_NAME, isStale } from "./lock.mjs";
-import { stageLabel, docsPushedStage, codeNotPushed, unsealedRuns } from "./guards.mjs";
+import { stageLabel, docsPushedStage, codeNotPushed, unsealedRuns, isRepo } from "./guards.mjs";
 import { listStates, stateKey, STAGES, LOCAL_LANDING, PR_LANDING } from "./state.mjs";
 import { prStatus, prView, defaultExec, failFast } from "./pr.mjs";
 
@@ -27,7 +27,9 @@ const resumeAt = (s) => (s.stage === "failed" ? s.failed_at : s.stage);
 const blockKind = (s) => (PR_LANDING.includes(resumeAt(s)) ? null : docsPushedStage(s) ? "certain" : codeNotPushed(s) && s.docs_published ? "likely" : null);
 const isLandAction = (a) => /(^|then )\/sdlc:land (?!cleanup )/.test(a);
 
-const prMode = (s, cfg) => s.landing_mode === "pr" || PR_LANDING.includes(resumeAt(s)) || (cfg.landing?.mode === "pr" && !LOCAL_LANDING.includes(resumeAt(s)) && !["docs-pushed", "code-pushed"].includes(resumeAt(s)));
+const LOCAL_ONLY = [...LOCAL_LANDING, "docs-pushed", "code-pushed", "landed", "cleaned", "abandoned"];
+const prMode = (s, cfg) => s.landing_mode === "pr" || PR_LANDING.includes(resumeAt(s)) || (cfg.landing?.mode === "pr" && !LOCAL_ONLY.includes(resumeAt(s)));
+const REVIEW_TEXT = { APPROVED: "approved", CHANGES_REQUESTED: "changes requested", REVIEW_REQUIRED: "review required" };
 const WAITS_ON = { "pr:code-merging": ["code", "code_pr"], "pr:docs-merging": ["docs", "docs_pr"], "pr:bump-merging": ["bump", "bump_pr"] };
 const PR_KINDS = [["Code PR", "code_pr"], ["Docs PR", "docs_pr"], ["Bump PR", "bump_pr"]];
 
@@ -107,18 +109,28 @@ function nextActionOf(s, { derived, openRuns, errorCurrent }) {
 }
 
 function docsCheckout(mainRoot, cfg, s) {
+  if (!mainRoot || !cfg.path) return null;
   const own = s.worktree && s.docs_path ? join(s.worktree, s.docs_path) : null;
-  if (own && existsSync(own)) return own;
-  return mainRoot && cfg.path ? join(mainRoot, cfg.path) : null;
+  return [join(mainRoot, cfg.worktreesDir, "_integration", cfg.path), own, join(mainRoot, cfg.path)].find((d) => d && isRepo(d)) ?? null;
 }
 
-export function waitingPr(s, { mainRoot, cfg, gh }) {
+export function waitingPr(s, ctx) {
   const [kind, field] = WAITS_ON[resumeAt(s)] ?? [];
-  const ref = kind && s[field];
+  return kind ? viewLandingPr(s, kind, field, ctx) : null;
+}
+
+export function earlyDocsPr(s, ctx) {
+  if (resumeAt(s) !== "pr:code-merging" || !s.docs_pr?.number) return null;
+  const v = viewLandingPr(s, "docs", "docs_pr", ctx);
+  return v?.state === "MERGED" ? v : null;
+}
+
+function viewLandingPr(s, kind, field, { mainRoot, cfg, gh }) {
+  const ref = s[field];
   if (!ref?.number) return null;
   const cwd = kind === "docs" ? docsCheckout(mainRoot, cfg, s) : mainRoot;
   const base = { kind, number: ref.number, url: ref.url ?? null };
-  if (!cwd || !existsSync(cwd)) return { ...base, state: "UNKNOWN", reason: "no checkout to query gh from" };
+  if (!cwd || !existsSync(cwd)) return { ...base, state: "UNKNOWN", reason: `no ${kind === "docs" ? "docs " : ""}checkout to query gh from` };
   try {
     const v = prView(ref.number, { cwd, exec: gh });
     return { ...base, url: v.url ?? base.url, state: v.state, checks: v.checks, reviewDecision: v.reviewDecision, mergeable: v.mergeable, autoMerge: v.autoMerge };
@@ -127,25 +139,30 @@ export function waitingPr(s, { mainRoot, cfg, gh }) {
   }
 }
 
-export function prNextAction(s, w) {
+export function prNextAction(s, w, early = null) {
   const land = `/sdlc:land ${s.branch}`;
+  if (w?.state === "UNKNOWN") return `check gh (installed, gh auth status, network), then ${land}`;
   if (!w || !["OPEN", "CLOSED"].includes(w.state)) return land;
   const label = `${w.kind} PR #${w.number}`;
   if (w.state === "CLOSED") {
+    if (w.kind === "code" && early) return `reopen ${label}, then ${land}; docs PR #${early.number} is already merged, so abandon is closed (or revert that docs merge)`;
     if (w.kind === "code") return `reopen ${label}, then ${land}; or /sdlc:land abandon ${s.branch}`;
     if (w.kind === "docs") return `reopen ${label} or open a new docs PR for ${s.branch}, then ${land}`;
     return land;
   }
-  if (w.kind !== "bump" && w.mergeable === "CONFLICTING") return `resolve the conflicts in ${label}, then ${land}`;
+  if (w.kind === "bump") return land;
+  if (w.mergeable === "CONFLICTING") return `resolve the conflicts in ${label}, then ${land}`;
   if (!w.autoMerge) return land;
+  if (w.checks?.fail) return `fix the failing checks on ${label} (it merges automatically afterwards), then ${land}`;
+  if (w.reviewDecision === "CHANGES_REQUESTED") return `address the requested changes on ${label} (it merges automatically afterwards), then ${land}`;
   return `wait for ${label} to merge (${waitText(w)}), then ${land}`;
 }
 
 function waitText(w) {
   const c = w.checks;
-  const parts = [w.reviewDecision ? `review ${w.reviewDecision.toLowerCase().replace(/_/g, " ")}` : null];
+  const parts = [w.autoMerge ? "auto-merge is on" : "auto-merge is off", REVIEW_TEXT[w.reviewDecision] ?? null];
   if (c && (c.pass || c.fail || c.pending)) parts.push(`checks ${c.pass}✓ ${c.fail}✗ ${c.pending}…`);
-  return parts.filter(Boolean).join(", ") || "auto-merge is on";
+  return parts.filter(Boolean).join(", ");
 }
 
 function inRemoteBase(mainRoot, cfg, branch) {
@@ -181,13 +198,16 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
       const openRuns = openRunsOf(s);
       const errorCurrent = currentError(s);
       const waiting = resumeAt(s) in WAITS_ON ? waitingPr(s, { mainRoot, cfg, gh }) : null;
-      const proposed = !openRuns.length && !errorCurrent && s.stage in WAITS_ON ? prNextAction(s, waiting) : nextActionOf(s, { derived, openRuns, errorCurrent });
+      const early = waiting && waiting.state !== "UNKNOWN" ? earlyDocsPr(s, { mainRoot, cfg, gh }) : null;
+      const liveOverFailure = s.stage === "failed" && (waiting?.state === "MERGED" || (waiting?.state === "OPEN" && waiting.autoMerge));
+      const proposed = !openRuns.length && (resumeAt(s) in WAITS_ON) && (liveOverFailure || (!errorCurrent && s.stage in WAITS_ON))
+        ? prNextAction(s, waiting, early) : nextActionOf(s, { derived, openRuns, errorCurrent });
       const blocks = blocker && blocker.branch !== s.branch && (!kind || blockedBy === "certain");
       const blocked = Boolean(blocks && isLandAction(proposed));
       const finish = `finish /sdlc:land ${blocker?.branch} first`;
       return {
         ...s, pr, pr_ref, waiting, pr_mode: inPrMode, pr_mismatch: mismatch ? (mismatch.url ?? `#${mismatch.number}`) : null, derived,
-        note: kind ? BLOCKING_NOTE[kind] : null, openRuns, last_error_current: errorCurrent,
+        note: kind ? BLOCKING_NOTE[kind] : early ? `docs PR #${early.number} merged before the code PR: docs on the docs main branch describe unmerged code` : null, openRuns, last_error_current: errorCurrent,
         lock: lock && (lock.corrupt || lock.branch === s.branch) ? lock : null,
         docsAhead: docsAheadOf(cfg, s),
         nextAction: !blocked ? proposed : blockedBy === "likely" ? `likely blocked: ${finish}` : finish,
@@ -215,7 +235,7 @@ export function renderStatus(rows) {
 
 function stageLine(row) {
   const at = resumeAt(row);
-  const line = row.landing_mode === "pr" || PR_LANDING.includes(at) ? PR_LINE : MAIN_LINE;
+  const line = row.pr_mode ? PR_LINE : MAIN_LINE;
   return line.map((s) => (s === at ? `**[${s}]**` : s)).join(" → ");
 }
 

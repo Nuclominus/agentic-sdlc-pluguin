@@ -45,7 +45,9 @@ the handoff's next step names it.
    the handoff's `If you insist:` command only when the user insists.
 3. Otherwise ask the user to confirm landing. Do not run `land` (or the `mark` below) without a yes.
    In PR landing mode (see below) say what the yes does: it pushes the feature branches, opens the
-   docs PR and turns on auto-merge for the code PR; GitHub merges it once review and checks pass.
+   docs PR and merges the code PR, at once if GitHub allows it, otherwise through auto-merge once
+   the required reviews and checks pass. Without branch protection nothing waits for review, and
+   all three PRs may merge in this one call.
 4. If the stage is `docs-committed` or `pr-open`, first run
    `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> awaiting-decision --json`; `land`
    accepts only `awaiting-decision` and the landing stages. If `mark` exits non-zero, show its
@@ -69,11 +71,14 @@ docs submodule at the docs main tip. The stages are `pr:code-merging`, `pr:docs-
 - On a branch already at a `pr:*` stage, the confirmation in step 3 covers continuing the land.
   When the handoff's next step reads `wait for … PR #<n> to merge …`, show it and stop: running
   `land` now only reports the same wait.
-- `--docs-only` is refused in this mode. `--accept-docs-rewrite` is accepted only when the handoff's
-  next step names it (the docs branch was rewritten after a closed docs PR); `land` then lists the
-  docs commits the rewrite dropped, which you show verbatim.
-- `abandon` works only while the code PR is not merged (`pr:code-merging`); it turns off auto-merge
-  and closes the docs PR. From `pr:docs-merging` on, only `land` continues.
+- `--docs-only` is refused in this mode. `--accept-docs-rewrite` is for when the handoff's next step
+  names it (the docs branch was rewritten after a closed docs PR). Show that next step in full and
+  ask a separate yes ("accept the rewritten docs branch? land then follows it, and commits it no
+  longer has are dropped") before adding the flag. `land` then lists the dropped docs commits, which
+  you show verbatim.
+- `abandon` works only while the code PR is not merged (`pr:code-merging`) and the docs PR is not
+  merged either; it turns off auto-merge and closes the docs PR, and leaves the code PR open with a
+  warning. From `pr:docs-merging` on, only `land` continues.
 - `gh` must be installed and authenticated; `/sdlc:doctor` checks it (`gh-auth`).
 
 ## Abandon and cleanup

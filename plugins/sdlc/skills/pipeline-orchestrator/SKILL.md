@@ -2160,8 +2160,9 @@ cleanup removes this worktree. Skipped under `--dry-run`.
    failing tests, or security findings were left unremediated, name each one in the question and
    offer **Later** first. When the handoff's `## Where it stands` has a `Landing mode: pr` line
    (ADR-0048), ask "Start landing `<branch>` through pull requests now?" instead and say that
-   **Land now** turns on auto-merge for the code PR, which GitHub merges once review and checks
-   pass. **Later** → print the handoff's next-step command.
+   **Land now** merges the code PR at once if GitHub allows it, otherwise through auto-merge once
+   the required reviews and checks pass; without branch protection nothing waits for review.
+   **Later** → print the handoff's next-step command.
    **Land now** → take the main root: the first `worktree ` line of `git worktree list --porcelain`
    (run it alone and read that line). Then run `land` and the handoff each in its own subshell with
    that root as the cwd, so neither depends on this worktree, which `land`'s cleanup deletes.

@@ -7,7 +7,7 @@ import { runGit, projectContext, isDirIgnored, gitVersion as realGitVersion } fr
 import { loadDocsRepoConfig, overlapsPlans } from "./config.mjs";
 import { listStates, PR_LANDING } from "./state.mjs";
 import { defaultExec, failFast } from "./pr.mjs";
-import { waitingPr, prNextAction } from "./status.mjs";
+import { waitingPr, earlyDocsPr, prNextAction } from "./status.mjs";
 import { LOCK_NAME, defaultPidAlive, isStale, releaseStaleLock as releaseStale } from "./lock.mjs";
 import { isRepo, docsRepoFor, stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
 import { legacyRunLayout, MIGRATE_CLI } from "./migrate-runs.mjs";
@@ -20,6 +20,7 @@ const OVERLAP = "overlaps docs/plans";
 const LAND_CLI = `node "${fileURLToPath(new URL("./cli.mjs", import.meta.url))}"`;
 const CLI = `${LAND_CLI} doctor`;
 
+const CODE_MERGED = ["pr:docs-merging", "pr:bump-merging"];
 const finding = (id, level, message, fix = null) => ({ id, level, message, fix });
 const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
@@ -163,7 +164,7 @@ function inspect(cwd, { gitVersion = realGitVersion, exec = defaultExec } = {}) 
     }
     const liveHolder = h && !h.corrupt && !isStale(h) ? h.branch : null;
     for (const s of listStates(ctx.commonDir)) {
-      if (!s.corrupt && s.branch !== liveHolder && !PR_LANDING.includes(s.stage === "failed" ? s.failed_at : s.stage) && (docsPushedStage(s) || (cfg.enabled && codeNotPushed(s) && docsOnMainLocally(ctx, cfg, s)))) {
+      if (!s.corrupt && s.branch !== liveHolder && !CODE_MERGED.includes(s.stage === "failed" ? s.failed_at : s.stage) && (docsPushedStage(s) || (cfg.enabled && codeNotPushed(s) && docsOnMainLocally(ctx, cfg, s)))) {
         findings.push(finding("docs-without-code", "error", `${s.branch} has its docs on the docs main branch but its code is not landed (stage ${stageLabel(s)})`, `land ${s.branch}`));
       }
       if (s.corrupt) findings.push(finding("corrupt-state", "warn", `corrupt land state file ${s.file}: ${s.error}`));
@@ -196,10 +197,15 @@ function prModeFindings(ctx, cfg, gh) {
   if (auth.level !== "ok") return [auth];
   const out = [auth];
   for (const s of listStates(ctx.commonDir)) {
-    if (s.corrupt || !PR_LANDING.includes(s.stage)) continue;
+    const at = s.stage === "failed" ? s.failed_at : s.stage;
+    if (s.corrupt || !PR_LANDING.includes(at)) continue;
     const w = waitingPr(s, { mainRoot: ctx.mainRoot, cfg, gh });
+    const early = earlyDocsPr(s, { mainRoot: ctx.mainRoot, cfg, gh });
+    if (early) {
+      out.push(finding("docs-without-code", "error", `${s.branch}: docs PR #${early.number} was merged before code PR #${s.code_pr?.number}; the docs main branch describes code that is not landed`, `get code PR #${s.code_pr?.number} merged, then land ${s.branch}; or revert the docs merge in the docs repo`));
+    }
     if (w?.state === "CLOSED") {
-      out.push(finding("landing-pr-closed", "warn", `${s.branch} is at ${s.stage}, but its ${w.kind} PR #${w.number} was closed without merging`, prNextAction(s, w)));
+      out.push(finding("landing-pr-closed", "warn", `${s.branch} is at ${stageLabel(s)}, but its ${w.kind} PR #${w.number} was closed without merging`, prNextAction(s, w, early)));
     }
   }
   return out;
