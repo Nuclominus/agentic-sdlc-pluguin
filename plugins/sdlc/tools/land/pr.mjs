@@ -71,7 +71,7 @@ export class GhFailed extends Error {
 }
 
 const GH_ENV = { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" };
-const VIEW_FIELDS = "number,state,url,headRefName,headRefOid,baseRefName,mergeCommit,autoMergeRequest,mergeable,reviewDecision,statusCheckRollup";
+const VIEW_FIELDS = "number,state,url,headRefName,headRefOid,baseRefName,isCrossRepository,mergeCommit,autoMergeRequest,mergeable,reviewDecision,statusCheckRollup";
 
 function gh(op, exec, args, cwd) {
   let r;
@@ -103,7 +103,7 @@ export function prView(ref, { cwd, exec = defaultExec }) {
   }
   return {
     state: ["OPEN", "MERGED", "CLOSED"].includes(j?.state) ? j.state : "UNKNOWN",
-    number: j?.number, url: j?.url, head: j?.headRefName, headOid: j?.headRefOid ?? null, base: j?.baseRefName,
+    number: j?.number, url: j?.url, head: j?.headRefName, headOid: j?.headRefOid ?? null, base: j?.baseRefName, crossRepo: j?.isCrossRepository !== false,
     mergeCommit: j?.mergeCommit?.oid ?? null, autoMerge: Boolean(j?.autoMergeRequest),
     mergeable: j?.mergeable ?? "UNKNOWN", reviewDecision: j?.reviewDecision || undefined,
     checks: tally(j?.statusCheckRollup),

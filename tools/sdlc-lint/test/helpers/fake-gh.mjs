@@ -88,7 +88,7 @@ export function fakeGh() {
       if (!pr) return no(`no pull requests found for branch "${ref}"`);
       return ok(JSON.stringify({
         number: pr.number, state: pr.state, url: pr.url, headRefName: pr.head, baseRefName: pr.base,
-        headRefOid: pr.headOid ?? headOf(pr),
+        headRefOid: pr.headOid ?? headOf(pr), isCrossRepository: pr.cross === true,
         mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null, autoMergeRequest: pr.auto ? {} : null,
         mergeable: pr.mergeable ?? "MERGEABLE", reviewDecision: "", statusCheckRollup: [],
       }));

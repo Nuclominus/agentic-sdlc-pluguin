@@ -20,6 +20,9 @@ function git(step, args, cwd) {
   return r.stdout;
 }
 
+// Only a same-repository PR from our own head into the expected base may be adopted and merged.
+const ours = (v, head, base) => ["OPEN", "MERGED", "CLOSED"].includes(v.state) && !v.crossRepo && v.head === head && v.base === base;
+
 function checksText(v) {
   const c = v.checks;
   const parts = [];
@@ -127,7 +130,8 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     if (!state.docs_branch_pushed) save({ docs_branch_pushed: true });
     const pushed = git("docs-branch-push", ["rev-parse", I.ref], I.docs);
     const existing = view(branch, I.docs);
-    if (existing.state === "OPEN" || (existing.state === "MERGED" && headCarries(I.docs, cfg.remote, existing.headOid, pushed))) {
+    const mine = ours(existing, branch, cfg.mainBranch);
+    if (mine && (existing.state === "OPEN" || (existing.state === "MERGED" && headCarries(I.docs, cfg.remote, existing.headOid, pushed)))) {
       step(`docs PR #${existing.number} carries docs branch ${branch} (${ahead} commit(s))`);
       return prOf(existing);
     }
@@ -146,8 +150,11 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     }
     if (code.state === "CLOSED") throw new Refusal(`pull request #${code.number} for ${branch} is closed; reopen it or open a new one, then ${again}`);
     if (code.state !== "OPEN" && code.state !== "MERGED") throw new Refusal(`cannot read the state of the pull request for ${branch}`);
-    if (code.base && code.base !== cfg.baseBranch) {
+    if (code.base !== cfg.baseBranch) {
       throw new Refusal(`pull request #${code.number} for ${branch} targets ${code.base}, not ${cfg.baseBranch}; retarget it, then ${again}`);
+    }
+    if (!ours(code, branch, cfg.baseBranch)) {
+      throw new Refusal(`pull request #${code.number} for ${branch} does not come from ${branch} in this repository (a fork or another head); open one from ${branch}, then ${again}`);
     }
     if (code.state === "MERGED") {
       const tip = git("integration", ["rev-parse", `refs/heads/${branch}`], codeCwd);
@@ -173,7 +180,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     git("bump-push", ["push", "--no-recurse-submodules", "--force", cfg.remote, `HEAD:refs/heads/${head}`], I.int);
     resetCode(I);
     const existing = view(head, codeCwd);
-    if (existing.state === "OPEN") {
+    if (existing.state === "OPEN" && ours(existing, head, cfg.baseBranch)) {
       step(`pushed the gitlink bump to ${short(tip)} onto bump PR #${existing.number}`);
       return { ...prOf(existing), head };
     }
@@ -232,8 +239,8 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     fetchDocs(I);
     const tip = docsTip();
     const newer = view(branch, I.docs);
-    if (newer.number !== state.docs_pr.number &&
-        (newer.state === "OPEN" || (newer.state === "MERGED" && headCarries(I.docs, cfg.remote, newer.headOid, tip)))) {
+    if (newer.number !== state.docs_pr.number && ours(newer, branch, cfg.mainBranch) &&
+        ((newer.state === "OPEN" && newer.headOid === tip) || (newer.state === "MERGED" && headCarries(I.docs, cfg.remote, newer.headOid, tip)))) {
       save({ docs_pr: prOf(newer) });
       step(`${label} was closed; following docs PR #${newer.number} for ${branch} instead`);
       return true;

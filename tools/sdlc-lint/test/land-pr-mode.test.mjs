@@ -356,3 +356,16 @@ test("a closed docs PR is replaced by a newer docs PR for the same branch", asyn
   assert.equal(readState(common(), b).docs_pr.number, fresh.number);
   assert.equal(r.result.stage, "cleaned");
 });
+
+test("a fork PR with the same branch name is never adopted or merged", async () => {
+  const b = "forked";
+  await prepared(b);
+  const fork = codePr(b);
+  fork.cross = true;
+  const r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, /does not come from forked in this repository/);
+  assert.equal(fork.auto, false);
+  assert.equal(fork.state, "OPEN");
+  assert.equal(stage(b), "awaiting-decision");
+});
