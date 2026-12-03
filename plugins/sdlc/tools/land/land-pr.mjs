@@ -186,7 +186,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     }
     if (v.state !== "MERGED") throw new StepFailed("code-pr", `cannot read the state of ${label}`);
     fetchCode(I);
-    save({ code_merge_commit: v.mergeCommit });
+    save({ code_merge_commit: v.mergeCommit, code_merged_head: v.headOid });
     step(`${label} is merged into ${cfg.baseBranch} (${short(v.mergeCommit)})`);
     persist(state.docs_pr ? "pr:docs-merging" : "landed");
     return true;
@@ -203,7 +203,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     if (v.state !== "MERGED") throw new StepFailed("docs-pr", `cannot read the state of ${label}`);
     fetchDocs(I);
     const docsMerge = v.mergeCommit ?? git("docs-pr", ["rev-parse", I.docsMain], I.docs);
-    save({ docs_merge_commit: docsMerge });
+    save({ docs_merge_commit: docsMerge, docs_merged_head: v.headOid });
     step(`${label} is merged into ${cfg.mainBranch} (${short(docsMerge)})`);
     if (covered(docsMerge)) {
       step(`${I.base} already points ${cfg.path} at or past ${short(docsMerge)}; no bump needed`);

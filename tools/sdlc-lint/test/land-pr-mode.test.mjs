@@ -205,3 +205,18 @@ test("--docs-only is refused in pr mode", async () => {
 function spawnPush(dir) {
   return spawnSync("git", ["push", "origin", "HEAD:main"], { cwd: dir, env: { ...process.env, FAKE_GH_MERGE: "1" } }).status;
 }
+
+test("cleanup keeps a squash-merged branch that gained commits after the merge", async () => {
+  prMode("  merge_method: squash\n");
+  const b = "late";
+  const p = await prepared(b, { docs: false });
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  gh.complete(code.number);
+  fx.git(p.wt, "commit", "--allow-empty", "-m", "feat: after the merge");
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "landed");
+  assert.match(r.result.warnings.join("\n"), /cleanup refused: .*not merged/);
+  assert.equal(existsSync(p.wt), true);
+});

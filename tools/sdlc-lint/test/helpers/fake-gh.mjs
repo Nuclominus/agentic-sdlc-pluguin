@@ -46,7 +46,13 @@ export function fakeGh() {
   const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
   const no = (stderr) => ({ status: 1, stdout: "", stderr });
 
+  const headOf = (pr) => {
+    const r = spawnSync("git", ["--git-dir", pr.repo, "rev-parse", "-q", "--verify", `refs/heads/${pr.head}`], { encoding: "utf8" });
+    return r.status === 0 ? r.stdout.trim() : null;
+  };
+
   function merge(pr) {
+    pr.headOid = headOf(pr);
     const work = mkdtempSync(join(tmpdir(), "fake-gh-"));
     try {
       git(work, ["clone", "-q", "--no-recurse-submodules", pr.repo, "w"]);
@@ -82,6 +88,7 @@ export function fakeGh() {
       if (!pr) return no(`no pull requests found for branch "${ref}"`);
       return ok(JSON.stringify({
         number: pr.number, state: pr.state, url: pr.url, headRefName: pr.head, baseRefName: pr.base,
+        headRefOid: pr.headOid ?? headOf(pr),
         mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null, autoMergeRequest: pr.auto ? {} : null,
         mergeable: pr.mergeable ?? "MERGEABLE", reviewDecision: "", statusCheckRollup: [],
       }));
