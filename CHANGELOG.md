@@ -4,6 +4,37 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+`sdlc` `3.5.0` → `3.6.0` (minor: the run archive publishes the whole run directory, and
+`migrate-runs` empties the legacy directory and keeps its links working, from #307.)
+
+### Changed
+
+- **The run archive publishes the whole run directory** (sdlc, ADR-0047; #307). `land archive` now
+  copies every regular file of a run at any depth and of any type: HTML reports, screenshots and
+  test evidence, not only the top-level `*.md` and `*.json`.
+  - Dot paths (`.checkpoint/`, `.DS_Store`) stay out. Symlinks are never followed and each gets a
+    warning.
+  - A file over the new `runs_archive_max_file_mb` (default `10`, `0` = no limit) stays out with
+    a warning. `run.md` and `_telemetry.json` are never held back.
+  - An interim run keeps what the archive leaves out under `.git/sdlc/runs-kept/…` (oversized
+    files, dot paths, symlinks), so draining it deletes nothing.
+  - The archive never deletes a file, and a re-archive picks up files added later.
+  - The generated `run.md` lists the run's artifacts: top-level files as links, each
+    subdirectory as one line with its file count.
+- **`migrate-runs` leaves no legacy directory behind and keeps its links working** (sdlc,
+  ADR-0047; #307). The rest of the source directory (`_index.md`, `_briefs/`, logs, an unfolded
+  journal as `_journal-legacy.md`) moves beside the archive. In the same commit, links into the
+  source are rewritten in every tracked `.md` of the docs repo:
+  - wikilinks, vault-root and partial-path;
+  - markdown and reference links;
+  - HTML `src`/`href`;
+  - vault paths in inline code.
+
+  Tracked symlinks that move or point into the source are retargeted. Fenced code, basename
+  wikilinks and `docs/plans/…` paths are left alone. The dry run and `/sdlc:doctor` list the
+  rewrites per file, dead links as `unresolved`, a `hint` for each note that describes the legacy
+  layout, and code-repo files that still name it (never changed).
+
 ## [4.5.0] — 2026-12-02
 
 `sdlc` `3.4.1` → `3.5.0`, `android-foundation` `3.4.0` → `3.5.0` (minor: the `goal` orchestration
