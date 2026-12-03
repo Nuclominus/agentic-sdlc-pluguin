@@ -8,7 +8,7 @@ import { acquireLock } from "./lock.mjs";
 import { Refusal, LockBusy } from "./errors.mjs";
 import { StepFailed, integrationOf, prepareDocsIntegration } from "./landing-steps.mjs";
 import { ARCHIVE_WAIT_SEC, RUN_RECORD, ISO_DATE, SLUG_SAFE, commitAndPush, ensureJournal, guardPath, hiddenPath, ignoreRules, load, renderRunMd, safeReset } from "./archive.mjs";
-import { pathMapper, rewriteLinks } from "./links.mjs";
+import { existsIn, pathMapper, rewriteLinks } from "./links.mjs";
 
 const JOURNAL = "_journal.md";
 const ENTRY = /^## (\d{4}-\d{2}-\d{2}) (?:·|-) (\S+)\s*$/;
@@ -265,6 +265,36 @@ function relocate(reader, cfg, source, paths) {
   return out;
 }
 
+// A partial wikilink starts at any directory under the source (`[[add-billing/01-analysis]]`, `[[assets/flow.txt]]`), so the source name alone misses it.
+function needles(tree, source) {
+  const out = new Set([posix.basename(source)]);
+  for (const f of tree) {
+    if (!f.path.startsWith(`${source}/`)) continue;
+    const segs = f.path.slice(source.length + 1).split("/").slice(0, -1);
+    for (const d of segs) out.add(`${d}/`);
+  }
+  return [...out].sort();
+}
+
+// A deep stand-in root keeps a target that climbs out of the docs repo exact.
+const ROOT = `/${Array(64).fill("r").join("/")}`;
+
+function retarget(reader, links, map, oldFiles) {
+  const out = [];
+  for (const [path, text] of reader.readMany([...links].sort())) {
+    if (text === null || !text || text.startsWith("/")) continue;
+    const old = posix.normalize(posix.join(posix.dirname(path), text)).replace(/\/+$/, "");
+    const outside = old === ".." || old.startsWith("../");
+    if (!outside && !existsIn(oldFiles, old)) continue;
+    const at = map(path) ?? path;
+    const to = outside ? old : (map(old) ?? old);
+    if (at === path && to === old) continue;
+    const next = posix.relative(posix.join(ROOT, posix.dirname(at)), posix.join(ROOT, to)) || ".";
+    if (next !== text.replace(/\/+$/, "")) out.push({ path: at, from: text, to: next });
+  }
+  return out;
+}
+
 // Plans every link rewrite from the pre-migration tree, so a dry run and --apply print the same plan.
 function planLinks(reader, cfg, source, plan) {
   const entries = [
@@ -278,8 +308,7 @@ function planLinks(reader, cfg, source, plan) {
   const links = new Set(tree.filter((f) => f.mode === "120000").map((f) => f.path));
   const candidates = new Set([
     ...tree.filter((f) => f.path.startsWith(`${source}/`) && f.path.endsWith(".md")).map((f) => f.path),
-    // A partial wikilink starts at any moved dir (`[[add-billing/01-requirements]]`), so the source name alone misses it.
-    ...reader.grep([...new Set([posix.basename(source), ...entries.map((e) => `${posix.basename(e.from)}/`)])]),
+    ...reader.grep(needles(tree, source)),
   ].filter((f) => !links.has(f)));
   // Generated in this commit: the legacy copy's rewritten text must never land on top of them.
   const generated = new Set([
@@ -304,11 +333,11 @@ function planLinks(reader, cfg, source, plan) {
     if (!inRun && (r.layout || plan.relocations.some((x) => x.to === to))) hints.push(to);
     if (r.rewritten) files.push({ from: file, path: to, rewritten: r.rewritten, text: r.text });
   }
-  return { files, unresolved, hints: [...new Set(hints)].sort(), undecodable };
+  return { files, unresolved, hints: [...new Set(hints)].sort(), undecodable, symlinks: retarget(reader, links, map, oldFiles) };
 }
 
 const publicMove = ({ telemetry, note, artifacts, ...m }) => m;
-const publicLinks = (l) => ({ files: l.files.map(({ path, rewritten }) => ({ path, rewritten })), unresolved: l.unresolved, hints: l.hints, undecodable: l.undecodable });
+const publicLinks = (l) => ({ files: l.files.map(({ path, rewritten }) => ({ path, rewritten })), unresolved: l.unresolved, hints: l.hints, undecodable: l.undecodable, symlinks: l.symlinks });
 
 function codeRefs(ctx, cfg, source) {
   const r = runGit(["grep", "-c", "-I", "-F", "-e", `${cfg.path}/${source}`, "--", ".", ":(exclude)docs/plans"], { cwd: ctx.mainRoot });
@@ -450,7 +479,7 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
   const source = from !== null ? docsDir(from, cfg, "--from") : detect(ctx, cfg);
   const result = {
     apply, source, docs_path: cfg.path, archive: cfg.runsArchive, noop: source === null,
-    moves: [], skipped: [], leftovers: [], relocations: [], links: { files: [], unresolved: [], hints: [], undecodable: [] }, code_refs: [], journal: null, unpublished: [],
+    moves: [], skipped: [], leftovers: [], relocations: [], links: { files: [], unresolved: [], hints: [], undecodable: [], symlinks: [] }, code_refs: [], journal: null, unpublished: [],
     commit: null, pushed: false, code_repo: { action: "none" }, code_commit: null,
     worktrees: { replace: [], replaced: [], skipped: [], failed: [] }, errors: [], warnings,
   };
@@ -519,6 +548,13 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
       if (plan.journal?.action === "remove") {
         rmSync(contained(I.docs, plan.journal.path), { force: true });
         paths.push(plan.journal.path);
+      }
+      for (const x of links.symlinks) {
+        const file = contained(I.docs, x.path);
+        if (!isLink(file)) continue;
+        unlinkSync(file);
+        symlinkSync(x.to, file);
+        paths.push(x.path);
       }
       for (const f of links.files) {
         const file = contained(I.docs, f.path);
@@ -593,6 +629,7 @@ export function describe(r) {
   if (nLinks) lines.push(`rewrite ${nLinks} link${nLinks === 1 ? "" : "s"} in ${r.links.files.length} file${r.links.files.length === 1 ? "" : "s"} to the new paths`);
   for (const f of r.links.files) lines.push(`  ${f.path}: ${f.rewritten}`);
   for (const u of r.links.unresolved) lines.push(`unresolved: ${u.path} -> ${u.target} (no such file after the migration; left as written)`);
+  for (const x of r.links.symlinks) lines.push(`retarget symlink ${x.path}: ${x.from} -> ${x.to}`);
   for (const p of r.links.undecodable) lines.push(`skip ${p}: not valid UTF-8, so its links were not rewritten; check them by hand`);
   for (const h of r.links.hints) lines.push(`hint: ${h} describes the legacy ${r.source} layout; update its prose by hand (ADR-0044 D34: the run list is the Dataview note in the journal)`);
   for (const c of r.code_refs) lines.push(`code repo: ${c.path} names ${r.docs_path}/${r.source} on ${c.count} line${c.count === 1 ? "" : "s"}; not changed`);

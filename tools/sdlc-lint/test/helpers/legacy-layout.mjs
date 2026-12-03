@@ -49,6 +49,9 @@ export function publishLegacyRuns(fx, runs, date = "2026-09-12T08:00:00Z") {
     if (typeof spec === "string") {
       mkdirSync(join(seed, rel, ".."), { recursive: true });
       writeFileSync(join(seed, rel), spec);
+    } else if (typeof spec?.symlink === "string") {
+      mkdirSync(join(seed, rel, ".."), { recursive: true });
+      symlinkSync(spec.symlink, join(seed, rel));
     } else {
       mkdirSync(join(seed, rel), { recursive: true });
       writeRun(join(seed, rel), spec);

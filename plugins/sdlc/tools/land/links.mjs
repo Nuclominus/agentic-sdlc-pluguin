@@ -11,7 +11,7 @@ export function pathMapper(entries) {
 }
 
 const dirsOf = new WeakMap();
-function existsIn(files, p) {
+export function existsIn(files, p) {
   if (files.has(p)) return true;
   let dirs = dirsOf.get(files);
   if (!dirs) {

@@ -42,7 +42,8 @@ problems:
   outside the run reaches the shared remote.
 - An interim run's copy is deleted once it is archived, so what the archive leaves out of it must
   go somewhere: its dot paths (except `.checkpoint/` and `.DS_Store`) and its symlinks, kept as
-  symlinks, go under `runs-kept` with a warning.
+  symlinks, go under `runs-kept` with a warning. A relative link that leaves the run is kept
+  absolute, so it still resolves from there.
 - Per-file size cap `runs_archive_max_file_mb`: a top-level `.sdlc/sdlc.local.yaml` key, beside
   `runs_archive`. The default is 10 and `0` means no limit. An invalid value warns and falls back
   to 10, without disabling docs_repo. A larger file stays out with a warning. An interim run keeps
@@ -70,8 +71,8 @@ problems:
   - vault-root wikilinks, keeping `|alias`, `#heading`, `^block`, the `!` of an embed and a
     table-escaped `\|`, and partial-path wikilinks that Obsidian resolves by their trailing
     segments (rewritten to the same number of segments). A note is scanned when it names the
-    source directory or any moved directory followed by `/`, because Obsidian's shortest-path
-    form starts at the run (a wikilink to `add-billing/01-analysis`) and never names the source;
+    source directory or any directory under it followed by `/`, because such a link may start
+    at the run or below it (a wikilink to `add-billing/01-analysis`) and never name the source;
   - markdown links, reference-style link definitions and HTML `src`/`href`, with relative ones
     recomputed from the file's new place, keeping a trailing `/`, an `#anchor` and the original
     percent-encoding (brackets in file names included);
@@ -89,6 +90,9 @@ problems:
   left as written and reported as `unresolved`. Rewriting it would only swap one dead link for
   another. A file under the source that does not move (a run archive inside it) still resolves,
   so a link to it is left alone and not reported.
+- A tracked symlink that moves, or that points into the source, is retargeted to the same file at
+  its new place, since the archive may sit at another depth. An absolute or dangling symlink is
+  left alone.
 - The dry run and `/sdlc:doctor` print:
   - the relocations;
   - the rewrites per file;

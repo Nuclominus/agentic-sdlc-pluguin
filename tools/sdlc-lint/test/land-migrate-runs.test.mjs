@@ -240,6 +240,30 @@ test("the dry run prints the relocations, the link rewrites, the dead links, the
   assert.doesNotMatch(r.text, /^leave /m);
 });
 
+test("--apply retargets a tracked symlink that leaves its run or points into the legacy dir; one inside its run stays as it is", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  publishLegacyRuns(fx, {
+    ...NOTES,
+    "pipeline/add-billing/brief": { symlink: "../_briefs/next-idea.md" },
+    "pipeline/add-billing/latest": { symlink: "assets/flow.txt" },
+    "modules/flow": { symlink: "../pipeline/add-billing/assets/flow.txt" },
+  });
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/brief"), "../../_briefs/next-idea.md");
+  assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/latest"), "assets/flow.txt");
+  assert.equal(onMain("modules/flow"), "../sdlc/runs/2026-10-05-add-billing/assets/flow.txt");
+  assert.deepEqual(r.result.links.symlinks.map((x) => x.path).sort(), ["modules/flow", "sdlc/runs/2026-10-05-add-billing/brief"]);
+});
+
+test("a partial wikilink that starts below a run is scanned, so an ambiguous one is reported", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  publishLegacyRuns(fx, { "pipeline/fix-crash/assets/flow.txt": "flow too\n", "modules/flow.md": "Flow: ![[assets/flow.txt]].\n" });
+  const r = await migrate(["--dry-run"]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.result.links.unresolved.some((u) => u.path === "modules/flow.md" && u.target === "assets/flow.txt"), r.text);
+});
+
 test("a migrated run.md lists the run's artifacts; .checkpoint stays out of the list", async () => {
   seedLegacyLayout(fx, VAULT, { worktrees: false });
   const r = await migrate(["--apply"]);

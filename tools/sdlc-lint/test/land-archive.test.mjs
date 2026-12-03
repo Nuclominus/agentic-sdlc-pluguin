@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, writeFileSync, mkdirSync, readFileSync, mkdtempSync, readdirSync, chmodSync, rmSync, utimesSync, symlinkSync, readlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -392,11 +392,13 @@ test("an interim run's dot paths and symlinks are kept under runs-kept, never de
   writeFileSync(join(dir, ".DS_Store"), "junk");
   symlinkSync(join(fx.root, "nowhere"), join(dir, "evidence"));
   stashRun(common(), b, "dotk", dir);
+  symlinkSync(join("..", "..", "..", "..", "outside"), join(interim(b, "dotk"), "rel"));
   const r = await archive([], fx.clone);
   assert.equal(r.code, 0, r.text);
   const kept = join(common(), "sdlc", "runs-kept", stateKey(b), "dotk");
   assert.equal(readFileSync(join(kept, ".playwright", "trace.zip"), "utf8"), "trace");
   assert.equal(readlinkSync(join(kept, "evidence")), join(fx.root, "nowhere"), "the symlink is kept as a symlink, never followed");
+  assert.equal(readlinkSync(join(kept, "rel")), resolve(interim(b, "dotk"), "../../../../outside"), "a relative link that leaves the run is kept absolute");
   assert.equal(existsSync(join(kept, ".DS_Store")), false);
   assert.equal(existsSync(join(kept, ".checkpoint")), false);
   assert.equal(existsSync(interim(b, "dotk")), false);

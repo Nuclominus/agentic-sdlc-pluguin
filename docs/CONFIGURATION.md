@@ -284,8 +284,9 @@ Run archive (`archive [<slug>] [--wait <sec>] [--quick]`, `/sdlc:land archive`):
   with a generated `run.md`, committed straight onto the docs `main_branch` and pushed (ADR-0047).
   A path with a segment starting with `.` (`.checkpoint/`, `.DS_Store`) is left out; a symlink is
   never followed or copied, and each one gets a warning. An interim run keeps its dot paths
-  (except `.checkpoint/` and `.DS_Store`) and its symlinks, as symlinks, under
-  `.git/sdlc/runs-kept/…`, so dropping the interim copy deletes none of them. A file larger than
+  (except `.checkpoint/` and `.DS_Store`) and its symlinks, as symlinks (a relative one that
+  leaves the run made absolute), under `.git/sdlc/runs-kept/…`, so dropping the interim copy
+  deletes none of them. A file larger than
   `runs_archive_max_file_mb` is left out with a warning (an interim run keeps it under
   `.git/sdlc/runs-kept/…`, like an ignored file); `run.md` and `_telemetry.json` are never held
   back for size. The archive only adds and updates files, never deletes one. `run.md` lists the
@@ -385,7 +386,7 @@ Legacy layout migration (`migrate-runs [--from <dir>] [--dry-run | --apply]`):
 - In the same commit, links into the source directory are rewritten in every tracked `.md` of the
   docs repo, the moved files included: vault-root wikilinks (with `|alias`, `#heading`, `^block`,
   `![[…]]`) and partial-path wikilinks that Obsidian resolves by their trailing segments (also
-  one that starts at a run's own directory, `[[<slug>/01-analysis]]`); markdown
+  one that starts at a directory under the source, `[[<slug>/01-analysis]]`, `[[assets/flow.png]]`); markdown
   links, reference-style link definitions and HTML `src`/`href` attributes (relative ones
   recomputed from the file's new place, keeping a trailing `/`, an `#anchor` and the original
   percent-encoding, brackets in file names included); and vault paths in inline code (also behind
@@ -393,7 +394,9 @@ Legacy layout migration (`migrate-runs [--from <dir>] [--dry-run | --apply]`):
   basename wikilinks and `docs/plans/…` paths are left alone. A link to a file that does not exist
   after the migration, or to the source directory itself, is left as written and listed as
   `unresolved`. A link to a file under the source that does not move (a run archive inside it)
-  still resolves, so it is left as written and not listed. A note that is not valid UTF-8 is never rewritten and is listed with `skip`. The
+  still resolves, so it is left as written and not listed. A tracked symlink that moves, or that
+  points into the source, is retargeted to the same file at its new place (`retarget symlink` in
+  the dry run); an absolute or dangling one is left alone. A note that is not valid UTF-8 is never rewritten and is listed with `skip`. The
   generated `run.md` and the Dataview journal note are never overwritten by a legacy file's
   rewritten text. The dry run prints the rewrites per file, the unresolved links, a `hint` for each
   note that describes the legacy layout (update its prose by hand), and each code repo file that

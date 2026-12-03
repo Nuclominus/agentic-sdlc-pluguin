@@ -1,7 +1,7 @@
 import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { basename, dirname, join, posix, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext, NON_INTERACTIVE, NON_INTERACTIVE_CLONE } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
@@ -512,6 +512,14 @@ function setAsideNonRuns(commonDir, items, warnings) {
   return runs;
 }
 
+// A relative link that leaves the run would dangle from runs-kept, so it is kept absolute.
+function keptLink(src, from) {
+  const link = readlinkSync(from);
+  if (isAbsolute(link)) return link;
+  const to = resolve(dirname(from), link);
+  return to === src || to.startsWith(src + sep) ? link : to;
+}
+
 function keepFiles(commonDir, item, kept, warnings) {
   if (!kept.length) return true;
   const dir = join(commonDir, "sdlc", "runs-kept", stateKey(item.branch), item.name);
@@ -522,7 +530,7 @@ function keepFiles(commonDir, item, kept, warnings) {
       for (let k = 2; lexists(target); k += 1) target = join(dir, `${name}.${k}`);
       mkdirSync(dirname(target), { recursive: true });
       const from = join(item.src, name);
-      if (lstatSync(from).isSymbolicLink()) symlinkSync(readlinkSync(from), target);
+      if (lstatSync(from).isSymbolicLink()) symlinkSync(keptLink(item.src, from), target);
       else cpSync(from, target, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
       warnings.push(`${target}: kept here because ${why}`);
     }

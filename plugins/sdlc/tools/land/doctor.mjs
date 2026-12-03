@@ -188,7 +188,7 @@ function archiveKept(commonDir) {
   const root = join(commonDir, "sdlc", "runs-kept");
   const n = countFiles(root);
   if (!n) return null;
-  return `${n} file${n === 1 ? "" : "s"} kept out of the run archive in ${root} (ignored by the docs repo, or changed locally without a publish record); review them and move or delete them by hand`;
+  return `${n} file${n === 1 ? "" : "s"} kept out of the run archive in ${root} (ignored by the docs repo, over runs_archive_max_file_mb, a dot path or symlink of a drained run, or changed locally without a publish record); review them and move or delete them by hand`;
 }
 
 function readJsonSafe(p) {
