@@ -4,6 +4,8 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+## [4.6.1] — 2026-12-03
+
 `sdlc` `3.6.0` → `3.7.0` (minor: PR landing mode for `/sdlc:land`, from #311 and #313.)
 
 ### Added
