@@ -280,9 +280,16 @@ Deferred by [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]. Each 
 is complete without them. The `K3-` prefix only records where an item came from. Promote an item to
 its own roadmap row when it is scheduled.
 
-### K3-a — PR / hybrid landing mode *(standalone; follows K3, ADR-0044 D2)*
+### K3-a — PR / hybrid landing mode *(standalone; follows K3, ADR-0044 D2)* — engine done in #311
 The shipped model is a local merge. A mode that merges through the hosting PR (or a hybrid: docs
 locally, code via PR) needs its own lock-free ordering story for the gitlink bump.
+Decided in [[decisions/ADR-0048-pr-landing-mode]]: opt-in `landing.mode: pr`, code PR first, then
+the docs PR, then a gitlink bump PR to the docs main tip; `land` enables auto-merge and advances one
+pass per call. #311 shipped the engine. Still owed (PR-2): `status` next actions for the `pr:*`
+stages, `doctor` gh checks, the `/sdlc:land` command text and the orchestrator's "land now?"
+wording. Open Minors from the #311 review: no bump when docs reached docs main by hand before
+`land`; a closed code PR is never replaced; no rebase-merge test; a force-push onto an open docs PR
+is merged as GitHub holds it.
 
 ### K3-b — Configurable Android vault path *(standalone, small; follows K3, ADR-0044 D15)*
 The Android vault path stays hard-coded (`.obsidian-vault`). Make it a config key so
@@ -310,7 +317,9 @@ externally by squash or rebase never satisfies that, so the D19 next action (`la
 cannot land the docs. The design needs a path for it, for example comparing trees or accepting the
 PR's merge commit from `gh`. Since #278, `status` offers `--docs-only` only when the branch tip is
 already in the remote base, so the handoff falls back to a plain `land` instead of a step that
-would be refused; the docs-only path itself is still missing.
+would be refused; the docs-only path itself is still missing. In pr mode
+([[decisions/ADR-0048-pr-landing-mode]], #311) the problem does not arise: a PR counts as merged when
+GitHub says so, so squash and rebase merges land; `--docs-only` is refused there.
 
 ### K3-g — `_model-enforcement.log` per run directory *(standalone, small; follows K3, ADR-0044 D34)*
 D34 moves `_model-enforcement.log` into each run directory, so it is archived with its run. Not
