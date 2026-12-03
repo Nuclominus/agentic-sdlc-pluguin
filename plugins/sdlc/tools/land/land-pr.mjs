@@ -242,7 +242,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     if (!remote || remote === pushed || isAncestor(I.docs, pushed, remote)) return remote ?? pushed;
     rewritten = true;
     if (!acceptDocsRewrite) return pushed;
-    const dropped = runGit(["rev-list", "--oneline", pushed, "--not", remote], { cwd: I.docs }).stdout;
+    const dropped = runGit(["rev-list", "--oneline", pushed, "--not", remote, I.docsMain], { cwd: I.docs }).stdout;
     git("docs-pr", ["update-ref", I.ref, remote, pushed], I.docs);
     report.warnings.push(`accepted the rewritten docs branch ${branch} (${short(remote)}); dropped from what land pushed:\n${dropped}`);
     rewritten = false;
