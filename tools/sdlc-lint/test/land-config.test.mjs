@@ -193,3 +193,27 @@ test("an explicit base_branch never warns about the fallback", () => {
   const c = load("docs_repo:\n  path: docs-site\nbase_branch: dev\n");
   assert.deepEqual(c.warnings, []);
 });
+
+test("landing defaults to the local mode with merge commits", () => {
+  const c = load("docs_repo:\n  path: docs-site\n");
+  assert.deepEqual(c.landing, { mode: "local", mergeMethod: "merge" });
+  assert.deepEqual(c.warnings, []);
+});
+
+test("landing pr mode with a squash merge method", () => {
+  const c = load("docs_repo:\n  path: docs-site\nlanding:\n  mode: pr\n  merge_method: squash\n");
+  assert.deepEqual(c.landing, { mode: "pr", mergeMethod: "squash" });
+});
+
+test("an unknown landing mode warns and falls back to local", () => {
+  const c = load("docs_repo:\n  path: docs-site\nlanding:\n  mode: github\n");
+  assert.equal(c.enabled, true);
+  assert.deepEqual(c.landing, { mode: "local", mergeMethod: "merge" });
+  assert.match(c.warnings.join("\n"), /landing\.mode 'github'/);
+});
+
+test("an unknown merge method warns and falls back to merge", () => {
+  const c = load("docs_repo:\n  path: docs-site\nlanding:\n  mode: pr\n  merge_method: octopus\n");
+  assert.deepEqual(c.landing, { mode: "pr", mergeMethod: "merge" });
+  assert.match(c.warnings.join("\n"), /landing\.merge_method 'octopus'/);
+});

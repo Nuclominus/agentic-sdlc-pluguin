@@ -229,6 +229,9 @@ worktrees_dir: .worktrees  # default: .worktrees
 base_branch: develop       # default: the branch origin/HEAD points to, else main
 runs_archive: sdlc/runs    # default: sdlc/runs, inside the docs repo
 runs_archive_max_file_mb: 10  # default: 10; 0 means no limit
+landing:
+  mode: local              # default: local (merge and push locally); pr: land through pull requests
+  merge_method: merge      # default: merge; squash or rebase, for every landing PR
 ```
 
 The feature is active only when `docs_repo` is present and valid. Otherwise it is disabled and
@@ -266,9 +269,15 @@ The configuration rules:
   (add `.worktrees/` to `.gitignore`); `setup` refuses otherwise.
 - Commit and push both ignore lines (`/docs/plans/`, `/.worktrees/`) to the base branch before
   the first `setup`: task worktrees are created from `<remote>/<base_branch>`.
-- `land` and the run archive push straight to `<remote>/<base_branch>` and the docs main branch,
-  so both need direct push rights; a base branch that requires pull requests is not supported yet
-  (backlog K3-a).
+- With `landing.mode: local`, `land` and the run archive push straight to `<remote>/<base_branch>`
+  and the docs main branch, so both need direct push rights.
+- With `landing.mode: pr` (ADR-0048), `land` pushes feature branches only and lands through three
+  pull requests, code first: the code PR, then a docs PR into the docs main branch, then a bump PR
+  that points the gitlink at the docs main tip. It enables `gh pr merge --auto` (a direct merge
+  when the repository disallows auto-merge) and returns while a PR waits for review or checks; run
+  `land` again to continue. It needs `gh` installed and authenticated. The run archive still pushes
+  straight to the docs main branch.
+- An unknown `landing.mode` or `landing.merge_method` falls back to the default with a warning.
 - `runs_archive` must be a relative, ref-safe path inside the docs repo (no `..`, no segment
   starting with `-`); otherwise docs_repo is disabled with a warning.
 - `runs_archive_max_file_mb` must be a number >= 0; anything else falls back to 10 with a warning
@@ -432,7 +441,7 @@ WARN: .sdlc/sdlc.local.yaml: unknown key 'skip_phase' — ignored. Supported: ac
 A typo used to be ignored in complete silence, which is how a dead `frameworks:` block read as
 honoured for seven releases. The supported set is exactly: `active_policy`, `active_workflow`,
 `base_branch`, `convention_skills_extra`, `cost_caps`, `default_variant`, `docs_repo`,
-`extensions`, `extra_phase_prompts`, `frameworks`, `heal_checks`, `phase_command_overrides`,
+`extensions`, `extra_phase_prompts`, `frameworks`, `heal_checks`, `landing`, `phase_command_overrides`,
 `post_pipeline_checks`, `runs_archive`, `runs_archive_max_file_mb`, `skip_phases`, `worktrees_dir`.
 
 [#197]: https://github.com/Nuclominus/agentic-sdlc-pluguin/issues/197

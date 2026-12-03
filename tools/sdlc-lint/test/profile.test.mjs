@@ -268,7 +268,7 @@ test("every key the resolver actually reads is in the whitelist", () => {
   for (const k of ["post_pipeline_checks", "heal_checks", "phase_command_overrides", "extra_phase_prompts",
                    "skip_phases", "convention_skills_extra", "extensions", "cost_caps",
                    "active_workflow", "active_policy", "frameworks", "default_variant",
-                   "docs_repo", "worktrees_dir", "base_branch", "runs_archive", "runs_archive_max_file_mb"]) {
+                   "docs_repo", "worktrees_dir", "base_branch", "runs_archive", "runs_archive_max_file_mb", "landing"]) {
     assert.ok(KNOWN_LOCAL_KEYS.has(k), `${k} is read somewhere — warning about it would be a false alarm`);
   }
   const { profile } = merged();

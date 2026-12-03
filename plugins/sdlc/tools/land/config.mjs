@@ -22,6 +22,29 @@ function submoduleNameFor(repoRoot, path) {
 
 export const DEFAULT_MAX_FILE_MB = 10;
 
+export const LANDING_MODES = Object.freeze(["local", "pr"]);
+export const MERGE_METHODS = Object.freeze(["merge", "squash", "rebase"]);
+
+function landingOf(raw, warnings) {
+  const local = { mode: "local", mergeMethod: "merge" };
+  if (raw == null) return local;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    warnings.push("landing in .sdlc/sdlc.local.yaml must be a mapping; using mode local");
+    return local;
+  }
+  const mode = raw.mode ?? "local";
+  if (!LANDING_MODES.includes(mode)) {
+    warnings.push(`landing.mode '${mode}' must be one of ${LANDING_MODES.join(", ")}; using local`);
+    return local;
+  }
+  const mergeMethod = raw.merge_method ?? "merge";
+  if (!MERGE_METHODS.includes(mergeMethod)) {
+    warnings.push(`landing.merge_method '${mergeMethod}' must be one of ${MERGE_METHODS.join(", ")}; using merge`);
+    return { mode, mergeMethod: "merge" };
+  }
+  return { mode, mergeMethod };
+}
+
 const dashSegment = (p) => p.split("/").some((seg) => seg.startsWith("-"));
 
 const REF_SAFE = /^(?!-)[A-Za-z0-9._/-]+$/;
@@ -107,5 +130,6 @@ export function loadDocsRepoConfig(repoRoot) {
     warnings.push("base_branch must be a non-empty ref-safe string without a leading '-' — docs_repo disabled");
     return off();
   }
-  return { enabled: true, path, mainBranch, remote, worktreesDir, baseBranch, submoduleName, runsArchive, runsArchiveMaxFileMb, warnings };
+  const landing = landingOf(doc.landing, warnings);
+  return { enabled: true, path, mainBranch, remote, worktreesDir, baseBranch, submoduleName, runsArchive, runsArchiveMaxFileMb, landing, warnings };
 }

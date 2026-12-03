@@ -5,9 +5,27 @@ import { stateKey } from "./state.mjs";
 import { Refusal } from "./errors.mjs";
 
 export class StepFailed extends Error {
-  constructor(step, message) {
+  constructor(step, message, next = null) {
     super(message);
     this.step = step;
+    this.next = next;
+  }
+}
+
+const hasRef = (cwd, ref) => runGit(["show-ref", "--verify", "--quiet", ref], { cwd }).code === 0;
+
+export function docsSource(cfg, state, branch) {
+  const local = join(state.worktree, state.docs_path);
+  if (existsSync(join(local, ".git")) && hasRef(local, `refs/heads/${branch}`)) return local;
+  return state.docs_branch_pushed ? cfg.remote : null;
+}
+
+export function refuseRemoteAhead(cwd, remoteRef, localRef, where) {
+  if (runGit(["rev-parse", "--verify", "-q", remoteRef], { cwd }).code !== 0) return;
+  const ahead = runGit(["rev-list", remoteRef, "--not", localRef], { cwd });
+  if (ahead.code !== 0) throw new Refusal(ahead.stderr || `rev-list ${remoteRef} failed`);
+  if (ahead.stdout) {
+    throw new Refusal(`the remote branch has commits your local branch lacks; update it first (${where}):\n${ahead.stdout.split("\n").map((l) => `  ${l}`).join("\n")}`);
   }
 }
 
@@ -57,6 +75,14 @@ export function isAncestor(cwd, a, b) {
 }
 
 export const hasCommit = (cwd, sha) => ok(["cat-file", "-e", `${sha}^{commit}`], cwd);
+
+// A merged PR head may run ahead of the local tip (GitHub's "Update branch", a committed suggestion).
+export function headCarries(cwd, remote, head, tip) {
+  if (!head || !tip) return false;
+  if (head === tip) return true;
+  if (!hasCommit(cwd, head)) runGit(["fetch", "--no-recurse-submodules", remote, head], { cwd });
+  return hasCommit(cwd, head) && hasCommit(cwd, tip) && runGit(["merge-base", "--is-ancestor", tip, head], { cwd }).code === 0;
+}
 
 export function fetchCode(I, opts) {
   git("fetch", ["fetch", "--no-recurse-submodules", I.cfg.remote], I.ctx.mainRoot, opts);

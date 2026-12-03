@@ -12,6 +12,7 @@ import {
   writeState,
   listStates,
   transition,
+  IllegalTransition,
   canStartRun,
 } from "../../../plugins/sdlc/tools/land/state.mjs";
 
@@ -31,11 +32,12 @@ const mk = (stage, extra = {}) => ({
 });
 const walk = (s, ...stages) => stages.reduce((acc, to) => transition(acc, to), s);
 
-test("STAGES matches D18", () => {
+test("STAGES matches D18 plus the ADR-0048 pr stages", () => {
   assert.deepEqual(STAGES, [
     "setup", "in-progress", "docs-committed", "pr-open", "awaiting-decision",
     "landing:docs-merged-local", "landing:code-merged-local", "landing:gitlink-bumped",
-    "docs-pushed", "code-pushed", "landed", "cleaned", "abandoned", "failed",
+    "docs-pushed", "code-pushed", "pr:code-merging", "pr:docs-merging", "pr:bump-merging",
+    "landed", "cleaned", "abandoned", "failed",
   ]);
   assert.deepEqual(LOCAL_LANDING, [
     "landing:docs-merged-local", "landing:code-merged-local", "landing:gitlink-bumped",
@@ -319,4 +321,18 @@ test("illegal transitions throw the typed IllegalTransition", async () => {
   const { IllegalTransition } = await import("../../../plugins/sdlc/tools/land/state.mjs");
   assert.equal(typeof IllegalTransition, "function");
   assert.throws(() => transition(mk("cleaned"), "setup"), IllegalTransition);
+});
+
+test("pr landing stages chain to landed and fail resumably (ADR-0048)", () => {
+  let s = { branch: "b", stage: "awaiting-decision" };
+  for (const to of ["pr:code-merging", "pr:docs-merging", "pr:bump-merging", "landed"]) s = transition(s, to);
+  assert.equal(s.stage, "landed");
+  const failed = transition({ branch: "b", stage: "pr:docs-merging" }, "failed", { reason: "x", next_action: "y" });
+  assert.equal(transition(failed, "pr:docs-merging").stage, "pr:docs-merging");
+  assert.throws(() => transition(failed, "abandoned"), IllegalTransition);
+  assert.throws(() => transition(failed, "awaiting-decision"), IllegalTransition);
+  const early = transition({ branch: "b", stage: "pr:code-merging" }, "failed", { reason: "x", next_action: "y" });
+  assert.equal(transition(early, "abandoned").stage, "abandoned");
+  assert.throws(() => transition({ branch: "b", stage: "pr:docs-merging" }, "abandoned"), IllegalTransition);
+  assert.equal(canStartRun({ stage: "pr:code-merging" }).ok, false);
 });

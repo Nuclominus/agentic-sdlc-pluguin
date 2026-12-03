@@ -5,10 +5,11 @@ import { loadDocsRepoConfig } from "./config.mjs";
 import { projectContext, runGit } from "./git.mjs";
 import { LOCK_NAME, isStale } from "./lock.mjs";
 import { stageLabel, docsPushedStage, codeNotPushed, unsealedRuns } from "./guards.mjs";
-import { listStates, stateKey, STAGES, LOCAL_LANDING } from "./state.mjs";
+import { listStates, stateKey, STAGES, LOCAL_LANDING, PR_LANDING } from "./state.mjs";
 import { prStatus, defaultExec, failFast } from "./pr.mjs";
 
-const MAIN_LINE = STAGES.filter((s) => s !== "abandoned" && s !== "failed");
+const MAIN_LINE = STAGES.filter((s) => s !== "abandoned" && s !== "failed" && !PR_LANDING.includes(s));
+const PR_LINE = [...MAIN_LINE.slice(0, MAIN_LINE.indexOf("awaiting-decision") + 1), ...PR_LANDING, "landed", "cleaned"];
 const HIDDEN = ["cleaned", "abandoned"];
 const NO_PR_YET = ["setup", "in-progress", "docs-committed"];
 const DERIVABLE = ["docs-committed", "pr-open", "awaiting-decision", ...LOCAL_LANDING, "docs-pushed"];
@@ -165,7 +166,8 @@ export function renderStatus(rows) {
 
 function stageLine(row) {
   const at = resumeAt(row);
-  return MAIN_LINE.map((s) => (s === at ? `**[${s}]**` : s)).join(" → ");
+  const line = row.landing_mode === "pr" || PR_LANDING.includes(at) ? PR_LINE : MAIN_LINE;
+  return line.map((s) => (s === at ? `**[${s}]**` : s)).join(" → ");
 }
 
 function prLines(row) {
