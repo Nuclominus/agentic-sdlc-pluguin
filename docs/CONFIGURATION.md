@@ -382,13 +382,18 @@ Legacy layout migration (`migrate-runs [--from <dir>] [--dry-run | --apply]`):
   kept as `_journal-legacy.md` beside the Dataview journal note (ADR-0047).
 - In the same commit, links into the source directory are rewritten in every tracked `.md` of the
   docs repo, the moved files included: vault-root wikilinks (with `|alias`, `#heading`, `^block`,
-  `![[…]]`), markdown links (relative ones recomputed from the file's new place, keeping a trailing
-  `/` and an `#anchor`), and vault paths in inline code (also behind the `docs_repo.path/` prefix).
-  Fenced code blocks, basename wikilinks and `docs/plans/…` paths are left alone. A link to a file
-  that does not exist after the migration, or to the source directory itself, is left as written
-  and listed as `unresolved`. The dry run prints the rewrites per file, the unresolved links, a
-  `hint` for each note that describes the legacy layout (update its prose by hand), and each code
-  repo file that names `<docs_repo.path>/<source>` (never changed).
+  `![[…]]`) and partial-path wikilinks that Obsidian resolves by their trailing segments; markdown
+  links, reference-style link definitions and HTML `src`/`href` attributes (relative ones
+  recomputed from the file's new place, keeping a trailing `/`, an `#anchor` and the original
+  percent-encoding, brackets in file names included); and vault paths in inline code (also behind
+  the `docs_repo.path/` prefix). Fenced code blocks (also inside a blockquote), indented code blocks,
+  basename wikilinks and `docs/plans/…` paths are left alone. A link to a file that does not exist
+  after the migration, or to the source directory itself, is left as written and listed as
+  `unresolved`. A note that is not valid UTF-8 is never rewritten and is listed with `skip`. The
+  generated `run.md` and the Dataview journal note are never overwritten by a legacy file's
+  rewritten text. The dry run prints the rewrites per file, the unresolved links, a `hint` for each
+  note that describes the legacy layout (update its prose by hand), and each code repo file that
+  names `<docs_repo.path>/<source>` (never changed).
 - Any staged change in the main checkout, including a staged submodule pointer, is refused. If the
   process dies after the symlink is removed but before its commit, run
   `git restore --staged --worktree -- docs/plans .gitignore` in the main checkout and `--apply`

@@ -1191,3 +1191,24 @@ test("the publish record is not a .json file, so resume never reads it as a unit
   assert.deepEqual(readdirSync(join(dir, ".checkpoint")).filter((f) => f.endsWith(".json") && f.startsWith("_archived")), []);
   assert.deepEqual(loadCheckpoints(join(dir, ".checkpoint")).warnings, []);
 });
+
+test("a publish record written before nested paths existed (top-level names only) still drives the re-archive", async () => {
+  const b = "feat/oldm";
+  await setup([b]);
+  const dir = sealedRun(b, "oldm");
+  assert.equal((await archive(["oldm"], wtOf(b))).code, 0);
+  const file = join(dir, ".checkpoint", "_archived.manifest");
+  const flat = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(Object.keys(flat.files).sort(), ["01-analysis.md", "_telemetry.json"]);
+  const before = docsR("rev-parse", "main");
+  writeFileSync(join(dir, "report.html"), "<html></html>\n");
+  mkdirSync(join(dir, "qa"));
+  writeFileSync(join(dir, "qa", "shot.png"), Buffer.alloc(4, 9));
+  const r = await archive(["oldm"], wtOf(b));
+  assert.equal(r.code, 0, r.text);
+  const changed = docsR("diff", "--name-only", before, "main").split("\n").sort();
+  assert.deepEqual(changed, ["qa/shot.png", "report.html", "run.md"].map((f) => `sdlc/runs/2026-11-30-oldm/${f}`), "unchanged top-level files are not republished");
+  const now = JSON.parse(readFileSync(file, "utf8")).files;
+  assert.equal(now["01-analysis.md"], flat.files["01-analysis.md"]);
+  assert.ok(now["qa/shot.png"], "the record gains the nested path");
+});

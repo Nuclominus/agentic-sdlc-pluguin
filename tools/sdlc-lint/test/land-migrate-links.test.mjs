@@ -10,6 +10,7 @@ const OLD = [
   "sdlc/plans/g4h-slow-answer/01-debugging.md",
   "sdlc/plans/g4h-slow-answer/06-device-verification.md",
   "sdlc/plans/g4h-slow-answer/device/screen a.webp",
+  "sdlc/plans/g4h-slow-answer/device/Screenshot (1).png",
   "sdlc/plans/offline-regression/regression-report.md",
   "sdlc/plans/chat-cards/02-dev.md",
   "screens/ChatScreen.md",
@@ -123,4 +124,84 @@ test("layout flags a file that refers to the old folder itself, the sign of a ha
   assert.equal(rw("sdlc/_moc-sdlc.md", "The runs live under [`plans/`](plans/).").layout, true);
   assert.equal(rw("general/overview.md", "Runs were in `sdlc/plans/`.").layout, true);
   assert.equal(rw("modules/ads.md", "[a](../sdlc/plans/chat-cards/) [b](../sdlc/plans/g4h-slow-answer/) `sdlc/plans/chat-cards/02-dev.md`").layout, false);
+});
+
+test("a file name with brackets is rewritten whole, raw or encoded, and keeps its encoding", () => {
+  const r = rw("modules/model.md", [
+    "![s](sdlc/plans/g4h-slow-answer/device/Screenshot%20(1).png)",
+    "![e](sdlc/plans/g4h-slow-answer/device/Screenshot%20%281%29.png)",
+    "![a](<sdlc/plans/g4h-slow-answer/device/Screenshot (1).png>)",
+  ].join("\n"));
+  assert.equal(r.text, [
+    "![s](sdlc/runs/2026-10-01-g4h-slow-answer/device/Screenshot%20(1).png)",
+    "![e](sdlc/runs/2026-10-01-g4h-slow-answer/device/Screenshot%20%281%29.png)",
+    "![a](<sdlc/runs/2026-10-01-g4h-slow-answer/device/Screenshot (1).png>)",
+  ].join("\n"));
+  assert.equal(r.rewritten, 3);
+  assert.deepEqual(r.unresolved, []);
+});
+
+test("reference-style link definitions and HTML src/href are rewritten like inline links", () => {
+  const r = rw("sdlc/_moc-sdlc.md", [
+    "See [the run][r] and [index][i].",
+    "",
+    "[r]: plans/chat-cards/02-dev.md \"Dev\"",
+    "[i]: <plans/_index.md>",
+    '<img src="plans/g4h-slow-answer/device/screen%20a.webp" width="200"> <a href=\'plans/chat-cards/\'>x</a>',
+    "`<img src=\"plans/chat-cards/02-dev.md\">` stays code",
+  ].join("\n"));
+  assert.equal(r.text, [
+    "See [the run][r] and [index][i].",
+    "",
+    "[r]: runs/2026-11-05-chat-cards/02-dev.md \"Dev\"",
+    "[i]: <_index.md>",
+    '<img src="runs/2026-10-01-g4h-slow-answer/device/screen%20a.webp" width="200"> <a href=\'runs/2026-11-05-chat-cards/\'>x</a>',
+    "`<img src=\"plans/chat-cards/02-dev.md\">` stays code",
+  ].join("\n"));
+  assert.equal(r.rewritten, 4);
+});
+
+test("a partial-path wikilink, which Obsidian resolves by its trailing segments, keeps resolving after the move", () => {
+  const r = rw("screens/ChatScreen.md", "[[g4h-slow-answer/01-debugging|dbg]] [[plans/chat-cards/02-dev]] [[device/screen a.webp]] [[gone-run/x]] [[modules/model]]");
+  assert.equal(r.text, "[[2026-10-01-g4h-slow-answer/01-debugging|dbg]] [[runs/2026-11-05-chat-cards/02-dev]] [[device/screen a.webp]] [[gone-run/x]] [[modules/model]]");
+  assert.equal(r.rewritten, 2);
+  assert.deepEqual(r.unresolved, []);
+});
+
+test("a vault-root markdown link to a missing file in the source is reported, not passed over", () => {
+  const text = "[x](sdlc/plans/chat-cards/missing.md) [y](sdlc/plans/gone-run/)";
+  const r = rw("modules/model.md", text);
+  assert.equal(r.text, text);
+  assert.deepEqual(r.unresolved.map((u) => u.target), ["sdlc/plans/chat-cards/missing.md", "sdlc/plans/gone-run/"]);
+});
+
+test("code in a blockquote fence and an indented code block is left alone; a one-line ``` span does not swallow the file", () => {
+  const text = [
+    "> ```",
+    "> [[sdlc/plans/chat-cards/02-dev]]",
+    "> ```",
+    "",
+    "Paragraph.",
+    "",
+    "    [[sdlc/plans/chat-cards/02-dev]]",
+    "",
+    "- item",
+    "",
+    "    [[sdlc/plans/chat-cards/02-dev]]",
+    "",
+    "```inline``` then [[sdlc/plans/chat-cards/02-dev]]",
+  ].join("\n");
+  const r = rw("modules/model.md", text);
+  const lines = r.text.split("\n");
+  assert.equal(lines[1], "> [[sdlc/plans/chat-cards/02-dev]]");
+  assert.equal(lines[6], "    [[sdlc/plans/chat-cards/02-dev]]", "indented code after a paragraph");
+  assert.equal(lines[10], "    [[sdlc/runs/2026-11-05-chat-cards/02-dev]]", "list continuation is prose");
+  assert.equal(lines[12], "```inline``` then [[sdlc/runs/2026-11-05-chat-cards/02-dev]]");
+  assert.equal(r.rewritten, 2);
+});
+
+test("inline code naming a missing file inside an existing run is reported, not rewritten", () => {
+  const r = rw("audit/2026-11-16-direct-call/briefs.md", "`sdlc/plans/chat-cards/missing.md` and `sdlc/plans/chat-cards/02-dev.md`.");
+  assert.equal(r.text, "`sdlc/plans/chat-cards/missing.md` and `sdlc/runs/2026-11-05-chat-cards/02-dev.md`.");
+  assert.deepEqual(r.unresolved.map((u) => u.target), ["sdlc/plans/chat-cards/missing.md"]);
 });

@@ -64,13 +64,19 @@ problems:
 - In the same commit, links into the source directory are rewritten in every tracked `.md` file
   of the docs repo, including the moved files. The rewrite uses the map of planned moves and
   relocations. It covers:
-  - vault-root wikilinks, keeping `|alias`, `#heading`, `^block`, the `!` of an embed and a table-escaped `\|`;
-  - markdown links, with relative ones recomputed from the file's new place, keeping a trailing
-    `/` and an `#anchor`;
+  - vault-root wikilinks, keeping `|alias`, `#heading`, `^block`, the `!` of an embed and a
+    table-escaped `\|`, and partial-path wikilinks that Obsidian resolves by their trailing
+    segments (rewritten to the same number of segments);
+  - markdown links, reference-style link definitions and HTML `src`/`href`, with relative ones
+    recomputed from the file's new place, keeping a trailing `/`, an `#anchor` and the original
+    percent-encoding (brackets in file names included);
   - vault paths in inline code, also behind the `docs_repo.path/` prefix that code-repo-relative
     paths use.
 - The rewrite leaves these alone:
-  - fenced code blocks;
+  - fenced code blocks, also inside a blockquote, and indented code blocks;
+  - notes that are not valid UTF-8 (listed with `skip`: rewriting them would corrupt their bytes);
+  - the generated `run.md` and the Dataview journal note, which a legacy file's rewritten text
+    never overwrites;
   - basename wikilinks, which Obsidian resolves by name, not by folder;
   - `docs/plans/…` paths. They are historical code-repo paths and still true of the task worktree
     (D31). The run records are facts and are not rewritten.

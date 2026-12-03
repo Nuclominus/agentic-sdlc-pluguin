@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, writeFileSync, readFileSync, rmSync, 
 import { join } from "node:path";
 import { makeFixture } from "./helpers/git-fixture.mjs";
 import { seedLegacyLayout, publishLegacyRuns } from "./helpers/legacy-layout.mjs";
-import { run as migrateVerb } from "../../../plugins/sdlc/tools/land/migrate-runs.mjs";
+import { run as migrateVerb, migrateRuns } from "../../../plugins/sdlc/tools/land/migrate-runs.mjs";
 import { VERBS } from "../../../plugins/sdlc/tools/land/cli.mjs";
 import { acquireLock } from "../../../plugins/sdlc/tools/land/lock.mjs";
 import { parseYaml } from "../../../plugins/sdlc/tools/resolve/yaml.mjs";
@@ -501,4 +501,59 @@ test("a worktree with in-flight run files is skipped", async () => {
   const r = await migrate(["--apply"]);
   assert.equal(r.code, 0, r.text);
   assert.ok(isLink(join(L.wtLegacy, VAULT)));
+});
+
+test("a folded journal that links into the runs never overwrites the Dataview journal note; a legacy run.md never overwrites the generated one", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  journalOnMain([
+    "# SDLC Run Journal", "",
+    "## 2026-10-05 · add-billing", "Added billing, see [analysis](add-billing/01-analysis.md).", "", "---", "",
+    "## 2026-09-12 · fix-crash", "Fixed the crash: [[pipeline/fix-crash/02-dev]].", "", "---", "",
+  ].join("\n"));
+  publishLegacyRuns(fx, { "pipeline/add-billing/run.md": "legacy run note linking [[pipeline/fix-crash/02-dev]]\n" });
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.journal.action, "remove");
+  assert.match(onMain("sdlc/_journal.md"), /```dataview/, "the journal note is the generated Dataview query");
+  assert.doesNotMatch(onMain("sdlc/_journal.md"), /Added billing/);
+  assert.match(onMain("sdlc/runs/2026-10-05-add-billing/run.md"), /^---\nslug: "add-billing"/);
+  assert.match(onMain("sdlc/runs/2026-10-05-add-billing/run.md"), /see \[analysis\]\(add-billing\/01-analysis\.md\)/, "the folded entry is the run's record, kept as written");
+});
+
+test("a docs push rejected during the migration is retried against the moved main, planning from its fresh tree", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  let calls = 0;
+  const r = migrateRuns({ cwd: fx.clone, apply: true }, {
+    beforeDocsPush: () => {
+      calls += 1;
+      if (calls === 1) {
+        publishLegacyRuns(fx, {
+          "pipeline/add-billing/late.md": "added while the migration ran\n",
+          "modules/late-note.md": "See [[pipeline/add-billing/late]].\n",
+        });
+      }
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(r.pushed, true);
+  assert.equal(onMain("sdlc/runs/2026-10-05-add-billing/late.md"), "added while the migration ran");
+  assert.equal(onMain("modules/late-note.md"), "See [[sdlc/runs/2026-10-05-add-billing/late]].");
+  assert.deepEqual(r.links.unresolved, []);
+  assert.match(onMain("sdlc/runs/2026-10-05-add-billing/run.md"), /\[late\.md\]\(late\.md\)/);
+});
+
+test("a note that is not valid UTF-8 is never rewritten, and the dry run names it", async () => {
+  seedLegacyLayout(fx, VAULT, { worktrees: false });
+  const seed = join(fx.root, "seed-docs");
+  mkdirSync(join(seed, "modules"), { recursive: true });
+  writeFileSync(join(seed, "modules", "latin1.md"), Buffer.concat([Buffer.from("Caf"), Buffer.from([0xe9]), Buffer.from(" [[pipeline/fix-crash/02-dev]]\n")]));
+  fx.git(seed, "add", "modules/latin1.md");
+  fx.git(seed, "commit", "-q", "-m", "docs: latin-1 note");
+  fx.git(seed, "push", "-q", "origin", "HEAD:main");
+  const blob = docsR("rev-parse", "main:modules/latin1.md");
+  const dry = await migrate([]);
+  assert.match(dry.text, /^skip modules\/latin1\.md: not valid UTF-8/m);
+  const r = await migrate(["--apply"]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(docsR("rev-parse", "main:modules/latin1.md"), blob, "its bytes are untouched");
 });

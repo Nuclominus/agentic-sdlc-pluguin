@@ -110,21 +110,27 @@ function treeReader(repo, ref) {
     const r = runGit(["grep", "-l", "-z", "-I", "-F", "-e", needle, ref, "--", "*.md"], { cwd: repo });
     return r.code !== 0 ? [] : r.stdout.split("\0").filter(Boolean).map((p) => p.slice(ref.length + 1));
   };
+  // A note that is not valid UTF-8 comes back as null: rewriting it would corrupt its bytes.
   const readMany = (paths) => {
     const out = new Map();
     if (!paths.length) return out;
     const r = spawnSync("git", ["cat-file", "--batch"], { cwd: repo, input: paths.map((p) => `${ref}:${p}\n`).join(""), maxBuffer: 1 << 30 });
-    if (r.status !== 0) return out;
+    if (r.error || r.status !== 0) throw refuse(`reading the notes to rewrite their links failed (git cat-file --batch): ${r.error?.message ?? r.stderr?.toString().trim()}`);
     const buf = r.stdout;
+    const utf8 = new TextDecoder("utf-8", { fatal: true });
     let at = 0;
     for (const p of paths) {
       const nl = buf.indexOf(10, at);
-      if (nl < 0) break;
+      if (nl < 0) throw refuse(`git cat-file --batch returned fewer objects than asked for; stopped at ${p}`);
       const head = buf.subarray(at, nl).toString("utf8").split(" ");
       at = nl + 1;
       if (head[1] !== "blob") continue;
       const size = Number(head[2]);
-      out.set(p, buf.subarray(at, at + size).toString("utf8"));
+      let text = null;
+      try {
+        text = utf8.decode(buf.subarray(at, at + size));
+      } catch {}
+      out.set(p, text);
       at += size + 1;
     }
     return out;
@@ -274,12 +280,22 @@ function planLinks(reader, cfg, source, plan) {
     ...tree.filter((f) => f.path.startsWith(`${source}/`) && f.path.endsWith(".md")).map((f) => f.path),
     ...reader.grep(posix.basename(source)),
   ].filter((f) => !links.has(f)));
-  const texts = reader.readMany([...candidates].sort());
+  // Generated in this commit: the legacy copy's rewritten text must never land on top of them.
+  const generated = new Set([
+    ...plan.moves.map((m) => `${m.from}/run.md`),
+    ...(plan.journal?.action === "remove" ? [plan.journal.path] : []),
+  ]);
+  const texts = reader.readMany([...candidates].filter((f) => !generated.has(f)).sort());
   const files = [];
   const unresolved = [];
   const hints = [];
+  const undecodable = [];
   const runDirs = plan.moves.map((m) => m.to);
   for (const [file, text] of texts) {
+    if (text === null) {
+      undecodable.push(map(file) ?? file);
+      continue;
+    }
     const r = rewriteLinks(text, { file, map, oldFiles, source, docsPath: cfg.path });
     const to = map(file) ?? file;
     const inRun = runDirs.some((d) => to.startsWith(`${d}/`));
@@ -287,11 +303,11 @@ function planLinks(reader, cfg, source, plan) {
     if (!inRun && (r.layout || plan.relocations.some((x) => x.to === to))) hints.push(to);
     if (r.rewritten) files.push({ from: file, path: to, rewritten: r.rewritten, text: r.text });
   }
-  return { files, unresolved, hints: [...new Set(hints)].sort() };
+  return { files, unresolved, hints: [...new Set(hints)].sort(), undecodable };
 }
 
 const publicMove = ({ telemetry, note, artifacts, ...m }) => m;
-const publicLinks = (l) => ({ files: l.files.map(({ path, rewritten }) => ({ path, rewritten })), unresolved: l.unresolved, hints: l.hints });
+const publicLinks = (l) => ({ files: l.files.map(({ path, rewritten }) => ({ path, rewritten })), unresolved: l.unresolved, hints: l.hints, undecodable: l.undecodable });
 
 // Read-only: the code repo's tracked files that still name the legacy dir through the submodule path.
 function codeRefs(ctx, cfg, source) {
@@ -434,7 +450,7 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
   const source = from !== null ? docsDir(from, cfg, "--from") : detect(ctx, cfg);
   const result = {
     apply, source, docs_path: cfg.path, archive: cfg.runsArchive, noop: source === null,
-    moves: [], skipped: [], leftovers: [], relocations: [], links: { files: [], unresolved: [], hints: [] }, code_refs: [], journal: null, unpublished: [],
+    moves: [], skipped: [], leftovers: [], relocations: [], links: { files: [], unresolved: [], hints: [], undecodable: [] }, code_refs: [], journal: null, unpublished: [],
     commit: null, pushed: false, code_repo: { action: "none" }, code_commit: null,
     worktrees: { replace: [], replaced: [], skipped: [], failed: [] }, errors: [], warnings,
   };
@@ -463,10 +479,11 @@ export function migrateRuns({ cwd, from = null, apply = false, waitSec = ARCHIVE
   const I = integrationOf(ctx, cfg, LOCK_BRANCH);
   try {
     prepareDocsIntegration(I, NON_INTERACTIVE_CLONE);
-    const reader = treeReader(I.docs, "HEAD");
+    let reader = null;
     let plan = null;
     let links = null;
     const write = () => {
+      reader = treeReader(I.docs, "HEAD");
       plan = planMoves(reader, cfg, source);
       links = planLinks(reader, cfg, source, plan);
       if (!plan.moves.length && !plan.relocations.length && plan.journal?.action !== "remove") return [];
@@ -576,6 +593,7 @@ export function describe(r) {
   if (nLinks) lines.push(`rewrite ${nLinks} link${nLinks === 1 ? "" : "s"} in ${r.links.files.length} file${r.links.files.length === 1 ? "" : "s"} to the new paths`);
   for (const f of r.links.files) lines.push(`  ${f.path}: ${f.rewritten}`);
   for (const u of r.links.unresolved) lines.push(`unresolved: ${u.path} -> ${u.target} (no such file after the migration; left as written)`);
+  for (const p of r.links.undecodable) lines.push(`skip ${p}: not valid UTF-8, so its links were not rewritten; check them by hand`);
   for (const h of r.links.hints) lines.push(`hint: ${h} describes the legacy ${r.source} layout; update its prose by hand (ADR-0044 D34: the run list is the Dataview note in the journal)`);
   for (const c of r.code_refs) lines.push(`code repo: ${c.path} names ${r.docs_path}/${r.source} on ${c.count} line${c.count === 1 ? "" : "s"}; not changed`);
   for (const p of r.unpublished) lines.push(`warning: ${r.docs_path}/${p} is in the main checkout but not on the docs main branch; commit and push it there, then re-run, or it is not migrated`);
