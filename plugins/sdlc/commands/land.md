@@ -72,14 +72,15 @@ publishes every stashed run; `archive <slug>` also archives that sealed run of t
 worktree. Both create the integration checkout when it is missing and wait up to `--wait` seconds
 (default 30) for the lock. Summarise the JSON: `path`, `drained`, `deferred` and every `warnings`
 entry. A refusal naming a `.gitignore` rule means the docs repo ignores the run archive: retrying
-cannot help until that rule is changed.
+cannot help until that rule is changed. The whole run directory is archived (ADR-0047); a warning
+naming a symlink or `runs_archive_max_file_mb` says which file stayed out.
 
 ## Migrating the legacy run layout
 
 `migrate-runs` moves run records kept inside the docs repo behind a committed `docs/plans` symlink
 into the run archive (ADR-0044 D36). Without `--apply` it is a dry run that lists every move and
 changes nothing: always run it first and show its output as-is. Then ask for confirmation, naming
-the three changes `--apply` makes: one pushed commit on the docs main branch (each run directory moved whole, plus its `run.md`),
+the three changes `--apply` makes: one pushed commit on the docs main branch (each run directory moved whole, plus its `run.md`; the rest of the source directory moved beside the archive; the links into it rewritten),
 a local unpushed commit on the main checkout's current branch removing the `docs/plans` symlink, and
 a submodule checkout in place of each symlinked submodule in clean worktrees. Run `--apply` only on
 a yes; add `--apply` yourself only then, and pass `--from` only when the user typed it.
@@ -88,7 +89,7 @@ a yes; add `--apply` yourself only then, and pass `--from` only when the user ty
 
 - `0` ok: for `land`, `abandon`, `cleanup` and `setup`, summarise the JSON for the user (`land`:
   its `steps` and final `stage`; `setup`: `worktree`, `docsPath`, `stage`; `abandon` and `cleanup`:
-  `stage`; `archive`: `path`, `drained`, `deferred`; `migrate-runs --apply`: `moves`, `commit`, `code_commit`, `worktrees.replaced` and
+  `stage`; `archive`: `path`, `drained`, `deferred`; `migrate-runs --apply`: `moves`, `relocations`, `links`, `commit`, `code_commit`, `worktrees.replaced` and
   `worktrees.skipped`, plus every `errors` entry) and list every entry of `warnings` verbatim (a `cleanup refused:` warning from `land`
   appears only there). For `status`, show the output.
 - `1` refused or failed: show `error`. A land failure ends `error` with a `next:` line (if present,

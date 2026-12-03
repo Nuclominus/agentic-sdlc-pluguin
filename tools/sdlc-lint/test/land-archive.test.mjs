@@ -303,23 +303,130 @@ test("session-recorder keeps the journal outside docs_repo and archives the note
   assert.match(md, /never .*_journal\.md.* in docs_repo mode|docs_repo mode.*never.*_journal\.md/i);
 });
 
-test("only top-level md and json run artifacts are archived, and docs-repo ignores hold", async () => {
+test("the whole run dir is archived at any depth and of any type; dot paths stay out and docs-repo ignores hold", async () => {
   const other = join(fx.root, "docs-ign");
   fx.git(fx.root, "clone", fx.docsRemote, other);
   commitFile(other, ".gitignore", "*.private.md\n", "docs: ignore private notes");
   fx.git(other, "push", "origin", "HEAD:main");
   await setup(["feat/al"]);
   const dir = sealedRun("feat/al", "al");
-  writeFileSync(join(dir, "secret.env"), "TOKEN=x\n");
   writeFileSync(join(dir, ".hidden.md"), "dot\n");
   writeFileSync(join(dir, "notes.private.md"), "private\n");
-  mkdirSync(join(dir, "sub"));
+  mkdirSync(join(dir, "sub", "deeper"), { recursive: true });
   writeFileSync(join(dir, "sub", "x.md"), "nested\n");
+  writeFileSync(join(dir, "sub", "deeper", "shot.webp"), Buffer.from([0x52, 0x49, 0x46, 0x46, 0, 1, 2]));
+  mkdirSync(join(dir, "sub", ".cache"));
+  writeFileSync(join(dir, "sub", ".cache", "x.json"), "{}\n");
   writeFileSync(join(dir, "report.html"), "<html></html>\n");
+  writeFileSync(join(dir, "leaks.db"), "SQLite format 3\0");
   const r = await archive(["al"], wtOf("feat/al"));
   assert.equal(r.code, 0, r.text);
   const files = docsR("ls-tree", "-r", "--name-only", "main", "sdlc/runs/2026-11-30-al").split("\n").sort();
-  assert.deepEqual(files, ["01-analysis.md", "_telemetry.json", "run.md"].map((f) => `sdlc/runs/2026-11-30-al/${f}`));
+  assert.deepEqual(files, ["01-analysis.md", "_telemetry.json", "leaks.db", "report.html", "run.md", "sub/deeper/shot.webp", "sub/x.md"]
+    .map((f) => `sdlc/runs/2026-11-30-al/${f}`));
+  assert.equal(docsR("cat-file", "-s", "main:sdlc/runs/2026-11-30-al/sub/deeper/shot.webp"), "7");
+  const manifest = JSON.parse(readFileSync(join(dir, ".checkpoint", "_archived.manifest"), "utf8")).files;
+  assert.deepEqual(Object.keys(manifest).sort(), ["01-analysis.md", "_telemetry.json", "leaks.db", "report.html", "sub/deeper/shot.webp", "sub/x.md"]);
+});
+
+test("a symlink inside the run dir is never followed or archived; the archive warns about it", async () => {
+  await setup(["feat/ls"]);
+  const dir = sealedRun("feat/ls", "ls");
+  const outside = join(fx.root, "outside-secret.md");
+  writeFileSync(outside, "not part of the run\n");
+  symlinkSync(outside, join(dir, "linked.md"));
+  mkdirSync(join(dir, "shots"));
+  symlinkSync(fx.root, join(dir, "shots", "everything"));
+  const r = await archive(["ls"], wtOf("feat/ls"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(hasOnMain("sdlc/runs/2026-11-30-ls/linked.md"), false);
+  assert.equal(docsR("ls-tree", "-r", "--name-only", "main", "sdlc/runs/2026-11-30-ls/shots"), "");
+  assert.ok(r.result.warnings.some((w) => /linked\.md/.test(w) && /symlink/.test(w)), r.result.warnings.join("\n"));
+  assert.ok(r.result.warnings.some((w) => /shots\/everything/.test(w) && /symlink/.test(w)), r.result.warnings.join("\n"));
+});
+
+function maxFileMb(mb) {
+  const file = join(fx.clone, ".sdlc", "sdlc.local.yaml");
+  writeFileSync(file, `${readFileSync(file, "utf8")}runs_archive_max_file_mb: ${mb}\n`);
+}
+
+test("a file over runs_archive_max_file_mb is left out with a warning; the required files never are", async () => {
+  await setup(["feat/big"]);
+  maxFileMb(0.001);
+  const dir = sealedRun("feat/big", "big");
+  const telPath = join(dir, "_telemetry.json");
+  writeFileSync(telPath, JSON.stringify({ ...JSON.parse(readFileSync(telPath, "utf8")), padding: "x".repeat(4096) }));
+  mkdirSync(join(dir, "device"));
+  writeFileSync(join(dir, "device", "screen.mp4"), Buffer.alloc(4096, 1));
+  writeFileSync(join(dir, "device", "small.png"), Buffer.alloc(16, 1));
+  const r = await archive(["big"], wtOf("feat/big"));
+  assert.equal(r.code, 0, r.text);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-big/_telemetry.json"));
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-big/device/small.png"));
+  assert.equal(hasOnMain("sdlc/runs/2026-11-30-big/device/screen.mp4"), false);
+  assert.ok(r.result.warnings.some((w) => /device\/screen\.mp4/.test(w) && /runs_archive_max_file_mb/.test(w)), r.result.warnings.join("\n"));
+});
+
+test("an oversized file of an interim run is kept under runs-kept, never deleted with the interim copy", async () => {
+  const b = "feat/bigk";
+  await setup([b]);
+  maxFileMb(0.001);
+  const dir = sealedRun(b, "bigk");
+  mkdirSync(join(dir, "device"));
+  writeFileSync(join(dir, "device", "screen.mp4"), Buffer.alloc(4096, 2));
+  stashRun(common(), b, "bigk", dir);
+  const r = await archive([], fx.clone);
+  assert.equal(r.code, 0, r.text);
+  const kept = join(common(), "sdlc", "runs-kept", stateKey(b), "bigk", "device", "screen.mp4");
+  assert.equal(readFileSync(kept).length, 4096);
+  assert.equal(existsSync(interim(b, "bigk")), false);
+  assert.equal(hasOnMain("sdlc/runs/2026-11-30-bigk/device/screen.mp4"), false);
+});
+
+test("runs_archive_max_file_mb: 0 archives a file of any size", async () => {
+  await setup(["feat/nolim"]);
+  maxFileMb(0);
+  const dir = sealedRun("feat/nolim", "nolim");
+  writeFileSync(join(dir, "trace.bin"), Buffer.alloc(64 * 1024, 3));
+  const r = await archive(["nolim"], wtOf("feat/nolim"));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(docsR("cat-file", "-s", "main:sdlc/runs/2026-11-30-nolim/trace.bin"), String(64 * 1024));
+});
+
+test("re-archiving picks up a file added in a subdir after the first archive", async () => {
+  const b = "feat/late";
+  await setup([b]);
+  const dir = sealedRun(b, "late");
+  assert.equal((await archive(["late"], wtOf(b))).code, 0);
+  mkdirSync(join(dir, "qa"));
+  writeFileSync(join(dir, "qa", "after.png"), Buffer.alloc(8, 4));
+  const r = await archive(["late"], wtOf(b));
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.changed, true);
+  assert.ok(hasOnMain("sdlc/runs/2026-11-30-late/qa/after.png"));
+  assert.match(onMain("sdlc/runs/2026-11-30-late/run.md"), /`qa\/` — 1 file/);
+});
+
+test("run.md lists the run's artifacts: top-level files as links, each subdir as one line with its file count", async () => {
+  await setup(["feat/art"]);
+  const dir = sealedRun("feat/art", "art");
+  writeFileSync(join(dir, "report.html"), "<html></html>\n");
+  writeFileSync(join(dir, "notes on qa.md"), "spaced\n");
+  mkdirSync(join(dir, "screenshots", "pre-fix"), { recursive: true });
+  for (const n of ["a.webp", "b.webp"]) writeFileSync(join(dir, "screenshots", n), "x");
+  writeFileSync(join(dir, "screenshots", "pre-fix", "c.webp"), "x");
+  const r = await archive(["art"], wtOf("feat/art"));
+  assert.equal(r.code, 0, r.text);
+  const md = onMain("sdlc/runs/2026-11-30-art/run.md");
+  const section = /## Artifacts\n\n([\s\S]*?)\n\n/.exec(md)?.[1];
+  assert.equal(section, [
+    "- [01-analysis.md](01-analysis.md)",
+    "- [_telemetry.json](_telemetry.json)",
+    "- [notes on qa.md](notes%20on%20qa.md)",
+    "- [report.html](report.html)",
+    "- `screenshots/` — 3 files",
+  ].join("\n"));
+  assert.ok(md.indexOf("## Artifacts") < md.indexOf("<!-- sdlc-run:end"), "the list is generated, inside the markers");
 });
 
 test("a foreign _integration is never reset or cleaned", async () => {

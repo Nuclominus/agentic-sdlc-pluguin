@@ -130,6 +130,8 @@ numbered D1-D36 and are condensed below.
   commits it straight onto the docs `main_branch` in the integration worktree's submodule, and
   pushes. It runs under the merge lock and retries once on a rejected push. Each run is a new
   directory, so archives never conflict.
+  [[decisions/ADR-0047-archive-the-whole-run-dir]] pins what "the run directory" means: every
+  regular file at any depth, without dot paths or symlinks, under a per-file size cap.
 - **D33** Each archived run has a `run.md` with flat scalar frontmatter for Dataview: `slug,
   branch, date, status, stack, workflow, phases, cost_usd, wall_clock_seconds, pr_url,
   change_note`, and a body holding the session-recorder note plus wikilinks to `changes/<slug>`
@@ -152,6 +154,8 @@ numbered D1-D36 and are condensed below.
   after explicit approval. The manual route is `/sdlc:land migrate-runs [--from <dir>]`: it shows
   the dry run and passes `--apply` only after the user confirms. The resolver blocks a `docs_repo`
   run while the legacy layout is present and points to `/sdlc:doctor`.
+  [[decisions/ADR-0047-archive-the-whole-run-dir]] extends it: the rest of the source directory
+  moves beside the archive, and links into it are rewritten in the same commit.
 
 ### Delivery and process
 

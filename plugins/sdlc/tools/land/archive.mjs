@@ -26,7 +26,42 @@ const MANIFEST = "_archived.manifest";
 const DATED = /^(\d{4}-\d{2}-\d{2})-(.+)$/;
 export const SLUG_SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export const ISO_DATE = /^\d{4}-\d{2}-\d{2}/;
-export const ARTIFACT = /^[^.].*\.(md|json)$/;
+export const RUN_RECORD = /^[^.].*\.(md|json)$/;
+export const hiddenPath = (rel) => rel.split("/").some((seg) => seg.startsWith("."));
+
+// Regular files only: a symlink is reported, never followed, so nothing outside the run reaches the shared remote.
+export function runFiles(dir) {
+  const files = [];
+  const links = [];
+  const walk = (rel) => {
+    for (const e of readdirSync(rel ? join(dir, rel) : dir, { withFileTypes: true })) {
+      if (e.name.startsWith(".")) continue;
+      const p = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isSymbolicLink()) links.push(p);
+      else if (e.isDirectory()) walk(p);
+      else if (e.isFile()) files.push(p);
+    }
+  };
+  walk("");
+  const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  return { files: files.sort(order), links: links.sort(order) };
+}
+
+const mib = (bytes) => `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+
+function artifactLines(files) {
+  const top = files.filter((f) => !f.includes("/") && f !== "run.md");
+  const dirs = new Map();
+  for (const f of files) {
+    const i = f.indexOf("/");
+    if (i > 0) dirs.set(f.slice(0, i), (dirs.get(f.slice(0, i)) ?? 0) + 1);
+  }
+  const href = (f) => encodeURI(f).replace(/\(/g, "%28").replace(/\)/g, "%29");
+  return [
+    ...top.map((f) => `- [${f}](${href(f)})`),
+    ...[...dirs].sort(([a], [b]) => (a < b ? -1 : 1)).map(([d, n]) => `- \`${d}/\` — ${n} file${n === 1 ? "" : "s"}`),
+  ];
+}
 const LOCK_LOST = "merge lock lost before push";
 
 const refuse = (msg) => new Refusal(msg);
@@ -81,7 +116,7 @@ function docsNotes(tel, docsPath) {
     .map((f) => f.slice(prefix.length, -3)))].sort();
 }
 
-export function renderRunMd(telemetry, state, note, { slug, date, status = "sealed", docsPath = null } = {}) {
+export function renderRunMd(telemetry, state, note, { slug, date, status = "sealed", docsPath = null, artifacts = [] } = {}) {
   const tel = telemetry ?? {};
   const name = slug ?? tel.task_slug ?? null;
   const day = date ?? (typeof tel.started_at === "string" && ISO_DATE.test(tel.started_at) ? tel.started_at.slice(0, 10) : null);
@@ -106,12 +141,14 @@ export function renderRunMd(telemetry, state, note, { slug, date, status = "seal
   if (name) links.push(`- Change note: [[changes/${name}]]`);
   const notes = docsPath ? docsNotes(tel, docsPath) : [];
   if (notes.length) links.push(`- Docs: ${notes.map((n) => `[[${n}]]`).join(", ")}`);
+  const listed = artifactLines(artifacts);
   return [
     "---", ...fields.map(([k, v]) => `${k}: ${v}`), "---", "",
     BEGIN,
     `# Run ${name ?? "unknown"}`, "",
     text || "No session note.", "",
     ...(links.length ? ["## Links", "", ...links, ""] : []),
+    ...(listed.length ? ["## Artifacts", "", ...listed, ""] : []),
     END, "",
   ].join("\n");
 }
@@ -371,7 +408,19 @@ function placeRun(I, cfg, item, warnings) {
   const prior = frontmatterOf(readPlain(join(dest, "run.md")))?.status;
   let status = statusFor(item.state);
   if (status === "sealed" && KEPT_STATUSES.includes(prior)) status = prior;
-  const own = readdirSync(item.src, { withFileTypes: true }).filter((e) => e.isFile() && ARTIFACT.test(e.name) && e.name !== "run.md").map((e) => e.name);
+  const { files: found, links } = runFiles(item.src);
+  for (const l of links) warnings.push(`${posix.join(rel, l)} not archived: it is a symlink in the run dir, and the archive never follows one`);
+  const maxBytes = (cfg.runsArchiveMaxFileMb ?? 0) * 1024 * 1024;
+  const oversized = [];
+  const own = found.filter((n) => {
+    if (n === "run.md") return false;
+    if (!maxBytes || REQUIRED.includes(n)) return true;
+    const size = statSync(join(item.src, n)).size;
+    if (size <= maxBytes) return true;
+    oversized.push(n);
+    warnings.push(`${posix.join(rel, n)} not archived: ${mib(size)} is over runs_archive_max_file_mb (${cfg.runsArchiveMaxFileMb})`);
+    return false;
+  });
   const manifest = readJson(join(item.src, ".checkpoint", MANIFEST))?.files ?? null;
   const diverged = [];
   const wanted = own.filter((n) => {
@@ -386,28 +435,38 @@ function placeRun(I, cfg, item, warnings) {
   const ignored = ignoreRules(I.docs, names.map((n) => posix.join(rel, n)));
   const skipped = [];
   for (const [path, rule] of ignored) {
-    if (REQUIRED.includes(posix.basename(path))) {
+    if (REQUIRED.some((r) => path === posix.join(rel, r))) {
       throw new ArchiveIgnored(`the docs repo ignores ${path} (${rule}), so run ${item.slug} cannot be archived; remove that rule or change runs_archive in .sdlc/sdlc.local.yaml, then run land archive`);
     }
-    skipped.push(posix.basename(path));
+    skipped.push(path.slice(rel.length + 1));
     warnings.push(`${path} not archived: the docs repo ignores it (${rule})`);
   }
   const placed = names.filter((n) => !ignored.has(posix.join(rel, n)));
   const hashes = Object.fromEntries(own.filter((n) => !skipped.includes(n) && !diverged.includes(n)).map((n) => [n, sha(join(item.src, n))]));
   const kept = [
     ...skipped.map((name) => ({ name, why: "the docs repo ignores it, so it is not in the run archive" })),
+    ...oversized.map((name) => ({ name, why: `it is over runs_archive_max_file_mb (${cfg.runsArchiveMaxFileMb}), so it is not in the run archive` })),
     ...diverged.map((name) => ({ name, why: `it differs from ${posix.join(rel, name)} and the run has no publish record, so neither copy was overwritten` })),
   ];
   mkdirSync(dest, { recursive: true });
   for (const n of placed) {
+    if (n === "run.md") {
+      unlinkIfLink(join(dest, n));
+      continue;
+    }
+    const sub = posix.dirname(n);
+    if (sub !== ".") {
+      guardPath(I.docs, posix.join(rel, sub));
+      mkdirSync(join(dest, sub), { recursive: true });
+    }
     unlinkIfLink(join(dest, n));
-    if (n !== "run.md") copyFileSync(join(item.src, n), join(dest, n));
+    copyFileSync(join(item.src, n), join(dest, n));
   }
   const note = readText(join(item.src, "_note.md")) ?? readPlain(join(dest, "_note.md")) ?? "";
   const shown = reconcileOnly ? (readPlainJson(join(dest, "_telemetry.json")) ?? tel) : tel;
   const id = startedOf(shown.started_at) ?? sourceId(item.src);
   const state = { ...(item.state ?? {}), branch: item.branch };
-  const fresh = renderRunMd({ ...shown, started_at: id }, state, note, { slug: item.slug, date, status, docsPath: cfg.path });
+  const fresh = renderRunMd({ ...shown, started_at: id }, state, note, { slug: item.slug, date, status, docsPath: cfg.path, artifacts: runFiles(dest).files });
   writeFileSync(join(dest, "run.md"), mergeRunMd(readPlain(join(dest, "run.md")), fresh));
   return { rel, status, files: placed.map((n) => posix.join(rel, n)), kept, hashes };
 }
@@ -454,6 +513,7 @@ function keepFiles(commonDir, item, kept, warnings) {
     for (const { name, why } of kept) {
       let target = join(dir, name);
       for (let k = 2; existsSync(target); k += 1) target = join(dir, `${name}.${k}`);
+      mkdirSync(dirname(target), { recursive: true });
       copyFileSync(join(item.src, name), target);
       warnings.push(`${target}: kept here because ${why}`);
     }

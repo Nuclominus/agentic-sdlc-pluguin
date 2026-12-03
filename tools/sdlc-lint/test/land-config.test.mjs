@@ -42,6 +42,24 @@ test("runs_archive is read and normalised", () => {
   assert.equal(load("docs_repo:\n  path: docs-site\nruns_archive: ./archive/runs/\n").runsArchive, "archive/runs");
 });
 
+test("runs_archive_max_file_mb defaults to 10 and reads an explicit value; 0 means no limit", () => {
+  assert.equal(load("docs_repo:\n  path: docs-site\n").runsArchiveMaxFileMb, 10);
+  assert.equal(load("docs_repo:\n  path: docs-site\nruns_archive_max_file_mb: 25\n").runsArchiveMaxFileMb, 25);
+  assert.equal(load("docs_repo:\n  path: docs-site\nruns_archive_max_file_mb: 0.5\n").runsArchiveMaxFileMb, 0.5);
+  const off = load("docs_repo:\n  path: docs-site\nruns_archive_max_file_mb: 0\n");
+  assert.equal(off.runsArchiveMaxFileMb, 0);
+  assert.deepEqual(off.warnings, []);
+});
+
+for (const v of ["-1", "big", "''", "[1]"]) {
+  test(`runs_archive_max_file_mb ${v} warns and falls back to 10, docs_repo stays enabled`, () => {
+    const c = load(`docs_repo:\n  path: docs-site\nruns_archive_max_file_mb: ${v}\n`);
+    assert.equal(c.enabled, true);
+    assert.equal(c.runsArchiveMaxFileMb, 10);
+    assert.match(c.warnings.join("\n"), /runs_archive_max_file_mb/);
+  });
+}
+
 for (const v of ["../runs", "/abs/runs", "a/../b", "-runs", "a/-b", ".", "''", "a b", "a/x.lock"]) {
   test(`runs_archive rejected: ${v}`, () => {
     const c = load(`docs_repo:\n  path: docs-site\nruns_archive: ${v}\n`);

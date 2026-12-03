@@ -2,6 +2,7 @@
 
 > One note per architecture decision. Newest first.
 
+- [[decisions/ADR-0047-archive-the-whole-run-dir]]
 - [[decisions/ADR-0046-antigravity-host-is-muted]]
 - [[decisions/ADR-0045-orchestration-policies]]
 - [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]
