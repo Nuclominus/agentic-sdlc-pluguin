@@ -135,7 +135,7 @@ export function prDisableAuto(number, { cwd, exec = defaultExec }) {
 }
 
 export function prFor(head, base, { cwd, exec = defaultExec }) {
-  const r = gh("view", exec, ["pr", "list", "--head", head, "--base", base, "--state", "all", "--limit", "30", "--json", "number,isCrossRepository"], cwd);
+  const r = gh("view", exec, ["pr", "list", "--head", head, "--base", base, "--state", "all", "--limit", "30", "--json", "number,state,isCrossRepository"], cwd);
   if (!r.ok) throw new GhFailed("view", `gh pr list --head ${head} failed: ${r.err || r.out}`);
   let list;
   try {
@@ -145,5 +145,7 @@ export function prFor(head, base, { cwd, exec = defaultExec }) {
   }
   const own = (Array.isArray(list) ? list : []).filter((p) => p?.isCrossRepository === false && Number.isInteger(p.number));
   if (!own.length) return { state: "NONE" };
-  return prView(Math.max(...own.map((p) => p.number)), { cwd, exec });
+  const rank = (p) => ({ OPEN: 2, MERGED: 1 })[p.state] ?? 0;
+  const best = own.reduce((a, p) => (rank(p) > rank(a) || (rank(p) === rank(a) && p.number > a.number) ? p : a));
+  return prView(best.number, { cwd, exec });
 }

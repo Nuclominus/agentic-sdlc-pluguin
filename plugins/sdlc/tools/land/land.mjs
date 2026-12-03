@@ -66,7 +66,7 @@ function check(ctx, cfg, state, branch) {
 
 const prPath = (cfg, state) => PR_LANDING.includes(resumeAt(state)) || (resumeAt(state) === "awaiting-decision" && cfg.landing.mode === "pr");
 
-export async function landBranch({ cwd, branch, docsOnly = false, keep = false, waitSec = 0 }, seams = {}) {
+export async function landBranch({ cwd, branch, docsOnly = false, keep = false, waitSec = 0, acceptDocsRewrite = false }, seams = {}) {
   const ctx = projectContext(cwd);
   if (!ctx.mainRoot) throw refuse("not inside a git repository");
   const cfg = loadDocsRepoConfig(ctx.mainRoot);
@@ -74,16 +74,17 @@ export async function landBranch({ cwd, branch, docsOnly = false, keep = false, 
   const first = readState(ctx.commonDir, branch);
   check(ctx, cfg, first, branch);
   if (docsOnly && prPath(cfg, first)) throw refuse("--docs-only belongs to the local landing mode; in pr mode run land without it");
+  if (acceptDocsRewrite && !prPath(cfg, first)) throw refuse("--accept-docs-rewrite belongs to the pr landing mode");
   const lock = acquireLock(ctx.commonDir, { branch, waitSec });
   if (!lock.ok) throw new LockBusy(lock.holder);
   try {
-    return await landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams);
+    return await landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock, acceptDocsRewrite }, seams);
   } finally {
     lock.release();
   }
 }
 
-async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams) {
+async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock, acceptDocsRewrite }, seams) {
   let state = readState(ctx.commonDir, branch);
   check(ctx, cfg, state, branch);
   refuseOverlap(ctx, branch);
@@ -125,7 +126,7 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock }, seams
   if (prPath(cfg, state)) {
     report.mode = "pr";
     try {
-      state = landPrPass({ ctx, cfg, branch, state, report, fence, exec: seams.exec });
+      state = landPrPass({ ctx, cfg, branch, state, report, fence, exec: seams.exec, acceptDocsRewrite });
     } catch (e) {
       state = readState(ctx.commonDir, branch);
       if (e instanceof StepFailed) throw fail(e, e.next ?? nextFor(e.step));
@@ -258,18 +259,18 @@ export async function run(args, ctx) {
   try {
     parsed = parseArgs({
       args, allowPositionals: true, strict: true,
-      options: { "docs-only": { type: "boolean" }, keep: { type: "boolean" }, wait: { type: "string" } },
+      options: { "docs-only": { type: "boolean" }, keep: { type: "boolean" }, wait: { type: "string" }, "accept-docs-rewrite": { type: "boolean" } },
     });
   } catch (e) {
     return { code: 2, result: { error: e.message }, text: e.message };
   }
-  const usage = "usage: land <branch> [--docs-only] [--keep] [--wait <sec>]";
+  const usage = "usage: land <branch> [--docs-only] [--keep] [--wait <sec>] [--accept-docs-rewrite]";
   const { positionals, values } = parsed;
   const waitSec = values.wait === undefined ? 0 : Number(values.wait);
   if (positionals.length !== 1 || !Number.isFinite(waitSec) || waitSec < 0) return { code: 2, result: { error: usage }, text: usage };
   const branch = positionals[0];
   try {
-    const r = await landBranch({ cwd: ctx.cwd, branch, docsOnly: values["docs-only"] === true, keep: values.keep === true, waitSec }, ctx.exec ? { exec: ctx.exec } : {});
+    const r = await landBranch({ cwd: ctx.cwd, branch, docsOnly: values["docs-only"] === true, keep: values.keep === true, waitSec, acceptDocsRewrite: values["accept-docs-rewrite"] === true }, ctx.exec ? { exec: ctx.exec } : {});
     const text = [...r.warnings.map((w) => `warning: ${w}`), ...r.steps, `${branch}: ${r.stage}`].join("\n");
     return { code: 0, result: r, text };
   } catch (e) {

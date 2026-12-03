@@ -411,7 +411,7 @@ test("a closed docs PR whose branch already reached docs main still lands", asyn
   assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
 });
 
-test("a rewritten docs branch is not followed by a replacement docs PR", async () => {
+test("a rewritten docs branch needs --accept-docs-rewrite, then lands", async () => {
   const b = "rewritten";
   const p = await prepared(b);
   const code = codePr(b);
@@ -419,11 +419,26 @@ test("a rewritten docs branch is not followed by a replacement docs PR", async (
   gh.complete(code.number);
   gh.prs.find((x) => x.repo === fx.docsRemote).state = "CLOSED";
   fx.git(p.docs, "reset", "--hard", "HEAD^");
-  commitFile(p.docs, "other.md", "other\n", "docs: unrelated rewrite");
+  commitFile(p.docs, "other.md", "other\n", "docs: rebased rework");
   fx.git(p.docs, "push", "--force", "origin", `HEAD:refs/heads/${b}`);
-  gh.open({ repo: fx.docsRemote, head: b });
-  const r = await land([b]);
+  const fresh = gh.open({ repo: fx.docsRemote, head: b });
+  let r = await land([b]);
   assert.equal(r.code, 1, r.text);
-  assert.match(readState(common(), b).next_action, /open a new docs PR/);
-  assert.equal(stage(b), "failed");
+  assert.match(readState(common(), b).next_action, /--accept-docs-rewrite/);
+  gh.policy.autoAllowed = false;
+  r = await land([b, "--accept-docs-rewrite"]);
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.result.warnings.join("\n"), /accepted the rewritten docs branch/);
+  assert.equal(readState(common(), b).docs_pr.number, fresh.number);
+  assert.equal(r.result.stage, "cleaned");
+  assert.equal(docsR("show", "main:other.md"), "other");
+});
+
+test("--accept-docs-rewrite is refused in local mode", async () => {
+  writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), `docs_repo:\n  path: ${DOCS}\n`);
+  const b = "localflag";
+  await prepared(b);
+  const r = await land([b, "--accept-docs-rewrite"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /belongs to the pr landing mode/);
 });

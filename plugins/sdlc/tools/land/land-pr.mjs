@@ -27,11 +27,12 @@ function checksText(v) {
   const c = v.checks;
   const parts = [];
   if (v.reviewDecision) parts.push(`review ${v.reviewDecision}`);
+  if (v.mergeable === "CONFLICTING") parts.push("CONFLICTING: resolve the merge conflict on GitHub or in the branch");
   if (c && (c.pass || c.fail || c.pending)) parts.push(`checks ${c.pass} passing, ${c.fail} failing, ${c.pending} pending`);
   return parts.length ? ` (${parts.join("; ")})` : "";
 }
 
-export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, exec = defaultExec }) {
+export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, exec = defaultExec, acceptDocsRewrite = false }) {
   let state = initial;
   const I = integrationOf(ctx, cfg, branch);
   const again = `land ${branch}`;
@@ -228,7 +229,8 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     return docsLanded(docsMerge);
   }
 
-  // The remote docs branch is followed only when it builds on what land pushed, never a rewrite.
+  // The remote docs branch is followed only when it builds on what land pushed, or with --accept-docs-rewrite.
+  let rewritten = false;
   function docsTip() {
     const at = (ref) => {
       const r = runGit(["rev-parse", "--verify", "-q", ref], { cwd: I.docs });
@@ -237,8 +239,14 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     const pushed = at(I.ref);
     const remote = at(`refs/remotes/${cfg.remote}/${branch}`);
     if (!pushed) return remote;
-    if (remote && remote !== pushed && isAncestor(I.docs, pushed, remote)) return remote;
-    return pushed;
+    if (!remote || remote === pushed || isAncestor(I.docs, pushed, remote)) return remote ?? pushed;
+    rewritten = true;
+    if (!acceptDocsRewrite) return pushed;
+    const dropped = runGit(["rev-list", "--oneline", pushed, "--not", remote], { cwd: I.docs }).stdout;
+    git("docs-pr", ["update-ref", I.ref, remote, pushed], I.docs);
+    report.warnings.push(`accepted the rewritten docs branch ${branch} (${short(remote)}); dropped from what land pushed:\n${dropped}`);
+    rewritten = false;
+    return remote;
   }
 
   function replaceClosedDocs(label) {
@@ -255,6 +263,12 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
       save({ docs_merge_commit: tip, docs_merged_head: tip });
       step(`${label} was closed, but docs branch ${branch} (${short(tip)}) is already on ${cfg.mainBranch}`);
       return docsLanded(tip);
+    }
+    if (rewritten) {
+      throw new StepFailed(
+        "docs-pr", `${label} was closed and docs branch ${branch} was rewritten on ${cfg.remote}; land follows only a branch that builds on what it pushed`,
+        `check the rewritten docs branch, open a docs PR for it if there is none, then ${again} --accept-docs-rewrite`,
+      );
     }
     throw new StepFailed(
       "docs-pr", `${label} was closed without merging; the code is already on ${cfg.baseBranch}`,

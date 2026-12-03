@@ -51,8 +51,10 @@ pushes living docs or code to a main branch itself.** `local` (ADR-0044) stays t
   local branch tip (equal to it, or ahead of it after GitHub's "Update branch" or a committed
   suggestion): a reused branch name whose old PR is merged, or commits added after the merge, stop
   the land instead of being marked landed, and cleanup deletes a branch only under the same rule. A
-  closed docs PR is replaced by a newer PR for the same docs branch, or accepted when the docs
-  branch is already on the docs main branch.
+  closed docs PR is replaced by a newer same-repository PR for the same docs branch, or accepted
+  when the docs branch is already on the docs main branch. The remote docs branch counts only while
+  it builds on the tip `land` pushed; a rewritten (rebased, force-pushed) docs branch is refused
+  until the user re-runs `land <branch> --accept-docs-rewrite`, which reports the dropped commits.
 - **D7 Code PR.** `land` requires an open code PR for the branch targeting `base_branch` (the
   document-writer opens it) before it pushes the code branch. A gitlink move on the branch is undone
   by a commit on the feature branch that restores the fork point's value, so the branch never
