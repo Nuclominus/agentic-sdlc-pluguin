@@ -190,7 +190,8 @@ numbered D1-D36 and are condensed below.
   the user needs direct push rights to both. A base branch that requires a pull request rejects the
   code push after docs are on main: the branch sticks at `failed@docs-pushed`, doctor reports
   `docs-without-code`, other lands are refused and abandon is closed. `land` checks neither review
-  nor CI. Protected-branch and PR-merge setups wait for the PR/hybrid landing mode (backlog K3-a).
+  nor CI. Protected-branch and PR-merge setups wait for the PR/hybrid landing mode (backlog K3-a),
+  delivered as the opt-in `landing.mode: pr` by [[decisions/ADR-0048-pr-landing-mode]].
 - `/sdlc:batch` stays untouched; its repair is a backlog item.
 - Legacy layouts (a `docs/plans` symlink into the docs repo) are blocked until migrated through
   `/sdlc:doctor`, by design never silently.

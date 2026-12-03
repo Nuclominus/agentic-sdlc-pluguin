@@ -5,9 +5,11 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runGit, projectContext, isDirIgnored, gitVersion as realGitVersion } from "./git.mjs";
 import { loadDocsRepoConfig, overlapsPlans } from "./config.mjs";
-import { listStates } from "./state.mjs";
+import { listStates, PR_LANDING } from "./state.mjs";
+import { defaultExec, failFast } from "./pr.mjs";
+import { waitingPr, earlyDocsPr, prNextAction } from "./status.mjs";
 import { LOCK_NAME, defaultPidAlive, isStale, releaseStaleLock as releaseStale } from "./lock.mjs";
-import { isRepo, docsRepoFor, stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
+import { isRepo, docsRepoFor, earlyDocsWayOut, stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
 import { legacyRunLayout, MIGRATE_CLI } from "./migrate-runs.mjs";
 import { readLastError } from "./archive.mjs";
 
@@ -18,6 +20,7 @@ const OVERLAP = "overlaps docs/plans";
 const LAND_CLI = `node "${fileURLToPath(new URL("./cli.mjs", import.meta.url))}"`;
 const CLI = `${LAND_CLI} doctor`;
 
+const CODE_MERGED = ["pr:docs-merging", "pr:bump-merging"];
 const finding = (id, level, message, fix = null) => ({ id, level, message, fix });
 const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
@@ -91,8 +94,9 @@ function firstSubmodulePath(mainRoot) {
 
 const describe = (h) => (h.corrupt ? "an unreadable holder" : `pid ${h.pid} on ${h.host}${h.branch ? ` (${h.branch})` : ""}`);
 
-function inspect(cwd, { gitVersion = realGitVersion } = {}) {
+function inspect(cwd, { gitVersion = realGitVersion, exec = defaultExec } = {}) {
   const findings = [];
+  const earlyDocs = new Set();
   const v = gitVersion();
   const vs = v.join(".");
   findings.push(
@@ -131,6 +135,7 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
     if (pending) findings.push(finding("archive-pending", "warn", pending, `${LAND_CLI} archive`));
     const kept = archiveKept(ctx.commonDir);
     if (kept) findings.push(finding("archive-kept", "ok", kept));
+    if (cfg.landing.mode === "pr") findings.push(...prModeFindings(ctx, cfg, failFast(exec), earlyDocs));
   }
 
   for (const w of cfg.warnings) {
@@ -160,7 +165,7 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
     }
     const liveHolder = h && !h.corrupt && !isStale(h) ? h.branch : null;
     for (const s of listStates(ctx.commonDir)) {
-      if (!s.corrupt && s.branch !== liveHolder && (docsPushedStage(s) || (cfg.enabled && codeNotPushed(s) && docsOnMainLocally(ctx, cfg, s)))) {
+      if (!s.corrupt && s.branch !== liveHolder && !earlyDocs.has(s.branch) && !CODE_MERGED.includes(s.stage === "failed" ? s.failed_at : s.stage) && (docsPushedStage(s) || (cfg.enabled && codeNotPushed(s) && docsOnMainLocally(ctx, cfg, s)))) {
         findings.push(finding("docs-without-code", "error", `${s.branch} has its docs on the docs main branch but its code is not landed (stage ${stageLabel(s)})`, `land ${s.branch}`));
       }
       if (s.corrupt) findings.push(finding("corrupt-state", "warn", `corrupt land state file ${s.file}: ${s.error}`));
@@ -170,6 +175,42 @@ function inspect(cwd, { gitVersion = realGitVersion } = {}) {
     }
   }
   return { findings, warnings: cfg.warnings };
+}
+
+function ghAuth(exec, cwd) {
+  let r;
+  try {
+    r = exec("gh", ["auth", "status"], { cwd, env: { ...process.env, GH_PROMPT_DISABLED: "1" } });
+  } catch (e) {
+    r = { error: e };
+  }
+  if (r?.error) {
+    return r.error.code === "ENOENT"
+      ? finding("gh-auth", "error", "gh is not installed; landing.mode pr lands through pull requests and needs it", "install the GitHub CLI (https://cli.github.com), then gh auth login")
+      : finding("gh-auth", "error", `gh did not answer: ${r.error.message}`, "check gh and the network, then gh auth status");
+  }
+  if (r.status !== 0) return finding("gh-auth", "error", `gh is not authenticated: ${String(r.stderr || r.stdout || "").trim().split("\n")[0]}`, "gh auth login");
+  return finding("gh-auth", "ok", "gh is installed and authenticated (landing.mode pr)");
+}
+
+function prModeFindings(ctx, cfg, gh, earlyDocs) {
+  const auth = ghAuth(gh, ctx.mainRoot);
+  if (auth.level !== "ok") return [auth];
+  const out = [auth];
+  for (const s of listStates(ctx.commonDir)) {
+    const at = s.stage === "failed" ? s.failed_at : s.stage;
+    if (s.corrupt || !PR_LANDING.includes(at)) continue;
+    const w = waitingPr(s, { mainRoot: ctx.mainRoot, cfg, gh });
+    const early = earlyDocsPr(s, { mainRoot: ctx.mainRoot, cfg, gh });
+    if (early) {
+      earlyDocs.add(s.branch);
+      out.push(finding("docs-without-code", "error", `${s.branch}: docs PR #${early.number} was merged before code PR #${s.code_pr?.number}; the docs main branch describes code that is not landed`, `get code PR #${s.code_pr?.number} merged, then land ${s.branch}; ${earlyDocsWayOut(ctx.commonDir, s.branch)}`));
+    }
+    if (w?.state === "CLOSED") {
+      out.push(finding("landing-pr-closed", "warn", `${s.branch} is at ${stageLabel(s)}, but its ${w.kind} PR #${w.number} was closed without merging`, prNextAction(s, w, early)));
+    }
+  }
+  return out;
 }
 
 function countFiles(dir) {
@@ -291,7 +332,7 @@ export async function run(args, ctx) {
       return { code: 1, result: { error: e.message }, text: e.message };
     }
   }
-  const { findings, warnings } = inspect(ctx.cwd);
+  const { findings, warnings } = inspect(ctx.cwd, { exec: ctx.exec ?? defaultExec });
   const lines = findings.map((f) => `${f.level.padEnd(5)} ${f.id}: ${f.message}${f.fix ? `\n      fix: ${f.fix.replaceAll("\n", "\n           ")}` : ""}`);
   return { code: 0, result: { findings, actions, warnings }, text: [...actions.map((a) => `done: ${a}`), ...lines].join("\n") };
 }

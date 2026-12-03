@@ -4,6 +4,31 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+`sdlc` `3.6.0` → `3.7.0` (minor: PR landing mode for `/sdlc:land`, from #311 and #313.)
+
+### Added
+
+- **PR landing mode for `/sdlc:land`** (sdlc, ADR-0048; #311, #313). With `landing.mode: pr` in
+  `.sdlc/sdlc.local.yaml`, `land` never pushes living docs or code to a main branch. It lands
+  through three pull requests, code first:
+  - the code PR, which the pipeline opened;
+  - a docs PR into the docs main branch;
+  - a small bump PR that points the docs submodule at the docs main tip.
+
+  Each PR merges at once when GitHub allows it, otherwise through auto-merge once the required
+  reviews and checks pass. Branch protection on both main branches is therefore respected. `land`
+  advances one pass per call and exits `0` naming the PR it waits on; run it again after that PR
+  merges. `landing.merge_method` (`merge`, `squash` or `rebase`) applies to every PR, so
+  squash-merged branches land and clean up. `local` stays the default. The run archive still
+  pushes straight to the docs main branch.
+- New stages `pr:code-merging`, `pr:docs-merging` and `pr:bump-merging`. `abandon` is allowed only
+  while neither the code PR nor the docs PR is merged.
+- `land <branch> --accept-docs-rewrite` adopts a docs branch rewritten after a closed docs PR, and
+  lists the docs commits that dropped.
+- `status` and the handoff name the PR each stage waits on, with review, checks and conflict state.
+- `/sdlc:doctor` gains `gh-auth` (gh installed and authenticated) and `landing-pr-closed`, and
+  reports a docs PR merged before its code PR as `docs-without-code`.
+
 ## [4.6.0] — 2026-12-03
 
 `sdlc` `3.5.0` → `3.6.0` (minor: the run archive publishes the whole run directory, and

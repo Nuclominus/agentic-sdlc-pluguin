@@ -280,14 +280,14 @@ Deferred by [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]. Each 
 is complete without them. The `K3-` prefix only records where an item came from. Promote an item to
 its own roadmap row when it is scheduled.
 
-### K3-a — PR / hybrid landing mode *(standalone; follows K3, ADR-0044 D2)* — engine done in #311
+### K3-a — PR / hybrid landing mode *(standalone; follows K3, ADR-0044 D2)* — done in #311, #313
 The shipped model is a local merge. A mode that merges through the hosting PR (or a hybrid: docs
 locally, code via PR) needs its own lock-free ordering story for the gitlink bump.
 Decided in [[decisions/ADR-0048-pr-landing-mode]]: opt-in `landing.mode: pr`, code PR first, then
 the docs PR, then a gitlink bump PR to the docs main tip; `land` enables auto-merge and advances one
-pass per call. #311 shipped the engine. Still owed (PR-2): `status` next actions for the `pr:*`
-stages, `doctor` gh checks, the `/sdlc:land` command text and the orchestrator's "land now?"
-wording. Open Minors from the #311 review: no bump when docs reached docs main by hand before
+pass per call. #311 shipped the engine; #313 the surface (`status` next actions for the `pr:*`
+stages, `doctor` gh checks, the `/sdlc:land` command text, the orchestrator's land question).
+Still owed: one pr-mode land on a real GitHub repository pair with branch protection. Open Minors from the #311 review: no bump when docs reached docs main by hand before
 `land`; a closed code PR is never replaced; no rebase-merge test; a force-push onto an open docs PR
 is merged as GitHub holds it.
 

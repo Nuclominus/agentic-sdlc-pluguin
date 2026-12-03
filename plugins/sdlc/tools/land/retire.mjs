@@ -10,7 +10,7 @@ import { stashRun, setRunStatus, archiveRun, hasInterimRuns } from "./archive.mj
 import { prView, prDisableAuto, prClose, defaultExec } from "./pr.mjs";
 import { headCarries } from "./landing-steps.mjs";
 import {
-  isRepo, docsLosses, unpushedDocsBranch, otherDocsRefs, codeLosses, docsRepoFor, refuseIfDocsOnMain,
+  isRepo, docsLosses, unpushedDocsBranch, otherDocsRefs, codeLosses, docsRepoFor, refuseIfDocsOnMain, earlyDocsWayOut,
 } from "./guards.mjs";
 
 export { Refusal, LockBusy, docsLosses, codeLosses };
@@ -183,6 +183,20 @@ function report(state, extra) {
   return { branch: state.branch, stage: state.stage, worktreeRemoved: false, branchDeleted: false, docsBranchPushed: state.docs_branch_pushed === true, remoteDocsBranchDeleted: false, warnings: [], ...extra };
 }
 
+function refuseEarlyDocs(ctx, cfg, state, exec) {
+  const d = state.docs_pr?.number;
+  if (!d) return;
+  const docs = docsRepoFor(ctx, cfg, state);
+  let v;
+  try {
+    v = docs ? prView(d, { cwd: docs, exec }) : null;
+  } catch (e) {
+    throw refuse(`cannot check docs PR #${d} before abandoning: ${e.message}; check gh access to the docs repository, then abandon again`);
+  }
+  if (!v) throw refuse(`cannot check docs PR #${d} before abandoning: no docs checkout to run gh from; run git submodule update --init ${state.docs_path ?? cfg.path} in the main checkout, then abandon again`);
+  if (v.state === "MERGED") throw refuse(`docs PR #${d} is already merged into ${cfg.mainBranch}; abandoning would leave those docs without their code. Land the code PR; ${earlyDocsWayOut(ctx.commonDir, state.branch)}`);
+}
+
 function retractPrs(ctx, cfg, state, exec, warnings, { checkOnly = false } = {}) {
   const n = state.code_pr?.number;
   if (!n) return;
@@ -196,6 +210,7 @@ function retractPrs(ctx, cfg, state, exec, warnings, { checkOnly = false } = {})
   const merged = () => refuse(`code PR #${n} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
   let v = look();
   if (v.state === "MERGED") throw merged();
+  refuseEarlyDocs(ctx, cfg, state, exec);
   if (checkOnly) return;
   if (v.state === "OPEN" && v.autoMerge) {
     const r = prDisableAuto(n, { cwd: ctx.mainRoot, exec });
