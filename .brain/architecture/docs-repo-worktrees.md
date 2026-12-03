@@ -461,10 +461,17 @@ legacy run moved by `migrate-runs`, D36).
 - **Where.** Under the merge lock (30 s wait, none in quick mode), `prepareDocsIntegration` resets
   only the `_integration` docs checkout to detached `<remote>/<main_branch>`; the code side is
   land's (no code fetch or reset, unless `_integration` must be created and the base ref is
-  missing). Only the run's top-level `*.md` and `*.json` files (no dotfiles, no subdirectories, so
-  no `.checkpoint/`, no `report.html`) are copied to `<runs_archive>/<YYYY-MM-DD>-<slug>/` (date
-  from `_telemetry.json` `started_at`, else `.checkpoint/_started_at`, else today), `run.md` is
-  written beside them, and exactly those files are staged without `-f`. Before any write,
+  missing). Every regular file of the run directory, at any depth and of any type (HTML reports,
+  screenshots, test evidence), is copied to `<runs_archive>/<YYYY-MM-DD>-<slug>/` (date from
+  `_telemetry.json` `started_at`, else `.checkpoint/_started_at`, else today), `run.md` is written
+  beside them, and exactly those files are staged without `-f`
+  ([[decisions/ADR-0047-archive-the-whole-run-dir]]). A path with a segment starting with `.`
+  (`.checkpoint/`, `.DS_Store`) stays out, a symlink is never followed (a warning each), and a file
+  over `runs_archive_max_file_mb` (default 10, `0` = no limit; never `run.md` or `_telemetry.json`)
+  stays out with a warning. From an interim copy, the oversized files, the dot paths (except
+  `.checkpoint/`, `.DS_Store`) and the symlinks (kept as symlinks) go to `runs-kept/`. The
+  generated block of `run.md` lists the artifacts: top-level files as links, each subdirectory as
+  one line with its file count. Before any write,
   `git check-ignore -v` checks every file to place: when the docs repo ignores `run.md` or
   `_telemetry.json` (the directory itself included), archive refuses naming the rule and does not
   stash (only the caller's own run refuses the call: a blocked interim item, by an ignored path or
@@ -489,7 +496,7 @@ legacy run moved by `migrate-runs`, D36).
   `<!-- sdlc-run:end -->`; other frontmatter keys, text outside the markers and every other file
   (a teammate's notes, a migrated run's `report.html` or `.checkpoint/`) survive. After each archive the
   local run dir records `.checkpoint/_archived.manifest` (not `.json`, so resume never reads it as a unit checkpoint; sha256 of every published file). An interim
-  copy of an archived run then brings every allowlisted file that is new to the archive or changed
+  copy of an archived run then brings every run file that is new to the archive or changed
   locally since that record (an `_aar.md` written later reaches the archive at land), and leaves a
   file the run did not change alone, so a teammate's edit of it survives. A drain that publishes a
   run whose worktree copy still exists (same `started_at`) writes the record there too; a failed
@@ -575,9 +582,22 @@ kept inside the docs repo behind a committed `docs/plans` symlink into the archi
   `_journal.md` entries (`## <date> · <slug>` through `---`) are folded into the matching
   `run.md` under `## Journal <date>`; the legacy journal is removed only when every entry found a
   run and nothing else after its header failed to parse (a deviating `## ` heading or stray text
-  keeps it); a journal with no parsed entry and any text besides its `# ` title is kept too. Before any move, the
+  keeps it); a journal with no parsed entry and any text besides its `# ` title is kept too, as
+  `_journal-legacy.md` beside the Dataview note. Everything else in the source that is not a run
+  (`_index.md`, `_briefs/`, logs, skipped dirs) moves into `dirname(runs_archive)` with a
+  `-legacy` suffix on a clash, so the source directory disappears (ADR-0047). Before any move, the
   archive path is checked for committed symlinks and every new `run.md` with `check-ignore`; an
   ignored one refuses the whole migration, so the journal is never removed without its runs (R87). The moves are one commit. Paths are containment-checked before any write or remove.
+- **Links (`--apply`, same commit; `links.mjs`).** Planned from the pre-migration tree, re-planned
+  on a retried push. Every tracked `.md` that names the source or any directory under it is
+  scanned: vault-root and partial-path wikilinks, markdown and reference links, HTML `src`/`href`
+  and inline-code vault paths are rewritten through the map of moves and relocations; fenced and
+  indented code, basename wikilinks, `docs/plans/…` paths and non-UTF-8 notes are left alone. A
+  tracked symlink that moves or points into the source is retargeted. A dead link, or one to the
+  source directory itself, is reported as `unresolved`; a note that describes the legacy layout
+  gets a `hint`; code-repo files that name `<docs_repo.path>/<source>` are only listed. The
+  generated `run.md` and the Dataview journal note are never overwritten by a rewritten legacy
+  file (ADR-0047).
 - **Code side (`--apply`).** When `docs/plans` is tracked as a symlink, any staged change
   (gitlinks included), unstaged tracked changes (submodule drift ignored) or a detached HEAD in the
   main checkout refuses the whole run before anything changes. After the docs push,

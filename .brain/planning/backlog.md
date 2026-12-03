@@ -315,8 +315,9 @@ would be refused; the docs-only path itself is still missing.
 ### K3-g — `_model-enforcement.log` per run directory *(standalone, small; follows K3, ADR-0044 D34)*
 D34 moves `_model-enforcement.log` into each run directory, so it is archived with its run. Not
 implemented: the log still sits in the worktree's `docs/plans/`, is never archived, and is removed
-with the worktree. Write it to `docs/plans/<slug>/`. The archive publishes only top-level `*.md`
-and `*.json` files, so either the allowlist or the file name has to change as well.
+with the worktree. Write it to `docs/plans/<slug>/`. Since #307
+([[decisions/ADR-0047-archive-the-whole-run-dir]]) the archive publishes every file of the run
+directory, so moving the log is now enough; no allowlist or file-name change is needed.
 
 ### K3-h — Run-archive minor follow-ups *(standalone, polish; follows K3, ADR-0044 D30-D36)*
 Optional items left by the review rounds of #289 (its description lists them under "Known minor
