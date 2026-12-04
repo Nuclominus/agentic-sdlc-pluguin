@@ -442,7 +442,7 @@ test("--accept-docs-rewrite is refused in local mode", async () => {
   await prepared(b);
   const r = await land([b, "--accept-docs-rewrite"]);
   assert.equal(r.code, 1);
-  assert.match(r.result.error, /belongs to the pr landing mode/);
+  assert.match(r.result.error, /belongs to the pr and pr-docs-first landing modes/);
 });
 
 const handoff = async (b) => (await statusRun([b, "--handoff"], { cwd: fx.clone, exec: gh.exec })).result.row;
@@ -686,4 +686,35 @@ test("status keeps a failed row's own next step when the failure came after the 
   const st = readState(common(), b);
   writeState(common(), b, { ...st, stage: "failed", failed_at: "pr:code-merging", reason: "code PR merged x, but b is at y", next_action: "move those commits to a new branch", last_error: { step: "code-pr", reason: "code PR merged x, but b is at y", next_action: "move those commits to a new branch", at: new Date().toISOString() }, history: st.history });
   assert.equal((await handoff(b)).nextAction, "move those commits to a new branch");
+});
+
+test("review: a code PR merged into another base does not land the branch", async () => {
+  const b = "prelsewhere";
+  await prepared(b);
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  Object.assign(code, { state: "MERGED", base: "dev", auto: false });
+  const r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  const st = readState(common(), b);
+  assert.equal(st.failed_at, "pr:code-merging");
+  assert.match(st.reason, new RegExp(`code PR #${code.number} was merged into dev, not main`));
+  assert.match(st.next_action, /open a new pull request/);
+  const next = codePr(b);
+  const again = await land([b]);
+  assert.equal(again.code, 0, again.text);
+  assert.equal(readState(common(), b).code_pr.number, next.number);
+  assert.equal(next.auto, true);
+});
+
+test("review: abandon is not refused by a pr-mode code PR merged into another base", async () => {
+  const b = "prelsewherequit";
+  await prepared(b);
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  Object.assign(code, { state: "MERGED", base: "dev", auto: false });
+  assert.equal((await land([b])).code, 1);
+  const r = await abandon([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(stage(b), "abandoned");
 });

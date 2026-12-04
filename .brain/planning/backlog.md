@@ -297,6 +297,13 @@ supported `abandon --docs-merged-early` is the candidate; `stateFileOf` duplicat
 that can still land; issue #315, a two-PR docs-first mode that pins the gitlink in the code PR
 instead of a bump PR, is open.
 
+### K3-j — Two-PR landing mode, docs first *(standalone; follows K3-a, issue #315, PR #319)*
+Decided in [[decisions/ADR-0049-pr-docs-first-landing-mode]]: opt-in `landing.mode: pr-docs-first`.
+The docs PR merges first, then `land` pushes a `chore: pin docs submodule at <sha>` commit onto the
+existing code PR, which merges carrying it; no bump PR. Still owed: one land on a real GitHub
+repository pair, as for K3-a. A declarative description of landing modes is not worth it at three
+modes; revisit if a fourth one is requested.
+
 ### K3-b — Configurable Android vault path *(standalone, small; follows K3, ADR-0044 D15)*
 The Android vault path stays hard-coded (`.obsidian-vault`). Make it a config key so
 `docs_repo.path` can point anywhere. Until then the android-foundation docs tell a docs-repo

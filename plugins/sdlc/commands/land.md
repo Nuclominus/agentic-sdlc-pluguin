@@ -45,10 +45,14 @@ landing mode).
    <other> first`, say `land` will likely refuse, offer to land `<other>` first, and continue with
    the handoff's `If you insist:` command only when the user insists.
 3. Otherwise ask the user to confirm landing. Do not run `land` (or the `mark` below) without a yes.
-   In PR landing mode (see below) say what the yes does: it pushes the feature branches, opens the
-   docs PR and merges the code PR, at once if GitHub allows it, otherwise through auto-merge once
-   the required reviews and checks pass. Without branch protection nothing waits for review, and
-   all three PRs may merge in this one call. In local landing mode (`Landing mode: local` in the
+   In PR landing mode (`Landing mode: pr (…)` in the handoff, see below) say what the yes does: it
+   pushes the feature branches, opens the docs PR and merges the code PR, at once if GitHub allows
+   it, otherwise through auto-merge once the required reviews and checks pass. Without branch
+   protection nothing waits for review, and all three PRs may merge in this one call. With
+   `Landing mode: pr-docs-first` say that the yes pushes the feature branches and merges the docs
+   PR first (the same way), and only after it merged pins the docs submodule with one commit on
+   the code PR and merges that PR; a code PR that is later rejected leaves its docs on the docs
+   main branch. In local landing mode (`Landing mode: local` in the
    handoff) say that the yes merges and pushes straight to the code base branch and the docs main
    branch, with no pull requests. When the handoff lists `Config warning:` lines, name each one in
    the question. Only one about `docs_repo.landing` changes the recommendation: the configured
@@ -85,6 +89,36 @@ docs submodule at the docs main tip. The stages are `pr:code-merging`, `pr:docs-
   merged either; it turns off auto-merge and closes the docs PR, and leaves the code PR open with a
   warning. From `pr:docs-merging` on, only `land` continues.
 - `gh` must be installed and authenticated; `/sdlc:doctor` checks it (`gh-auth`).
+
+## PR docs-first landing mode
+
+With `landing.mode: pr-docs-first` (ADR-0049), `land` lands through two pull requests, docs first:
+the docs PR into the docs main branch, then one commit `chore: pin docs submodule at <sha>` pushed
+onto the existing code PR's branch, which moves the gitlink to the docs merge; then the code PR
+merges carrying the code and the pin. There is no bump PR. The stages are
+`docs-first:docs-merging`, `docs-first:pin-pushed` and `docs-first:code-merging`.
+
+- The waiting, `--docs-only`, `--accept-docs-rewrite` and `gh` rules of PR landing mode apply. The
+  `waiting` field's `kind` is `docs` or `code`.
+- `land` refuses before it pushes anything when the code PR is missing, closed or targets another
+  branch, and when that happens later it fails before merging the docs PR and turns off its
+  auto-merge. That check runs only when `land` runs: once auto-merge is on, GitHub may still merge
+  the docs PR after the code PR is closed (`/sdlc:doctor` reports it as `landing-pr-closed`, and
+  `status` tells you to reopen or retarget the code PR).
+- `land` also refuses to merge the docs PR when the base branch points the docs submodule off the
+  docs main branch: the pin could not follow. Point it at a docs main commit first.
+- The pin is built on the code PR's head. Local commits the PR does not carry are refused, never
+  pushed with the pin: push them yourself so they are reviewed, or drop them.
+- Pushing the pin re-runs the code PR's checks. If the base branch moved the gitlink meanwhile,
+  `land` rebuilds the pin (merging the base into the branch when it must) on its next call.
+- With `merge_method: squash` the pin is squashed into the code commit; that is expected.
+- A code PR merged into a branch other than the base branch does not land the branch: open a new
+  pull request from the branch into the base branch and run `land` again (it follows the new PR,
+  open or already merged), or abandon. A closed code PR with a newer one from the same branch is
+  followed the same way. Both hold in `pr` mode too, and `abandon` is refused once any code PR from
+  the branch merged into the base branch.
+- `abandon` works at every docs-first stage while the code PR is not merged. It cannot un-merge a
+  docs PR that already merged: show its warning, which points at a revert on the docs main branch.
 
 ## Abandon and cleanup
 

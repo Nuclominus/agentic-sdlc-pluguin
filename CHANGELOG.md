@@ -4,6 +4,40 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+`sdlc` `3.7.0` → `3.8.0` (minor: the `pr-docs-first` landing mode for `/sdlc:land`, from #319.)
+
+### Added
+
+- **`pr-docs-first` landing mode for `/sdlc:land`** (sdlc, ADR-0049; #319). With
+  `landing.mode: pr-docs-first` in `.sdlc/sdlc.local.yaml`, `land` lands a branch through two pull
+  requests, docs first:
+  - the docs PR merges into the docs main branch;
+  - `land` then pushes one commit, `chore: pin docs submodule at <sha>`, onto the existing code PR;
+  - the code PR merges carrying the code and the pin. There is no bump PR.
+
+  The code base branch therefore never points at docs that do not describe it. As in `pr` mode,
+  each PR merges at once when GitHub allows it, otherwise through auto-merge, and `land` advances
+  one pass per call.
+- New stages `docs-first:docs-merging`, `docs-first:pin-pushed` and `docs-first:code-merging`.
+  - `land` requires an open code PR into the base branch before it pushes anything.
+  - Before the docs merge, `land` re-checks that the code PR is still open and that the base
+    gitlink still lets the pin follow; when either check fails it turns off the docs PR's
+    auto-merge.
+  - The pin is built only on the code PR's head, and the code PR merges with
+    `--match-head-commit` set to the commit `land` verified.
+  - A base that moved its gitlink gets a rebuilt pin, merging the base into the branch when it
+    must.
+- `abandon` works at every docs-first stage while the code PR is not merged. It closes the docs
+  PR, or points at a revert when the docs PR already merged.
+- `status`, the handoff and `/sdlc:doctor` cover the new mode: the stage chain, the PR each stage
+  waits on, and a closed or retargeted code PR.
+
+### Fixed
+
+- In both PR landing modes, a code PR merged into a branch other than the base branch no longer
+  marks the branch landed. `land` follows a newer code PR from the branch into the base branch
+  instead (#319).
+
 ## [4.6.1] — 2026-12-03
 
 `sdlc` `3.6.0` → `3.7.0` (minor: PR landing mode for `/sdlc:land`, from #311 and #313.)

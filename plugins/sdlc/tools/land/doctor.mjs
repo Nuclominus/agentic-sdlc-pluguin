@@ -4,10 +4,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runGit, projectContext, isDirIgnored, gitVersion as realGitVersion } from "./git.mjs";
-import { loadDocsRepoConfig, overlapsPlans } from "./config.mjs";
-import { listStates, PR_LANDING } from "./state.mjs";
+import { loadDocsRepoConfig, overlapsPlans, PR_MODES } from "./config.mjs";
+import { listStates, PR_LANDING, DOCS_FIRST_LANDING } from "./state.mjs";
 import { defaultExec, failFast } from "./pr.mjs";
-import { waitingPr, earlyDocsPr, prNextAction } from "./status.mjs";
+import { waitingPr, earlyDocsPr, prNextAction, viewLandingPr } from "./status.mjs";
 import { LOCK_NAME, defaultPidAlive, isStale, releaseStaleLock as releaseStale } from "./lock.mjs";
 import { isRepo, docsRepoFor, earlyDocsWayOut, stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
 import { legacyRunLayout, MIGRATE_CLI } from "./migrate-runs.mjs";
@@ -135,7 +135,7 @@ function inspect(cwd, { gitVersion = realGitVersion, exec = defaultExec } = {}) 
     if (pending) findings.push(finding("archive-pending", "warn", pending, `${LAND_CLI} archive`));
     const kept = archiveKept(ctx.commonDir);
     if (kept) findings.push(finding("archive-kept", "ok", kept));
-    if (cfg.landing.mode === "pr") findings.push(...prModeFindings(ctx, cfg, failFast(exec), earlyDocs));
+    if (PR_MODES.includes(cfg.landing.mode)) findings.push(...prModeFindings(ctx, cfg, failFast(exec), earlyDocs));
   }
 
   for (const w of cfg.warnings) {
@@ -177,7 +177,7 @@ function inspect(cwd, { gitVersion = realGitVersion, exec = defaultExec } = {}) 
   return { findings, warnings: cfg.warnings };
 }
 
-function ghAuth(exec, cwd) {
+function ghAuth(exec, cwd, mode) {
   let r;
   try {
     r = exec("gh", ["auth", "status"], { cwd, env: { ...process.env, GH_PROMPT_DISABLED: "1" } });
@@ -186,20 +186,20 @@ function ghAuth(exec, cwd) {
   }
   if (r?.error) {
     return r.error.code === "ENOENT"
-      ? finding("gh-auth", "error", "gh is not installed; landing.mode pr lands through pull requests and needs it", "install the GitHub CLI (https://cli.github.com), then gh auth login")
+      ? finding("gh-auth", "error", `gh is not installed; landing.mode ${mode} lands through pull requests and needs it`, "install the GitHub CLI (https://cli.github.com), then gh auth login")
       : finding("gh-auth", "error", `gh did not answer: ${r.error.message}`, "check gh and the network, then gh auth status");
   }
   if (r.status !== 0) return finding("gh-auth", "error", `gh is not authenticated: ${String(r.stderr || r.stdout || "").trim().split("\n")[0]}`, "gh auth login");
-  return finding("gh-auth", "ok", "gh is installed and authenticated (landing.mode pr)");
+  return finding("gh-auth", "ok", `gh is installed and authenticated (landing.mode ${mode})`);
 }
 
 function prModeFindings(ctx, cfg, gh, earlyDocs) {
-  const auth = ghAuth(gh, ctx.mainRoot);
+  const auth = ghAuth(gh, ctx.mainRoot, cfg.landing.mode);
   if (auth.level !== "ok") return [auth];
   const out = [auth];
   for (const s of listStates(ctx.commonDir)) {
     const at = s.stage === "failed" ? s.failed_at : s.stage;
-    if (s.corrupt || !PR_LANDING.includes(at)) continue;
+    if (s.corrupt || !(PR_LANDING.includes(at) || DOCS_FIRST_LANDING.includes(at))) continue;
     const w = waitingPr(s, { mainRoot: ctx.mainRoot, cfg, gh });
     const early = earlyDocsPr(s, { mainRoot: ctx.mainRoot, cfg, gh });
     if (early) {
@@ -208,6 +208,10 @@ function prModeFindings(ctx, cfg, gh, earlyDocs) {
     }
     if (w?.state === "CLOSED") {
       out.push(finding("landing-pr-closed", "warn", `${s.branch} is at ${stageLabel(s)}, but its ${w.kind} PR #${w.number} was closed without merging`, prNextAction(s, w, early)));
+    }
+    const code = at === "docs-first:docs-merging" ? viewLandingPr(s, "code", "code_pr", { mainRoot: ctx.mainRoot, cfg, gh }) : null;
+    if (code?.state === "CLOSED") {
+      out.push(finding("landing-pr-closed", "warn", `${s.branch} is at ${stageLabel(s)}, but its code PR #${code.number} was closed without merging; its docs PR may still merge if auto-merge is on`, prNextAction(s, code)));
     }
   }
   return out;

@@ -2158,10 +2158,13 @@ cleanup removes this worktree. Skipped under `--dry-run`.
    handoff's next-step command. **Interactive:** `AskUserQuestion`
    "Land `<branch>` now?" with **Land now** / **Later**. When Step 4's checks failed, QA reported
    failing tests, or security findings were left unremediated, name each one in the question and
-   offer **Later** first. When the handoff's `## Where it stands` has a `Landing mode: pr` line
+   offer **Later** first. When the handoff's `## Where it stands` has a `Landing mode: pr (…)` line
    (ADR-0048), ask "Start landing `<branch>` through pull requests now?" instead and say that
    **Land now** merges the code PR at once if GitHub allows it, otherwise through auto-merge once
    the required reviews and checks pass; without branch protection nothing waits for review.
+   With `Landing mode: pr-docs-first` (ADR-0049) ask the same question and say that **Land now**
+   merges the docs PR first (the same way), then pins the docs submodule with one commit on the
+   code PR and merges it; a code PR rejected later leaves its docs on the docs main branch.
    With `Landing mode: local`, say that **Land now** merges and pushes straight to the code base
    branch and the docs main branch, with no pull requests. When the handoff lists
    `Config warning:` lines, name each one in the question. Only one about `docs_repo.landing`
