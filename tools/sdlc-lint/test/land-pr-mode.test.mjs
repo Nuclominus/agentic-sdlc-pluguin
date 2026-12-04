@@ -699,6 +699,12 @@ test("review: a code PR merged into another base does not land the branch", asyn
   const st = readState(common(), b);
   assert.equal(st.failed_at, "pr:code-merging");
   assert.match(st.reason, new RegExp(`code PR #${code.number} was merged into dev, not main`));
+  assert.match(st.next_action, /open a new pull request/);
+  const next = codePr(b);
+  const again = await land([b]);
+  assert.equal(again.code, 0, again.text);
+  assert.equal(readState(common(), b).code_pr.number, next.number);
+  assert.equal(next.auto, true);
 });
 
 test("review: abandon is not refused by a pr-mode code PR merged into another base", async () => {

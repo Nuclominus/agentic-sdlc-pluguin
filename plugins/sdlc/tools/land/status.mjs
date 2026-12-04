@@ -6,7 +6,7 @@ import { projectContext, runGit } from "./git.mjs";
 import { LOCK_NAME, isStale } from "./lock.mjs";
 import { stageLabel, docsPushedStage, codeNotPushed, unsealedRuns, isRepo } from "./guards.mjs";
 import { listStates, stateKey, STAGES, LOCAL_LANDING, PR_LANDING, DOCS_FIRST_LANDING } from "./state.mjs";
-import { prStatus, prView, defaultExec, failFast } from "./pr.mjs";
+import { prStatus, prView, prFor, defaultExec, failFast } from "./pr.mjs";
 
 const PR_PATH = [...PR_LANDING, ...DOCS_FIRST_LANDING];
 const MAIN_LINE = STAGES.filter((s) => s !== "abandoned" && s !== "failed" && !PR_PATH.includes(s));
@@ -138,11 +138,26 @@ export function waitingPr(s, ctx) {
   return kind ? viewLandingPr(s, kind, field, ctx) : null;
 }
 
-function heldCodePr(s, ctx) {
-  if (resumeAt(s) !== "docs-first:docs-merging") return null;
-  const v = viewLandingPr(s, "code", "code_pr", ctx);
-  if (v?.state === "CLOSED") return v;
-  return v?.state === "OPEN" && v.base && v.base !== ctx.cfg.baseBranch ? { ...v, retarget_to: ctx.cfg.baseBranch } : null;
+function replacementOf(s, { mainRoot, cfg, gh }) {
+  try {
+    const r = prFor(s.branch, cfg.baseBranch, { cwd: mainRoot, exec: gh });
+    return r.number !== s.code_pr.number && ["OPEN", "MERGED"].includes(r.state) && !r.crossRepo && r.base === cfg.baseBranch ? r : null;
+  } catch {
+    return null;
+  }
+}
+
+function heldCodePr(s, ctx, waitingOn) {
+  const atDocs = resumeAt(s) === "docs-first:docs-merging";
+  const v = atDocs ? viewLandingPr(s, "code", "code_pr", ctx) : waitingOn?.kind === "code" ? waitingOn : null;
+  if (!v || !s.code_pr?.number) return null;
+  const want = ctx.cfg.baseBranch;
+  const moved = v.base && v.base !== want;
+  const held = { ...v, merged_into: v.state === "MERGED" && moved ? v.base : null, retarget_to: v.state === "OPEN" && moved ? want : null, base_to: want };
+  if (!held.merged_into && !held.retarget_to && v.state !== "CLOSED") return null;
+  const next = replacementOf(s, ctx);
+  if (next) return atDocs ? null : { ...held, replaced_by: next.number };
+  return held;
 }
 
 export function earlyDocsPr(s, ctx) {
@@ -169,8 +184,10 @@ export function prNextAction(s, w, early = null) {
   const land = `/sdlc:land ${s.branch}`;
   if (w?.state === "UNKNOWN" && /no (docs )?checkout/.test(w.reason ?? "")) return land;
   if (w?.state === "UNKNOWN") return `check gh (installed, gh auth status, network), then ${land}`;
+  if (w?.merged_into) return `code PR #${w.number} was merged into ${w.merged_into}; open a new pull request from ${s.branch} into ${w.base_to}, then ${land} (it follows the new one); or /sdlc:land abandon ${s.branch}`;
   if (!w || !["OPEN", "CLOSED"].includes(w.state)) return land;
   const label = `${w.kind} PR #${w.number}`;
+  if (w.replaced_by) return `${land} (it follows code PR #${w.replaced_by})`;
   if (w.state === "CLOSED") {
     if (w.kind === "code" && early) return `reopen ${label}, then ${land}; docs PR #${early.number} is already merged, so abandon is closed (/sdlc:doctor shows the manual way out)`;
     if (w.kind === "code") return `reopen ${label}, then ${land}; or /sdlc:land abandon ${s.branch}`;
@@ -227,7 +244,7 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
       const openRuns = openRunsOf(s);
       const errorCurrent = currentError(s);
       const waitingOn = resumeAt(s) in WAITS_ON ? waitingPr(s, { mainRoot, cfg, gh }) : null;
-      const held = heldCodePr(s, { mainRoot, cfg, gh });
+      const held = heldCodePr(s, { mainRoot, cfg, gh }, waitingOn);
       const waiting = held ?? waitingOn;
       const early = waiting && waiting.state !== "UNKNOWN" ? earlyDocsPr(s, { mainRoot, cfg, gh }) : null;
       const failedStep = s.last_error?.step ?? "";
@@ -241,7 +258,7 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
       return {
         ...s, pr, pr_ref, waiting, pr_mode: inPrMode, landing, local_landing: !inPrMode && cfg.enabled && !HIDDEN.includes(s.stage), config_warnings: cfg.warnings ?? [], pr_mismatch: mismatch ? (mismatch.url ?? `#${mismatch.number}`) : null, derived,
         note: kind ? BLOCKING_NOTE[kind] : early ? `docs PR #${early.number} merged before the code PR: docs on the docs main branch describe unmerged code`
-          : held && waitingOn?.autoMerge ? `docs PR #${waitingOn.number} still has auto-merge on while code PR #${held.number} cannot land; /sdlc:land ${s.branch} turns it off` : null, openRuns, last_error_current: errorCurrent,
+          : held && !held.replaced_by && waitingOn?.kind === "docs" && waitingOn.autoMerge ? `docs PR #${waitingOn.number} still has auto-merge on while code PR #${held.number} cannot land; /sdlc:land ${s.branch} turns it off` : null, openRuns, last_error_current: errorCurrent,
         lock: lock && (lock.corrupt || lock.branch === s.branch) ? lock : null,
         docsAhead: docsAheadOf(cfg, s),
         nextAction: !blocked ? proposed : blockedBy === "likely" ? `likely blocked: ${finish}` : finish,

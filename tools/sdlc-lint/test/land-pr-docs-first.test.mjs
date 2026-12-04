@@ -483,6 +483,7 @@ test("review: a base gitlink off the docs main branch stops the land before the 
   assert.equal(st.failed_at, "docs-first:docs-merging");
   assert.equal(st.last_error.step, "pin");
   assert.match(st.reason, /diverged/);
+  assert.match(st.reason, /merging docs PR #\d+ would leave nothing code PR #\d+ could pin/);
   assert.equal(docsPr().state, "OPEN");
   assert.equal(codeR("rev-parse", `refs/heads/${b}`), p.codeTip);
 });
@@ -564,6 +565,7 @@ test("review: a code PR merged into another base fails the land, and land follow
   r = await land([b]);
   assert.equal(r.code, 0, r.text);
   assert.equal(readState(common(), b).code_pr.number, next.number);
+  assert.match(r.result.steps.join("\n"), new RegExp(`auto-merge \\(merge\\) on code PR #${next.number}`));
   assert.equal(next.auto, true);
   gh.complete(next.number);
   assert.equal((await land([b])).result.stage, "cleaned");
@@ -580,4 +582,65 @@ test("review: abandon is not refused by a code PR merged into another base", asy
   assert.equal(r.code, 0, r.text);
   assert.equal(stage(b), "abandoned");
   assert.equal(docsPr().state, "CLOSED");
+});
+
+test("review: a replacement code PR already merged into the base lands the branch, and abandon is refused", async () => {
+  const b = "elsewheredone";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(docsPr().number);
+  assert.equal((await land([b])).code, 0);
+  Object.assign(code, { state: "MERGED", base: "dev", auto: false });
+  assert.equal((await land([b])).code, 1);
+  const next = codePr(b);
+  next.auto = true;
+  gh.complete(next.number);
+  const quit = await abandon([b]);
+  assert.equal(quit.code, 1, quit.text);
+  assert.match(quit.result.error, new RegExp(`code PR #${next.number} is already merged into main`));
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "cleaned");
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
+});
+
+test("review: status at docs-merging points at a code PR merged into another base, and not at a closed one that has a replacement", async () => {
+  const b = "statuselsewhere";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  assert.equal(docsPr().auto, true);
+  Object.assign(code, { state: "MERGED", base: "dev" });
+  let row = (await statusRun([b], { cwd: fx.clone, exec: gh.exec })).result.rows[0];
+  assert.match(row.nextAction, new RegExp(`code PR #${code.number} was merged into dev; open a new pull request`));
+  assert.match(row.note, /still has auto-merge on/);
+  Object.assign(code, { state: "CLOSED", base: "main" });
+  codePr(b);
+  row = (await statusRun([b], { cwd: fx.clone, exec: gh.exec })).result.rows[0];
+  assert.doesNotMatch(row.nextAction, /reopen code PR/);
+});
+
+test("review: with merge_method merge a base gitlink in the docs PR's history passes the gate; squash refuses it", async () => {
+  const b = "inhistory";
+  const p = await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  bumpBase(p.docsTip);
+  let r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  gh.complete(docsPr().number);
+  r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  gh.complete(code.number);
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
+  docsFirst("  merge_method: squash\n");
+  const c = "inhistorysquash";
+  const q = await prepared(c);
+  codePr(c);
+  await land([c]);
+  bumpBase(q.docsTip);
+  r = await land([c]);
+  assert.equal(r.code, 1, r.text);
+  assert.equal(readState(common(), c).last_error.step, "pin");
 });

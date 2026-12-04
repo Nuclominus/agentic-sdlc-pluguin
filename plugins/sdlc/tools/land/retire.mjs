@@ -7,7 +7,7 @@ import { readState, writeState, transition, stateKey, IllegalTransition, DOCS_FI
 import { acquireLock } from "./lock.mjs";
 import { Refusal, LockBusy, gitFail } from "./errors.mjs";
 import { stashRun, setRunStatus, archiveRun, hasInterimRuns } from "./archive.mjs";
-import { prView, prDisableAuto, prClose, defaultExec } from "./pr.mjs";
+import { prView, prFor, prDisableAuto, prClose, defaultExec } from "./pr.mjs";
 import { headCarries } from "./landing-steps.mjs";
 import {
   isRepo, docsLosses, unpushedDocsBranch, otherDocsRefs, codeLosses, docsRepoFor, refuseIfDocsOnMain, earlyDocsWayOut,
@@ -197,6 +197,18 @@ function refuseEarlyDocs(ctx, cfg, state, exec) {
   if (v.state === "MERGED") throw refuse(`docs PR #${d} is already merged into ${cfg.mainBranch}; abandoning would leave those docs without their code. Land the code PR; ${earlyDocsWayOut(ctx.commonDir, state.branch)}`);
 }
 
+function refuseMergedReplacement(ctx, cfg, state, n, exec) {
+  let r;
+  try {
+    r = prFor(state.branch, cfg.baseBranch, { cwd: ctx.mainRoot, exec });
+  } catch (e) {
+    throw refuse(`cannot check the pull requests for ${state.branch} before abandoning: ${e.message}`);
+  }
+  if (r.state === "MERGED" && r.number !== n && !r.crossRepo && r.head === state.branch && r.base === cfg.baseBranch) {
+    throw refuse(`code PR #${r.number} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
+  }
+}
+
 function retractPrs(ctx, cfg, state, exec, warnings, { checkOnly = false } = {}) {
   const n = state.code_pr?.number;
   if (!n) return;
@@ -210,6 +222,7 @@ function retractPrs(ctx, cfg, state, exec, warnings, { checkOnly = false } = {})
   const merged = () => refuse(`code PR #${n} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
   let v = look();
   if (v.state === "MERGED" && v.base === cfg.baseBranch) throw merged();
+  if (v.state !== "OPEN") refuseMergedReplacement(ctx, cfg, state, n, exec);
   refuseEarlyDocs(ctx, cfg, state, exec);
   if (checkOnly) return;
   if (v.state === "OPEN" && v.autoMerge) {
@@ -250,6 +263,7 @@ function retractDocsFirst(ctx, cfg, state, exec, warnings, { checkOnly = false }
   const merged = () => refuse(`code PR #${n} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
   let v = look();
   if (v.state === "MERGED" && v.base === cfg.baseBranch) throw merged();
+  if (v.state !== "OPEN") refuseMergedReplacement(ctx, cfg, state, n, exec);
   const d = state.docs_pr?.number;
   const docs = d ? docsRepoFor(ctx, cfg, state) : null;
   if (d && !docs) throw refuse(`cannot check docs PR #${d} before abandoning: no docs checkout to run gh from; run git submodule update --init ${state.docs_path ?? cfg.path} in the main checkout, then abandon again`);

@@ -210,17 +210,29 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     return { ...created, head };
   }
 
+  function followNewCode(n, problem) {
+    const next = find(branch, cfg.baseBranch, codeCwd);
+    if (next.number === n || !["OPEN", "MERGED"].includes(next.state) || !ours(next, branch, cfg.baseBranch)) return null;
+    save({ code_pr: prOf(next) });
+    step(`code PR #${n} ${problem}; following code PR #${next.number} for ${branch} instead`);
+    return next;
+  }
+
+  const newCodeAction = () => `open a new pull request from ${branch} into ${cfg.baseBranch} (land follows it), then ${again}; or /sdlc:land abandon ${branch}`;
+
   function advanceCode() {
     const n = state.code_pr.number;
     const label = `code PR #${n}`;
     const v = view(n, codeCwd);
     if (v.state === "OPEN") return requestMerge(v, codeCwd, { kind: "code", label });
     if (v.state === "CLOSED") {
+      if (followNewCode(n, "was closed without merging")) return true;
       throw new StepFailed("code-pr", `${label} was closed without merging`, `reopen ${label}, then ${again}; or /sdlc:land abandon ${branch}`);
     }
     if (v.state !== "MERGED") throw new StepFailed("code-pr", `cannot read the state of ${label}`);
     if (v.base !== cfg.baseBranch) {
-      throw new StepFailed("code-pr", `${label} was merged into ${v.base}, not ${cfg.baseBranch}`, `merge ${v.base} into ${cfg.baseBranch} yourself, or /sdlc:land abandon ${branch}`);
+      if (followNewCode(n, `was merged into ${v.base}, not ${cfg.baseBranch}`)) return true;
+      throw new StepFailed("code-pr", `${label} was merged into ${v.base}, not ${cfg.baseBranch}`, newCodeAction());
     }
     const local = runGit(["rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: codeCwd });
     const tip = local.code === 0 ? local.stdout : null;
@@ -347,17 +359,13 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     const v = view(n, codeCwd);
     const problem = codeProblem(v);
     if (!problem) return v;
-    const next = find(branch, cfg.baseBranch, codeCwd);
-    if (next.number !== n && next.state === "OPEN" && ours(next, branch, cfg.baseBranch)) {
-      save({ code_pr: prOf(next) });
-      step(`code PR #${n} ${problem}; following code PR #${next.number} for ${branch} instead`);
-      return view(next.number, codeCwd);
-    }
+    const next = followNewCode(n, problem);
+    if (next) return next;
     const docsMerged = Boolean(state.docs_merge_commit && state.docs_pr);
     throw new StepFailed(
       "code-pr", `code PR #${n} ${problem}${docsMerged ? `; docs PR #${state.docs_pr.number} is already merged into ${cfg.mainBranch}` : ""}`,
       v.state === "MERGED"
-        ? `open a new pull request from ${branch} into ${cfg.baseBranch} (land follows it), then ${again}; or /sdlc:land abandon ${branch}`
+        ? newCodeAction()
         : `reopen code PR #${n} (or retarget it to ${cfg.baseBranch}), then ${again}; or /sdlc:land abandon ${branch}`,
     );
   }
@@ -402,7 +410,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     const keptHead = cfg.landing.mergeMethod === "merge" && v.headOid && hasCommit(I.docs, v.headOid);
     if (keptHead && hasCommit(I.docs, lt) && isAncestor(I.docs, lt, v.headOid)) return;
     throw new StepFailed(
-      "pin", `${I.base} points ${cfg.path} at ${short(lt)}, which has diverged from ${cfg.remote}/${cfg.mainBranch} of the docs repo; after docs PR #${v.number} merged, code PR #${state.code_pr.number} could not pin it`,
+      "pin", `${I.base} points ${cfg.path} at ${short(lt)}, which has diverged from ${cfg.remote}/${cfg.mainBranch} of the docs repo; merging docs PR #${v.number} would leave nothing code PR #${state.code_pr.number} could pin`,
       `point ${cfg.path} on ${cfg.baseBranch} at a commit of ${cfg.mainBranch} (a pull request in the code repo), then ${again}`,
     );
   }
@@ -531,9 +539,8 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
   }
 
   function advanceCodeDocsFirst() {
-    const n = state.code_pr.number;
-    const label = `code PR #${n}`;
     let v = codeView();
+    const label = `code PR #${state.code_pr.number}`;
     if (v.state === "OPEN") {
       const pin = ensurePin(state.pin_target);
       if (pin === null) return false;

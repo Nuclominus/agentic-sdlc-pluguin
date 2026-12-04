@@ -379,9 +379,11 @@ awaiting-decision -> docs-first:docs-merging -> docs-first:pin-pushed -> docs-fi
   include the docs merge. When the merge raced the pin push, the pin recorded in `pin_pushed` is
   recognised as land's own commit and the local branch is moved back (`rewindLocalBranch`), so
   cleanup still finds the branch merged.
-- **A code PR merged into another branch** fails (`codeProblem`); `codeView` follows a new open code
-  PR from the branch into `base_branch` instead of failing when one exists. `pr` mode's
-  `advanceCode` fails the same way, and `abandon` refuses only a merge into `base_branch`.
+- **A code PR merged into another branch** fails (`codeProblem`); `followNewCode` follows a new code
+  PR (open or merged) from the branch into `base_branch` instead of failing when one exists, from
+  `codeView` and from `pr` mode's `advanceCode` alike. `abandon` refuses a merge into
+  `base_branch`, of the recorded PR or of a replacement (`refuseMergedReplacement`). `status`
+  (`heldCodePr`) names the merge, and points at `land` when a replacement exists.
 - **abandon** at any `docs-first:*` stage while the code PR is not merged (`retractDocsFirst`): turns
   off auto-merge on the code PR, closes an open docs PR, and warns with a revert pointer when the docs
   PR already merged.
