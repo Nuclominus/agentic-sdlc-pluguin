@@ -315,6 +315,8 @@ Nothing here applies until `docs_repo` is set in `.sdlc/sdlc.local.yaml` (keys a
   (ADR-0048): `land` then pushes feature branches only and lands through a code PR, a docs PR and
   a docs submodule bump PR. Each merges at once when GitHub allows it, otherwise through auto-merge
   once the required reviews and checks pass, so review still depends on your branch protection.
+  `landing.mode: pr-docs-first` (ADR-0049) drops the bump PR: the docs PR merges first, then a
+  commit pinning the docs submodule rides on the code PR.
 - **Committed ignore lines.** `/.worktrees/` (or your `worktrees_dir`) and `/docs/plans/` must be in
   `.gitignore` on the base branch, committed and pushed: task worktrees are created from
   `<remote>/<base_branch>`, and `setup` refuses while either path is not ignored.
@@ -376,11 +378,18 @@ flowchart TD
     PCM -. no docs changes .-> L
     PDM -. base already carries the docs .-> L
     PCM -- "/sdlc:land abandon" --> AB
+    AD -- "landing.mode: pr-docs-first" --> FDM["docs-first:docs-merging"]
+    FDM --> FPP["docs-first:pin-pushed"] --> FCM["docs-first:code-merging"] --> L
+    FDM -. base already carries the docs .-> FCM
+    AD -. no docs changes .-> FPP
+    FDM & FPP & FCM -- "/sdlc:land abandon" --> AB
 ```
 
 In local mode `abandon` is allowed from every stage before `docs-pushed`; after that only `land` may
 continue. In pr mode (ADR-0048) it is allowed only at `pr:code-merging`, while neither the code PR
-nor the docs PR is merged. After `landed` the branch is closed. A failure during landing moves the branch to the side state
+nor the docs PR is merged. In pr-docs-first mode (ADR-0049) it is allowed at every `docs-first:*`
+stage while the code PR is not merged; a docs PR that already merged stays merged (`abandon` warns
+and points at a revert). After `landed` the branch is closed. A failure during landing moves the branch to the side state
 `failed` with the stage it left (`failed_at`), a reason and a next action. A local failure (before
 anything was pushed) can be landed again, abandoned, or returned to `awaiting-decision` by a new run.
 In local mode, when a PR was merged on GitHub before `land` and the merge kept the branch's commits, the status

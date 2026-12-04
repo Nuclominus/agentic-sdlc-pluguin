@@ -345,6 +345,42 @@ awaiting-decision -> pr:code-merging -> pr:docs-merging -> pr:bump-merging -> la
 - gh goes through one seam (`tools/land/pr.mjs`, injectable `exec`); the tests drive a fake gh that
   performs real merges into bare remotes whose pre-receive hook rejects any other push to `main`.
 
+## PR docs-first landing mode (ADR-0049)
+
+With `landing.mode: pr-docs-first` (see [[decisions/ADR-0049-pr-docs-first-landing-mode]]) the
+branch lands through two PRs, docs first, and the code PR carries the gitlink move. Stages:
+
+```
+awaiting-decision -> docs-first:docs-merging -> docs-first:pin-pushed -> docs-first:code-merging -> landed
+  awaiting-decision       -> docs-first:pin-pushed    (no docs change, base gitlink behind docs main)
+  awaiting-decision       -> docs-first:code-merging  (no docs change, base gitlink covers docs main)
+  docs-first:docs-merging -> docs-first:code-merging  (base gitlink already covers the docs merge,
+                                                       or the code PR was merged by hand)
+```
+
+- **Same engine as pr mode.** The flow lives in `landPrPass` (`tools/land/land-pr.mjs`), dispatched
+  by stage; `requestMerge`, `openDocs`, the closed-docs-PR replacement and `--accept-docs-rewrite`
+  are shared. `neutraliseGitlink` runs only on the pr path. The state records
+  `landing_mode: pr-docs-first` and `pin_target`.
+- **Code PR gate.** `findCodePr` refuses a missing, closed, retargeted or foreign code PR before
+  anything is pushed; every `docs-first:docs-merging` pass re-checks it (`codeView`) before enabling
+  the docs merge and turns the docs PR's auto-merge off when it fails.
+- **Pin** (`ensurePin`, idempotent, run on entering the pin and on every `docs-first:code-merging`
+  pass). Pin value: the base gitlink when it is at or past the target, the target when it descends
+  from the base gitlink, a `pin` failure when they diverged. If the 3-way result of merging the
+  branch (fork, base, branch gitlinks) is already that value, nothing is pushed; otherwise a
+  `chore: pin docs submodule at <sha>` commit, preceded by a merge of the base into the branch when
+  the base moved the gitlink since the fork and the pin differs from it. Pushed without force; the
+  local branch follows (fast-forward in the task worktree, else `update-ref`).
+- **A code PR merged before the pin** still lands; `land` warns that the base gitlink does not
+  include the docs merge.
+- **abandon** at any `docs-first:*` stage while the code PR is not merged (`retractDocsFirst`): turns
+  off auto-merge on the code PR, closes an open docs PR, and warns with a revert pointer when the docs
+  PR already merged.
+- **status/doctor.** Rows carry `landing` (`local | pr | pr-docs-first`); the handoff prints
+  `Landing mode: pr-docs-first (…)` and the docs-first stage chain; `gh-auth` and
+  `landing-pr-closed` cover both PR modes; `docs-without-code` never fires for a docs-first branch.
+
 ## Lock (D8)
 
 `<git-common-dir>/sdlc-merge.lock`, created atomically, holding `{pid, host, branch, started_at}`.
@@ -684,8 +720,8 @@ worktrees_dir: .worktrees   # must be git-ignored
 base_branch: develop        # default: origin/HEAD
 runs_archive: sdlc/runs     # inside the docs repo; relative, ref-safe, no '..'
 landing:
-  mode: local               # local (default, local merge) | pr (ADR-0048)
-  merge_method: merge       # merge | squash | rebase; used for every PR in pr mode
+  mode: local               # local (default, local merge) | pr (ADR-0048) | pr-docs-first (ADR-0049)
+  merge_method: merge       # merge | squash | rebase; used for every PR in the pr modes
 ```
 
 The feature is active only when `docs_repo` is present. When `base_branch` is unset and

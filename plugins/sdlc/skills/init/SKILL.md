@@ -91,9 +91,12 @@ file uses only the neutral override fields.
    # base_branch:                          # default: the branch origin/HEAD points to
    # runs_archive: sdlc/runs               # run records, inside the docs repo
    # runs_archive_max_file_mb: 10          # larger run files stay out of the archive; 0: no limit
-   # landing:                              # how /sdlc:land lands a branch (ADR-0048)
-   #   mode: local                         # local: merge and push here | pr: code, docs, bump PRs (needs gh)
-   #   merge_method: merge                 # merge | squash | rebase, for every PR in pr mode
+   # landing:                              # how /sdlc:land lands a branch (ADR-0048, ADR-0049)
+   #   mode: local                         # local | pr | pr-docs-first
+   #                                       #   local: merge and push here
+   #                                       #   pr: code, docs, bump PRs (needs gh)
+   #                                       #   pr-docs-first: docs PR, then a pin commit on the code PR (needs gh)
+   #   merge_method: merge                 # merge | squash | rebase, for every PR in the pr modes
    ```
 
    The block stays commented: init never switches the feature on. Like the rest of the file it is

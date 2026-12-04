@@ -248,8 +248,8 @@ Doctor finding ids: `git-version`, `worktrees-ignored`, `plans-not-ignored`, `gi
 `parked-live-lock` (error, manual fix only), `stale-leftovers`, `failed-branches`, `docs-without-code` (error: docs on main without code), `corrupt-state`,
 `archive-pending` (runs waiting to be archived), `archive-kept` (files kept out of the archive, for
 review), `legacy-run-layout` (error: run records behind a committed `docs/plans` symlink), and with
-`landing.mode: pr` `gh-auth` (error when gh is missing or not authenticated) and `landing-pr-closed`
-(a `pr:*` branch whose waiting PR was closed without merging). Its fix
+`landing.mode: pr` or `pr-docs-first` `gh-auth` (error when gh is missing or not authenticated) and
+`landing-pr-closed` (a `pr:*` or `docs-first:*` branch whose waiting PR was closed without merging). Its fix
 commands use the absolute path of `cli.mjs`.
 
 Every verb takes `--json` and exits `0` ok, `1` refused or failed with a reason, `2` usage error.
@@ -279,6 +279,14 @@ The configuration rules:
   when the repository disallows auto-merge) and returns while a PR waits for review or checks; run
   `land` again to continue. It needs `gh` installed and authenticated. The run archive still pushes
   straight to the docs main branch.
+- With `landing.mode: pr-docs-first` (ADR-0049), `land` lands through two pull requests, docs
+  first: the docs PR merges into the docs main branch, then `land` pushes one commit
+  (`chore: pin docs submodule at <sha>`) onto the existing code PR's branch that points the gitlink
+  at the docs merge, and the code PR merges carrying both. No bump PR; the code base branch never
+  points at docs that do not describe it. The trade-off: between the two merges the docs main branch
+  describes code that is not on the base yet, and a code PR rejected after its docs merged leaves
+  them there (`abandon` warns and points at a revert). With `merge_method: squash` the pin is
+  squashed into the code commit. Same `gh` needs as `pr`.
 - An unknown `landing.mode` or `landing.merge_method` falls back to the default with a warning.
 - `landing`, `worktrees_dir`, `base_branch`, `runs_archive` and `runs_archive_max_file_mb` are
   top-level keys, siblings of `docs_repo`. Nested under `docs_repo` they are ignored with a
