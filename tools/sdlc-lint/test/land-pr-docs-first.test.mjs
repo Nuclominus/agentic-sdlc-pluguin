@@ -1,0 +1,382 @@
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { landHarness, DOCS } from "./helpers/land-harness.mjs";
+import { fakeGh, protectMain } from "./helpers/fake-gh.mjs";
+import { run as landRun } from "../../../plugins/sdlc/tools/land/land.mjs";
+import { run as retireRun } from "../../../plugins/sdlc/tools/land/retire.mjs";
+import { readState } from "../../../plugins/sdlc/tools/land/state.mjs";
+import { run as statusRun } from "../../../plugins/sdlc/tools/land/status.mjs";
+import { run as doctorRun } from "../../../plugins/sdlc/tools/land/doctor.mjs";
+
+const { fx, common, codeR, docsR, commitFile, prepared, otherClone, path } = landHarness();
+
+let gh;
+
+function docsFirst(extra = "") {
+  writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), `docs_repo:\n  path: ${DOCS}\nlanding:\n  mode: pr-docs-first\n${extra}`);
+}
+
+beforeEach(() => {
+  gh = fakeGh();
+  protectMain(fx.codeRemote);
+  protectMain(fx.docsRemote);
+  docsFirst();
+});
+
+const land = (args) => landRun(args, { cwd: fx.clone, json: false, verb: "land", exec: gh.exec });
+const abandon = (args) => retireRun(args, { cwd: fx.clone, json: false, verb: "abandon", exec: gh.exec });
+const codePr = (b) => gh.open({ repo: fx.codeRemote, head: b, title: `feat: ${b}` });
+const docsPr = () => gh.prs.find((x) => x.repo === fx.docsRemote);
+const stage = (b) => readState(common(), b).stage;
+const subject = (rev) => codeR("log", "-1", "--format=%s", rev);
+const asPushedByMerge = { ...process.env, FAKE_GH_MERGE: "1" };
+
+function docsMainCommit(name, ref = "main") {
+  const dir = join(fx.root, `docs-${name}`);
+  fx.git(fx.root, "clone", "-q", fx.docsRemote, dir);
+  commitFile(dir, `${name}.md`, `${name}\n`, `docs: ${name}`);
+  const r = spawnSync("git", ["push", "origin", `HEAD:refs/heads/${ref}`], { cwd: dir, env: asPushedByMerge, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return fx.git(dir, "rev-parse", "HEAD");
+}
+
+function bumpBase(to) {
+  const dir = otherClone();
+  fx.git(dir, "pull", "--ff-only", "origin", "main");
+  fx.git(dir, "update-index", "--cacheinfo", `160000,${to},${DOCS}`);
+  fx.git(dir, "commit", "-m", "chore: another branch's pin");
+  assert.equal(spawnSync("git", ["push", "origin", "HEAD:main"], { cwd: dir, env: asPushedByMerge }).status, 0);
+}
+
+test("happy path: docs PR first, then a pin commit on the code PR, no bump PR; nothing pushed to either main", async () => {
+  const b = "feat/login";
+  const p = await prepared(b);
+  const code = codePr(b);
+
+  let r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(stage(b), "docs-first:docs-merging");
+  assert.equal(r.result.mode, "pr-docs-first");
+  const docs = docsPr();
+  assert.ok(docs, "docs PR opened");
+  assert.equal(r.result.waiting.kind, "docs");
+  assert.equal(r.result.waiting.number, docs.number);
+  assert.equal(docs.auto, true);
+  assert.equal(code.auto, false, "the code PR waits for the docs PR");
+  assert.equal(codeR("rev-parse", `refs/heads/${b}`), p.codeTip);
+
+  r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(stage(b), "docs-first:docs-merging", "still open: no stage change");
+
+  gh.complete(docs.number);
+  r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(stage(b), "docs-first:code-merging");
+  assert.equal(r.result.waiting.kind, "code");
+  assert.equal(code.auto, true);
+  const docsMerge = docsR("rev-parse", "main");
+  assert.equal(subject(`refs/heads/${b}`), `chore: pin docs submodule at ${docsMerge.slice(0, 12)}`);
+  assert.equal(codeR("rev-parse", `refs/heads/${b}:${DOCS}`), docsMerge);
+  assert.equal(codeR("rev-parse", `refs/heads/${b}^`), p.codeTip);
+  assert.equal(fx.git(p.wt, "rev-parse", "HEAD"), codeR("rev-parse", `refs/heads/${b}`), "the local branch follows the pushed pin");
+
+  gh.complete(code.number);
+  r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "cleaned");
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsMerge);
+  assert.equal(gh.prs.length, 2, "no bump PR");
+  assert.equal(existsSync(p.wt), false);
+  assert.deepEqual(path(b), ["docs-first:docs-merging", "docs-first:pin-pushed", "docs-first:code-merging", "landed", "cleaned"]);
+  const st = readState(common(), b);
+  assert.equal(st.landing_mode, "pr-docs-first");
+  assert.equal(st.docs_merge_commit, docsMerge);
+  assert.equal(st.code_pr.number, code.number);
+});
+
+test("auto-merge disallowed: land merges the docs PR, pins and merges the code PR in one call", async () => {
+  gh.policy.autoAllowed = false;
+  const b = "direct";
+  const p = await prepared(b);
+  codePr(b);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "cleaned");
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
+  assert.equal(codeR("show", "main:feature.txt"), b);
+  assert.ok(docsR("log", "--format=%s", "main").includes("docs: feature"));
+  assert.equal(gh.prs.length, 2);
+  assert.ok(p.codeTip);
+});
+
+test("no docs change and the base already covers the docs main tip: no docs PR, no pin", async () => {
+  gh.policy.autoAllowed = false;
+  const b = "nodocs";
+  const p = await prepared(b, { docs: false });
+  codePr(b);
+  const gitlink = codeR("rev-parse", `main:${DOCS}`);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "cleaned");
+  assert.equal(gh.prs.length, 1);
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), gitlink);
+  assert.ok(codeR("rev-list", "main").includes(p.codeTip), "the code PR merged as is");
+  assert.deepEqual(path(b), ["docs-first:code-merging", "landed", "cleaned"]);
+});
+
+test("no docs change but the base gitlink is behind the docs main tip: the code PR is pinned to the tip", async () => {
+  gh.policy.autoAllowed = false;
+  const b = "behind";
+  await prepared(b, { docs: false });
+  const tip = docsMainCommit("elsewhere");
+  codePr(b);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "cleaned");
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), tip);
+  assert.deepEqual(path(b), ["docs-first:pin-pushed", "docs-first:code-merging", "landed", "cleaned"]);
+});
+
+for (const [name, arrange, why] of [
+  ["missing", () => {}, /no pull request for/],
+  ["closed", (b) => { codePr(b).state = "CLOSED"; }, /is closed/],
+  ["retargeted", (b) => { codePr(b).base = "dev"; }, /no pull request for cp-retargeted/],
+]) {
+  test(`a ${name} code PR is refused before anything is pushed or opened`, async () => {
+    const b = `cp-${name}`;
+    await prepared(b);
+    arrange(b);
+    const r = await land([b]);
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.result.error, why);
+    assert.equal(stage(b), "awaiting-decision");
+    assert.equal(docsPr(), undefined, "no docs PR");
+    assert.notEqual(spawnSync("git", ["--git-dir", fx.docsRemote, "rev-parse", "--verify", "-q", `refs/heads/${b}`]).status, 0, "docs branch not pushed");
+  });
+}
+
+test("a code PR closed while the docs PR waits: auto-merge on the docs PR is turned off and the land fails before docs merge", async () => {
+  const b = "closedlater";
+  await prepared(b);
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  const docs = docsPr();
+  assert.equal(docs.auto, true);
+  code.state = "CLOSED";
+  let r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  const st = readState(common(), b);
+  assert.equal(st.failed_at, "docs-first:docs-merging");
+  assert.match(st.reason, /closed/);
+  assert.match(st.next_action, /reopen code PR/);
+  assert.equal(docs.auto, false);
+  assert.equal(docs.state, "OPEN");
+  code.state = "OPEN";
+  r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(stage(b), "docs-first:docs-merging");
+  assert.equal(docs.auto, true);
+});
+
+test("a code PR retargeted while the docs PR waits fails the land before the docs merge", async () => {
+  const b = "retargetlater";
+  await prepared(b);
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  code.base = "dev";
+  const r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  const st = readState(common(), b);
+  assert.equal(st.failed_at, "docs-first:docs-merging");
+  assert.match(st.reason, /targets dev, not main/);
+  assert.equal(docsPr().auto, false);
+  assert.equal(docsPr().state, "OPEN");
+});
+
+test("the base moved its gitlink past the pin while the code PR waited: the pin is rebuilt and the code PR still merges", async () => {
+  const b = "moved";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(docsPr().number);
+  assert.equal((await land([b])).code, 0);
+  const later = docsMainCommit("later");
+  bumpBase(later);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(stage(b), "docs-first:code-merging");
+  assert.equal(codeR("rev-parse", `refs/heads/${b}:${DOCS}`), later);
+  gh.complete(code.number);
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), later);
+  assert.equal((await land([b])).result.stage, "cleaned");
+});
+
+test("the base moved its gitlink behind the docs merge: land merges the base into the branch, then pins", async () => {
+  const b = "rebuilt";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  const between = docsMainCommit("between");
+  bumpBase(between);
+  gh.complete(docsPr().number);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  const docsMerge = docsR("rev-parse", "main");
+  assert.equal(subject(`refs/heads/${b}`), `chore: pin docs submodule at ${docsMerge.slice(0, 12)}`);
+  assert.match(subject(`refs/heads/${b}^`), /^Merge origin\/main into rebuilt/);
+  gh.complete(code.number);
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsMerge);
+});
+
+test("a base gitlink that diverged from the docs main branch fails the pin and pushes nothing", async () => {
+  const b = "diverged";
+  const p = await prepared(b);
+  codePr(b);
+  await land([b]);
+  const side = docsMainCommit("side", "side");
+  bumpBase(side);
+  gh.complete(docsPr().number);
+  const r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  const st = readState(common(), b);
+  assert.equal(st.failed_at, "docs-first:docs-merging");
+  assert.equal(st.last_error.step, "pin");
+  assert.match(st.reason, /diverged/);
+  assert.equal(codeR("rev-parse", `refs/heads/${b}`), p.codeTip);
+});
+
+test("a code PR merged by hand before the pin lands with a warning that the base gitlink lags", async () => {
+  const b = "early";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  code.auto = true;
+  gh.complete(code.number);
+  gh.complete(docsPr().number);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "cleaned");
+  assert.match(r.result.warnings.join("\n"), /merged before the docs pin/);
+  assert.notEqual(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
+});
+
+test("a gitlink move on the branch is not undone: the pin replaces it", async () => {
+  gh.policy.autoAllowed = false;
+  const b = "gl";
+  const p = await prepared(b);
+  fx.git(p.wt, "update-index", "--cacheinfo", `160000,${p.docsTip},${DOCS}`);
+  fx.git(p.wt, "commit", "-m", "chore: move the pointer");
+  codePr(b);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "cleaned");
+  assert.doesNotMatch(codeR("log", "--format=%s", "main"), /undo the docs submodule move/);
+  assert.match(codeR("log", "--format=%s", "main"), /chore: move the pointer/);
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
+});
+
+test("--docs-only is refused in pr-docs-first mode", async () => {
+  const b = "flag";
+  await prepared(b);
+  codePr(b);
+  const r = await land([b, "--docs-only"]);
+  assert.equal(r.code, 1);
+  assert.match(r.result.error, /--docs-only belongs to the local landing mode; in pr-docs-first mode/);
+});
+
+test("squash merges land and clean up; the pin is squashed into the code commit", async () => {
+  docsFirst("  merge_method: squash\n");
+  gh.policy.autoAllowed = false;
+  const b = "squashy";
+  await prepared(b);
+  codePr(b);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(r.result.stage, "cleaned", JSON.stringify(r.result.warnings));
+  assert.equal(codeR("show", "main:feature.txt"), b);
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
+  assert.doesNotMatch(subject("main"), /pin docs submodule/);
+});
+
+test("abandon while the docs PR waits closes it and leaves the code PR open", async () => {
+  const b = "drop";
+  await prepared(b);
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  const docs = docsPr();
+  const r = await abandon([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(docs.state, "CLOSED");
+  assert.equal(code.state, "OPEN");
+  assert.doesNotMatch(r.text, /revert/);
+  assert.equal(stage(b), "abandoned");
+});
+
+test("abandon after the docs PR merged warns that it cannot be un-merged and points at a revert", async () => {
+  const b = "dropafter";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  const docs = docsPr();
+  gh.complete(docs.number);
+  assert.equal((await land([b])).code, 0);
+  assert.equal(code.auto, true);
+  const r = await abandon([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.text, new RegExp(`docs PR #${docs.number} is already merged into main.*revert`, "s"));
+  assert.equal(code.auto, false);
+  assert.equal(code.state, "OPEN");
+  assert.equal(stage(b), "abandoned");
+});
+
+test("abandon is refused once the code PR merged", async () => {
+  const b = "toolate";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(docsPr().number);
+  await land([b]);
+  gh.complete(code.number);
+  const r = await abandon([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, /already merged/);
+  assert.equal(stage(b), "docs-first:code-merging");
+});
+
+const handoff = async (b) => (await statusRun([b, "--handoff"], { cwd: fx.clone, exec: gh.exec })).text;
+const authed = (cmd, args, opts) => (cmd === "gh" && args[0] === "auth" ? { status: 0, stdout: "", stderr: "Logged in" } : gh.exec(cmd, args, opts));
+const doctor = async (exec = authed) => (await doctorRun([], { cwd: fx.clone, exec })).result.findings;
+
+test("the handoff names the pr-docs-first mode, its stage chain and the PR it waits on", async () => {
+  const b = "shown";
+  await prepared(b);
+  codePr(b);
+  let text = await handoff(b);
+  assert.match(text, /Landing mode: pr-docs-first \(docs PR first, then a commit pinning the docs submodule on the code PR; no bump PR\)\./);
+  assert.match(text, /\*\*\[awaiting-decision\]\*\* → docs-first:docs-merging → docs-first:pin-pushed → docs-first:code-merging → landed → cleaned/);
+  await land([b]);
+  text = await handoff(b);
+  assert.match(text, /Waiting on: docs PR #\d+ — OPEN/);
+  assert.match(text, /Docs PR: #\d+/);
+});
+
+test("doctor checks gh and reports a closed code PR for a docs-first branch, and no docs-without-code once docs merged", async () => {
+  const b = "doc";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(docsPr().number);
+  await land([b]);
+  let f = await doctor();
+  assert.ok(f.some((x) => x.id === "gh-auth" && x.level === "ok"));
+  assert.equal(f.some((x) => x.id === "docs-without-code"), false);
+  code.state = "CLOSED";
+  f = await doctor();
+  const closed = f.find((x) => x.id === "landing-pr-closed");
+  assert.ok(closed, JSON.stringify(f));
+  assert.match(closed.message, /code PR #\d+ was closed without merging/);
+});

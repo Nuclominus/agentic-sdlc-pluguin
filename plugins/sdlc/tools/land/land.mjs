@@ -2,8 +2,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext } from "./git.mjs";
-import { loadDocsRepoConfig } from "./config.mjs";
-import { readState, writeState, listStates, transition, LOCAL_LANDING, PR_LANDING, IllegalTransition } from "./state.mjs";
+import { loadDocsRepoConfig, PR_MODES } from "./config.mjs";
+import { readState, writeState, listStates, transition, LOCAL_LANDING, PR_LANDING, DOCS_FIRST_LANDING, IllegalTransition } from "./state.mjs";
 import { acquireLock, stillHeld } from "./lock.mjs";
 import { Refusal, LockBusy, cleanupBranch, docsLosses, codeLosses, markRuns, drainRuns } from "./retire.mjs";
 import { stageLabel, docsPushedStage, codeNotPushed, docsShas, unsealedRuns } from "./guards.mjs";
@@ -13,7 +13,8 @@ import {
 } from "./landing-steps.mjs";
 import { landPrPass } from "./land-pr.mjs";
 
-const LANDABLE = ["awaiting-decision", "failed", ...LOCAL_LANDING, "docs-pushed", "code-pushed", ...PR_LANDING];
+const PR_PATH = [...PR_LANDING, ...DOCS_FIRST_LANDING];
+const LANDABLE = ["awaiting-decision", "failed", ...LOCAL_LANDING, "docs-pushed", "code-pushed", ...PR_PATH];
 const LOCK_LOST = "merge lock lost before push";
 
 export class LandFailed extends Refusal {
@@ -41,7 +42,7 @@ function check(ctx, cfg, state, branch) {
   if (!LANDABLE.includes(state.stage)) throw refuse(`cannot land ${branch} at stage ${state.stage}; land needs awaiting-decision or a landing stage`);
   if (state.stage === "failed" && !LANDABLE.includes(state.failed_at)) throw refuse(`cannot resume ${branch} from failed_at ${state.failed_at}`);
   const at = resumeAt(state);
-  if (at === "code-pushed" || PR_LANDING.includes(at)) return;
+  if (at === "code-pushed" || PR_PATH.includes(at)) return;
   const wt = state.worktree;
   if (existsSync(wt)) {
     const open = unsealedRuns(wt);
@@ -64,7 +65,13 @@ function check(ctx, cfg, state, branch) {
   }
 }
 
-const prPath = (cfg, state) => PR_LANDING.includes(resumeAt(state)) || (resumeAt(state) === "awaiting-decision" && cfg.landing.mode === "pr");
+const prModeOf = (cfg, state) => {
+  const at = resumeAt(state);
+  if (DOCS_FIRST_LANDING.includes(at)) return "pr-docs-first";
+  if (PR_LANDING.includes(at)) return "pr";
+  return at === "awaiting-decision" && PR_MODES.includes(cfg.landing.mode) ? cfg.landing.mode : null;
+};
+const prPath = (cfg, state) => prModeOf(cfg, state) !== null;
 
 export async function landBranch({ cwd, branch, docsOnly = false, keep = false, waitSec = 0, acceptDocsRewrite = false }, seams = {}) {
   const ctx = projectContext(cwd);
@@ -73,8 +80,8 @@ export async function landBranch({ cwd, branch, docsOnly = false, keep = false, 
   if (!cfg.enabled) throw refuse(`docs_repo is not configured in .sdlc/sdlc.local.yaml${cfg.warnings.length ? ` (${cfg.warnings.join("; ")})` : ""}`);
   const first = readState(ctx.commonDir, branch);
   check(ctx, cfg, first, branch);
-  if (docsOnly && prPath(cfg, first)) throw refuse("--docs-only belongs to the local landing mode; in pr mode run land without it");
-  if (acceptDocsRewrite && !prPath(cfg, first)) throw refuse("--accept-docs-rewrite belongs to the pr landing mode");
+  if (docsOnly && prPath(cfg, first)) throw refuse(`--docs-only belongs to the local landing mode; in ${prModeOf(cfg, first)} mode run land without it`);
+  if (acceptDocsRewrite && !prPath(cfg, first)) throw refuse("--accept-docs-rewrite belongs to the pr and pr-docs-first landing modes");
   const lock = acquireLock(ctx.commonDir, { branch, waitSec });
   if (!lock.ok) throw new LockBusy(lock.holder);
   try {
@@ -124,7 +131,7 @@ async function landLocked({ cwd, ctx, cfg, branch, docsOnly, keep, lock, acceptD
   };
 
   if (prPath(cfg, state)) {
-    report.mode = "pr";
+    report.mode = prModeOf(cfg, state);
     try {
       state = landPrPass({ ctx, cfg, branch, state, report, fence, exec: seams.exec, acceptDocsRewrite });
     } catch (e) {

@@ -1,15 +1,25 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
-import { loadDocsRepoConfig } from "./config.mjs";
+import { loadDocsRepoConfig, PR_MODES } from "./config.mjs";
 import { projectContext, runGit } from "./git.mjs";
 import { LOCK_NAME, isStale } from "./lock.mjs";
 import { stageLabel, docsPushedStage, codeNotPushed, unsealedRuns, isRepo } from "./guards.mjs";
-import { listStates, stateKey, STAGES, LOCAL_LANDING, PR_LANDING } from "./state.mjs";
+import { listStates, stateKey, STAGES, LOCAL_LANDING, PR_LANDING, DOCS_FIRST_LANDING } from "./state.mjs";
 import { prStatus, prView, defaultExec, failFast } from "./pr.mjs";
 
-const MAIN_LINE = STAGES.filter((s) => s !== "abandoned" && s !== "failed" && !PR_LANDING.includes(s));
-const PR_LINE = [...MAIN_LINE.slice(0, MAIN_LINE.indexOf("awaiting-decision") + 1), ...PR_LANDING, "landed", "cleaned"];
+const PR_PATH = [...PR_LANDING, ...DOCS_FIRST_LANDING];
+const MAIN_LINE = STAGES.filter((s) => s !== "abandoned" && s !== "failed" && !PR_PATH.includes(s));
+const UNTIL_DECISION = MAIN_LINE.slice(0, MAIN_LINE.indexOf("awaiting-decision") + 1);
+const LINES = {
+  local: MAIN_LINE,
+  pr: [...UNTIL_DECISION, ...PR_LANDING, "landed", "cleaned"],
+  "pr-docs-first": [...UNTIL_DECISION, ...DOCS_FIRST_LANDING, "landed", "cleaned"],
+};
+const MODE_TEXT = {
+  pr: "Landing mode: pr (code PR, then docs PR, then a docs submodule bump PR).",
+  "pr-docs-first": "Landing mode: pr-docs-first (docs PR first, then a commit pinning the docs submodule on the code PR; no bump PR).",
+};
 const HIDDEN = ["cleaned", "abandoned"];
 const NO_PR_YET = ["setup", "in-progress", "docs-committed"];
 const DERIVABLE = ["docs-committed", "pr-open", "awaiting-decision", ...LOCAL_LANDING, "docs-pushed"];
@@ -24,13 +34,22 @@ const RUN_FREE = ["landed", "cleaned", "abandoned", "code-pushed"];
 const COLUMNS = ["branch", "stage", "runs", "docs↑", "PR", "next"];
 
 const resumeAt = (s) => (s.stage === "failed" ? s.failed_at : s.stage);
-const blockKind = (s) => (PR_LANDING.includes(resumeAt(s)) ? null : docsPushedStage(s) ? "certain" : codeNotPushed(s) && s.docs_published ? "likely" : null);
+const blockKind = (s) => (PR_PATH.includes(resumeAt(s)) ? null : docsPushedStage(s) ? "certain" : codeNotPushed(s) && s.docs_published ? "likely" : null);
 const isLandAction = (a) => /(^|then )\/sdlc:land (?!cleanup )/.test(a);
 
 const LOCAL_ONLY = [...LOCAL_LANDING, "docs-pushed", "code-pushed", "landed", "cleaned", "abandoned"];
-const prMode = (s, cfg) => s.landing_mode === "pr" || PR_LANDING.includes(resumeAt(s)) || (cfg.landing?.mode === "pr" && !LOCAL_ONLY.includes(resumeAt(s)));
+function landingModeOf(s, cfg) {
+  const at = resumeAt(s);
+  if (PR_MODES.includes(s.landing_mode)) return s.landing_mode;
+  if (DOCS_FIRST_LANDING.includes(at)) return "pr-docs-first";
+  if (PR_LANDING.includes(at)) return "pr";
+  return PR_MODES.includes(cfg.landing?.mode) && !LOCAL_ONLY.includes(at) ? cfg.landing.mode : "local";
+}
 const REVIEW_TEXT = { APPROVED: "approved", CHANGES_REQUESTED: "changes requested", REVIEW_REQUIRED: "review required" };
-const WAITS_ON = { "pr:code-merging": ["code", "code_pr"], "pr:docs-merging": ["docs", "docs_pr"], "pr:bump-merging": ["bump", "bump_pr"] };
+const WAITS_ON = {
+  "pr:code-merging": ["code", "code_pr"], "pr:docs-merging": ["docs", "docs_pr"], "pr:bump-merging": ["bump", "bump_pr"],
+  "docs-first:docs-merging": ["docs", "docs_pr"], "docs-first:pin-pushed": ["code", "code_pr"], "docs-first:code-merging": ["code", "code_pr"],
+};
 const PR_KINDS = [["Code PR", "code_pr"], ["Docs PR", "docs_pr"], ["Bump PR", "bump_pr"]];
 
 export const normaliseNext = (text) => String(text).replace(/(^|then )land (?=\S)/g, "$1/sdlc:land ");
@@ -192,7 +211,8 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
       const live = needsPr(s) ? prStatus(s.branch, { cwd: mainRoot || cwd, exec: gh }) : null;
       const mismatch = otherPr(pr_ref, live) ? live : null;
       const pr = mismatch ? null : live;
-      const inPrMode = prMode(s, cfg);
+      const landing = landingModeOf(s, cfg);
+      const inPrMode = landing !== "local";
       const merged = !inPrMode && pr?.state === "MERGED" && DERIVABLE.includes(resumeAt(s));
       const derived = merged && inRemoteBase(mainRoot, cfg, s.branch) ? "pr-merged-externally" : null;
       const kind = blockKind(s);
@@ -209,7 +229,7 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
       const blocked = Boolean(blocks && isLandAction(proposed));
       const finish = `finish /sdlc:land ${blocker?.branch} first`;
       return {
-        ...s, pr, pr_ref, waiting, pr_mode: inPrMode, local_landing: !inPrMode && cfg.enabled && !HIDDEN.includes(s.stage), config_warnings: cfg.warnings ?? [], pr_mismatch: mismatch ? (mismatch.url ?? `#${mismatch.number}`) : null, derived,
+        ...s, pr, pr_ref, waiting, pr_mode: inPrMode, landing, local_landing: !inPrMode && cfg.enabled && !HIDDEN.includes(s.stage), config_warnings: cfg.warnings ?? [], pr_mismatch: mismatch ? (mismatch.url ?? `#${mismatch.number}`) : null, derived,
         note: kind ? BLOCKING_NOTE[kind] : early ? `docs PR #${early.number} merged before the code PR: docs on the docs main branch describe unmerged code` : null, openRuns, last_error_current: errorCurrent,
         lock: lock && (lock.corrupt || lock.branch === s.branch) ? lock : null,
         docsAhead: docsAheadOf(cfg, s),
@@ -238,7 +258,7 @@ export function renderStatus(rows) {
 
 function stageLine(row) {
   const at = resumeAt(row);
-  const line = row.pr_mode ? PR_LINE : MAIN_LINE;
+  const line = LINES[row.landing ?? (row.pr_mode ? "pr" : "local")] ?? MAIN_LINE;
   return line.map((s) => (s === at ? `**[${s}]**` : s)).join(" → ");
 }
 
@@ -263,13 +283,13 @@ function landingPrLines(row) {
     const extra = [w.state === "UNKNOWN" ? (w.reason ?? UNKNOWN_HINT) : null, w.state === "OPEN" ? waitText(w) : null, w.mergeable === "CONFLICTING" ? "conflicting" : null];
     lines.push(`Waiting on: ${w.kind} PR #${w.number} — ${w.state}${extra.some(Boolean) ? ` (${extra.filter(Boolean).join("; ")})` : ""}`);
   }
-  return lines.length ? ["", "Landing pull requests (pr mode):", ...lines] : [];
+  return lines.length ? ["", `Landing pull requests (${row.landing ?? "pr"} mode):`, ...lines] : [];
 }
 
 export function renderHandoff(row) {
   const worktree = row.worktree ? `${row.worktree}${existsSync(row.worktree) ? "" : " (removed)"}` : "none recorded";
   const stands = [`Branch \`${row.branch}\` is at \`${stageLabel(row)}\`.`, `Worktree: ${worktree}`];
-  if (row.pr_mode) stands.push("Landing mode: pr (code PR, then docs PR, then a docs submodule bump PR).");
+  if (row.pr_mode) stands.push(MODE_TEXT[row.landing] ?? MODE_TEXT.pr);
   else if (row.local_landing) stands.push("Landing mode: local (merge and push here, straight to the code base branch and the docs main branch; no pull requests).");
   for (const w of row.config_warnings ?? []) stands.push(`Config warning: ${w}`);
   if (row.note) stands.push(`Note: ${row.note}.`);

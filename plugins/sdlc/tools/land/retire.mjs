@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
-import { readState, writeState, transition, stateKey, IllegalTransition } from "./state.mjs";
+import { readState, writeState, transition, stateKey, IllegalTransition, DOCS_FIRST_LANDING } from "./state.mjs";
 import { acquireLock } from "./lock.mjs";
 import { Refusal, LockBusy, gitFail } from "./errors.mjs";
 import { stashRun, setRunStatus, archiveRun, hasInterimRuns } from "./archive.mjs";
@@ -237,17 +237,64 @@ function retractPrs(ctx, cfg, state, exec, warnings, { checkOnly = false } = {})
   }
 }
 
+function retractDocsFirst(ctx, cfg, state, exec, warnings, { checkOnly = false } = {}) {
+  const n = state.code_pr?.number;
+  if (!n) return;
+  const look = () => {
+    try {
+      return prView(n, { cwd: ctx.mainRoot, exec });
+    } catch (e) {
+      throw refuse(`cannot check code PR #${n} before abandoning: ${e.message}`);
+    }
+  };
+  const merged = () => refuse(`code PR #${n} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
+  let v = look();
+  if (v.state === "MERGED") throw merged();
+  const d = state.docs_pr?.number;
+  const docs = d ? docsRepoFor(ctx, cfg, state) : null;
+  if (d && !docs) throw refuse(`cannot check docs PR #${d} before abandoning: no docs checkout to run gh from; run git submodule update --init ${state.docs_path ?? cfg.path} in the main checkout, then abandon again`);
+  let dv = null;
+  if (d) {
+    try {
+      dv = prView(d, { cwd: docs, exec });
+    } catch (e) {
+      throw refuse(`cannot check docs PR #${d} before abandoning: ${e.message}; check gh access to the docs repository, then abandon again`);
+    }
+  }
+  if (checkOnly) return;
+  if (v.state === "OPEN" && v.autoMerge) {
+    const r = prDisableAuto(n, { cwd: ctx.mainRoot, exec });
+    v = look();
+    if (v.state === "MERGED") throw merged();
+    if (!r.ok || v.autoMerge) throw refuse(`could not turn off auto-merge on code PR #${n}: ${r.reason || "still on"}; turn it off on GitHub, then abandon again`);
+    warnings.push(`turned off auto-merge on code PR #${n}`);
+  }
+  if (v.state === "OPEN") warnings.push(`code PR #${n} stays open (${v.url ?? "no url"}); close it on GitHub unless you will land ${state.branch} again`);
+  if (dv?.state === "OPEN") {
+    const r = prClose(d, { cwd: docs, exec, comment: `Closed: ${state.branch} was abandoned.` });
+    warnings.push(r.ok ? `closed docs PR #${d}` : `could not close docs PR #${d}: ${r.reason}; close it on GitHub before it merges`);
+  }
+  if (dv?.state === "MERGED") {
+    const sha = state.docs_merge_commit ?? dv.mergeCommit;
+    warnings.push(`docs PR #${d} is already merged into ${cfg.mainBranch} (pr-docs-first lands docs before code) and abandon cannot un-merge it: revert it on ${cfg.mainBranch} if the code will not land (GitHub's Revert button on docs PR #${d}${sha ? `, or a pull request reverting ${sha.slice(0, 12)}` : ""})`);
+  }
+}
+
 export async function abandonBranch({ cwd, branch, keepWorktree = false, discardDocs = false, discardChanges = false }, { locked = false, report: out = {}, exec = defaultExec } = {}) {
   const { ctx, cfg } = load(cwd);
   return withLock(ctx, branch, locked, (lock) => {
     let state = loadState(ctx, branch);
     const warnings = [...cfg.warnings];
     transition(state, "abandoned");
-    const prLanding = (state.stage === "failed" ? state.failed_at : state.stage) === "pr:code-merging";
+    const at = state.stage === "failed" ? state.failed_at : state.stage;
+    const prLanding = at === "pr:code-merging";
+    const docsFirst = DOCS_FIRST_LANDING.includes(at);
     if (prLanding) retractPrs(ctx, cfg, state, exec, warnings, { checkOnly: true });
+    if (docsFirst) retractDocsFirst(ctx, cfg, state, exec, warnings, { checkOnly: true });
     refuseIfDocsOnMain(cfg, state, docsRepoFor(ctx, cfg, state));
     if (!keepWorktree && !state.adopted && existsSync(state.worktree)) guardLoss(cfg, state, branch, { discardDocs, discardChanges }, warnings);
     if (prLanding) retractPrs(ctx, cfg, state, exec, warnings);
+    if (docsFirst) retractDocsFirst(ctx, cfg, state, exec, warnings);
     if (pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings) && !state.docs_branch_pushed) {
       state = writeState(ctx.commonDir, branch, { ...state, docs_branch_pushed: true });
     }

@@ -442,7 +442,7 @@ test("--accept-docs-rewrite is refused in local mode", async () => {
   await prepared(b);
   const r = await land([b, "--accept-docs-rewrite"]);
   assert.equal(r.code, 1);
-  assert.match(r.result.error, /belongs to the pr landing mode/);
+  assert.match(r.result.error, /belongs to the pr and pr-docs-first landing modes/);
 });
 
 const handoff = async (b) => (await statusRun([b, "--handoff"], { cwd: fx.clone, exec: gh.exec })).result.row;
