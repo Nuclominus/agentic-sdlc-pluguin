@@ -4,7 +4,9 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
-`sdlc` `3.7.0` → `3.8.0` (minor: the `pr-docs-first` landing mode for `/sdlc:land`, from #319.)
+## [4.7.0] — 2026-12-05
+
+`sdlc` `3.7.0` → `3.8.0` (minor: the `pr-docs-first` landing mode for `/sdlc:land`, from #319, and a config warning fix from #317.)
 
 ### Added
 
@@ -37,6 +39,10 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 - In both PR landing modes, a code PR merged into a branch other than the base branch no longer
   marks the branch landed. `land` follows a newer code PR from the branch into the base branch
   instead (#319).
+- A `landing:` block (or another top-level key) nested under `docs_repo` is no longer ignored
+  silently: `loadDocsRepoConfig()` warns on every misplaced or unknown key and names the landing
+  mode actually in effect. The land handoff and the land question show the mode and every config
+  warning before you confirm (sdlc; #317).
 
 ## [4.6.1] — 2026-12-03
 
