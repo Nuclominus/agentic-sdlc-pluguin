@@ -55,8 +55,8 @@ is no bump PR. `local` (ADR-0044) stays the default; `pr` (ADR-0048) is unchange
   merges the base into the branch (the gitlink resolved to the base's), so the code PR does not
   conflict on the gitlink. It works only on the code PR's head: on every pass, a local branch that
   differs from the remote one is refused and auto-merge on the code PR is turned off (local commits
-  the PR does not carry are never pushed unreviewed, and a head pushed after the pin never merges
-  unchecked). The PR is read again just before the push, which is skipped when it moved or merged
+  the PR does not carry are never pushed unreviewed, and a head pushed after the pin is caught on the
+  next `land` pass; while auto-merge stays on between passes, GitHub decides what it merges). The PR is read again just before the push, which is skipped when it moved or merged
   meanwhile. The local branch then moves to the pushed commit, and `land` merges the code PR with
   `--match-head-commit` set to the commit it verified, waiting while GitHub still shows another
   head. The check runs again on every `docs-first:code-merging` pass, so a base that
