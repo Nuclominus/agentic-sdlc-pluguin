@@ -60,14 +60,14 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     return hasCommit(I.docs, docsSha) && hasCommit(I.docs, current) && isAncestor(I.docs, docsSha, current);
   }
 
-  function requestMerge(v, cwd, { kind, label, method = cfg.landing.mergeMethod, deleteBranch = false }) {
+  function requestMerge(v, cwd, { kind, label, method = cfg.landing.mergeMethod, deleteBranch = false, matchHead = null }) {
     if (v.autoMerge) {
       step(`waiting for ${label} to merge (auto-merge is on${checksText(v)})`);
       report.waiting = { kind, ...prOf(v) };
       return false;
     }
     fence(`${kind}-pr-merge`);
-    const auto = prMerge(v.number, { cwd, method, auto: true, deleteBranch, exec });
+    const auto = prMerge(v.number, { cwd, method, auto: true, deleteBranch, matchHead, exec });
     let after = view(v.number, cwd);
     if (after.state === "MERGED") {
       step(`merged ${label}`);
@@ -78,7 +78,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
       report.waiting = { kind, ...prOf(v) };
       return false;
     }
-    const direct = prMerge(v.number, { cwd, method, auto: false, deleteBranch, exec });
+    const direct = prMerge(v.number, { cwd, method, auto: false, deleteBranch, matchHead, exec });
     after = view(v.number, cwd);
     if (after.state === "MERGED") {
       step(`merged ${label} (auto-merge unavailable: ${auto.reason})`);
@@ -368,7 +368,6 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     );
   }
 
-  // Leaves the code PR's merge pointing the gitlink at the docs merge, or at a later docs main commit the base already has.
   function ensurePin(target, codeNumber = state.code_pr?.number) {
     fetchCode(I);
     fetchDocs(I);
@@ -380,10 +379,18 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     const lb = link(tip);
     const merged = lb === lf ? lt : lt === lf || lb === lt ? lb : null;
     if (merged === want) return false;
+    const remoteRef = `refs/remotes/${cfg.remote}/${branch}`;
+    const remote = runGit(["rev-parse", "--verify", "-q", remoteRef], { cwd: codeCwd });
+    if (remote.code === 0 && remote.stdout !== tip) {
+      refuseRemoteAhead(I.int, remoteRef, `refs/heads/${branch}`, `${cfg.remote}/${branch} in the code repo`);
+      const extra = runGit(["rev-list", "--oneline", tip, "--not", remoteRef], { cwd: codeCwd }).stdout;
+      throw new Refusal(`${branch} has commits code PR #${codeNumber} does not carry; push them so they are reviewed there, or drop them, then ${again}:\n${extra.split("\n").map((l) => `  ${l}`).join("\n")}`);
+    }
     git("pin", ["checkout", "--no-recurse-submodules", "--detach", "--force", tip], I.int);
     if (lt !== lf && want !== lt) {
       const r = runGit(["merge", "--no-ff", "--no-commit", I.base], { cwd: I.int });
-      if (r.code !== 0 && runGit(["diff", "--name-only", "--diff-filter=U"], { cwd: I.int }).stdout.split("\n").some((f) => f && f !== cfg.path)) {
+      const midMerge = runGit(["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: I.int }).code === 0;
+      if (r.code !== 0 && (!midMerge || runGit(["diff", "--name-only", "--diff-filter=U"], { cwd: I.int }).stdout.split("\n").some((f) => f && f !== cfg.path))) {
         runGit(["merge", "--abort"], { cwd: I.int });
         throw new StepFailed("pin", `merging ${I.base} into ${branch} for the docs pin conflicts: ${r.stdout || r.stderr}`, `merge ${I.base} into ${branch} in ${state.worktree} and resolve the conflict, then ${again}`);
       }
@@ -394,7 +401,13 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     git("pin", ["update-index", "--cacheinfo", `160000,${want},${cfg.path}`], I.int);
     git("pin", ["commit", "-m", pinMessageOf(want)], I.int);
     const sha = git("pin", ["rev-parse", "HEAD"], I.int);
-    refuseRemoteAhead(I.int, `refs/remotes/${cfg.remote}/${branch}`, sha, `${cfg.remote}/${branch} in the code repo`);
+    const now = view(codeNumber, codeCwd);
+    if (now.state !== "OPEN" || now.headOid !== tip) {
+      resetCode(I);
+      step(`code PR #${codeNumber} changed while the pin was built (${now.state}, head ${short(now.headOid)}); nothing pushed, ${again} to retry`);
+      report.waiting = { kind: "code", ...prOf(now) };
+      return null;
+    }
     fence("pin-push");
     git("pin-push", ["push", "--no-recurse-submodules", cfg.remote, `${sha}:refs/heads/${branch}`], codeCwd);
     moveLocalBranch(sha, tip);
@@ -410,7 +423,9 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
       persist("docs-first:code-merging");
       return true;
     }
-    persist(ensurePin(target) ? "docs-first:pin-pushed" : "docs-first:code-merging");
+    const pinned = ensurePin(target);
+    if (pinned === null) return false;
+    persist(pinned ? "docs-first:pin-pushed" : "docs-first:code-merging");
     return true;
   }
 
@@ -464,8 +479,13 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     const label = `code PR #${n}`;
     let v = codeView();
     if (v.state === "OPEN") {
-      if (state.pin_target && ensurePin(state.pin_target)) v = view(n, codeCwd);
-      return requestMerge(v, codeCwd, { kind: "code", label });
+      const pinned = state.pin_target ? ensurePin(state.pin_target) : false;
+      if (pinned === null) return false;
+      if (pinned) {
+        v = codeView();
+        if (v.state !== "OPEN") return true;
+      }
+      return requestMerge(v, codeCwd, { kind: "code", label, matchHead: v.headOid });
     }
     const local = runGit(["rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: codeCwd });
     const tip = local.code === 0 ? local.stdout : null;
@@ -475,9 +495,11 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     fetchCode(I);
     save({ code_merge_commit: v.mergeCommit, code_merged_head: v.headOid });
     step(`${label} is merged into ${cfg.baseBranch} (${short(v.mergeCommit)})`);
-    if (state.pin_target && !covered(state.pin_target)) {
+    if (state.docs_pr && state.pin_target && !covered(state.pin_target)) {
       const at = git("pin", ["rev-parse", `${I.base}:${cfg.path}`], I.int);
-      report.warnings.push(`${label} merged before the docs pin: ${I.base} points ${cfg.path} at ${short(at)}, which does not include docs ${short(state.pin_target)}; the next pr-docs-first land pins a later docs commit, or bump it by hand`);
+      report.warnings.push(hasCommit(I.docs, at) && isAncestor(I.docs, at, I.docsMain)
+        ? `${label} merged before the docs pin: ${I.base} points ${cfg.path} at ${short(at)}, which does not include docs ${short(state.pin_target)}; the next pr-docs-first land pins a later docs commit, or bump it by hand`
+        : `${label} merged before the docs pin and left ${I.base} pointing ${cfg.path} at ${short(at)}, which is not on ${I.docsMain} of the docs repo; point it at a ${cfg.mainBranch} commit by hand (a pull request in the code repo): later pr-docs-first lands refuse until then`);
     }
     persist("landed");
     return true;

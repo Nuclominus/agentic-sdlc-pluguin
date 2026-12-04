@@ -111,6 +111,8 @@ test("auto-merge disallowed: land merges the docs PR, pins and merges the code P
   assert.ok(docsR("log", "--format=%s", "main").includes("docs: feature"));
   assert.equal(gh.prs.length, 2);
   assert.ok(p.codeTip);
+  const codeMerge = gh.calls.find((c) => c.repo === gh.prs[0].repo && c.args[1] === "merge" && !c.args.includes("--auto"));
+  assert.ok(codeMerge?.args.includes("--match-head-commit"), JSON.stringify(gh.calls.map((c) => c.args)));
 });
 
 test("no docs change and the base already covers the docs main tip: no docs PR, no pin", async () => {
@@ -379,4 +381,70 @@ test("doctor checks gh and reports a closed code PR for a docs-first branch, and
   const closed = f.find((x) => x.id === "landing-pr-closed");
   assert.ok(closed, JSON.stringify(f));
   assert.match(closed.message, /code PR #\d+ was closed without merging/);
+});
+
+test("review: local commits the code PR does not carry stop the pin instead of being pushed with it", async () => {
+  const b = "localextra";
+  const p = await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  fx.git(p.wt, "commit", "--allow-empty", "-m", "feat: unreviewed");
+  gh.complete(docsPr().number);
+  const r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, new RegExp(`commits code PR #${code.number} does not carry`));
+  assert.equal(codeR("rev-parse", `refs/heads/${b}`), p.codeTip);
+  assert.equal(stage(b), "docs-first:docs-merging");
+});
+
+test("review: an early code merge that left the base gitlink off the docs main branch says so", async () => {
+  docsFirst("  merge_method: squash\n");
+  const b = "offmain";
+  const p = await prepared(b);
+  fx.git(p.wt, "update-index", "--cacheinfo", `160000,${p.docsTip},${DOCS}`);
+  fx.git(p.wt, "commit", "-m", "chore: move the pointer");
+  const code = codePr(b);
+  await land([b]);
+  code.auto = true;
+  gh.complete(code.number);
+  gh.complete(docsPr().number);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.result.warnings.join("\n"), /which is not on origin\/main of the docs repo/);
+});
+
+test("review: no docs PR and a code PR merged before land: no false pin warning", async () => {
+  const b = "nodocsmerged";
+  const p = await prepared(b, { docs: false });
+  docsMainCommit("ahead");
+  fx.git(p.wt, "push", "-q", "origin", b);
+  const code = codePr(b);
+  code.auto = true;
+  gh.complete(code.number);
+  const r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.doesNotMatch(r.result.warnings.join("\n"), /merged before the docs pin/);
+});
+
+test("review: abandon is refused when the docs PR cannot be closed", async () => {
+  const b = "noclose";
+  await prepared(b);
+  codePr(b);
+  await land([b]);
+  const exec = (cmd, args, opts) => (args[1] === "close" ? { status: 1, stdout: "", stderr: "HTTP 502" } : gh.exec(cmd, args, opts));
+  const r = await retireRun([b], { cwd: fx.clone, json: false, verb: "abandon", exec });
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, /could not close docs PR #\d+/);
+  assert.equal(stage(b), "docs-first:docs-merging");
+});
+
+test("review: doctor reports a code PR closed while the docs PR waits", async () => {
+  const b = "closedwait";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  code.state = "CLOSED";
+  const closed = (await doctor()).find((x) => x.id === "landing-pr-closed");
+  assert.ok(closed);
+  assert.match(closed.message, new RegExp(`code PR #${code.number} was closed without merging`));
 });

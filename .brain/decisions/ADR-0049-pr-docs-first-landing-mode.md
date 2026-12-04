@@ -42,8 +42,10 @@ is no bump PR. `local` (ADR-0044) stays the default; `pr` (ADR-0048) is unchange
 - **D5 The code PR gates the docs merge.** `land` requires an open same-repository code PR from the
   branch into `base_branch` before it pushes anything, and checks it again on every pass before it
   enables the docs PR's merge. Missing, closed or retargeted: refused (a `docs-first:docs-merging`
-  pass fails and first turns off auto-merge on the docs PR), so docs never land for a change that has
-  no open code PR.
+  pass fails and first turns off auto-merge on the docs PR), so `land` never merges docs, or leaves
+  auto-merge on, for a change that has no open code PR. The check runs when `land` runs: once the
+  docs PR has auto-merge on, GitHub may still merge it after the code PR is closed, so `doctor`
+  reports a closed code PR at `docs-first:docs-merging` (`landing-pr-closed`).
 - **D6 The pin.** In the integration worktree `land` reads the base gitlink `Lt` and the target `T`
   (the docs merge commit, or the docs main tip when there is no docs PR). The pin value `P` is `Lt`
   when `Lt` is at or past `T`, `T` when `T` descends from `Lt`, and refused when they diverged (the
@@ -51,17 +53,24 @@ is no bump PR. `local` (ADR-0044) stays the default; `pr` (ADR-0048) is unchange
   base, nothing is pushed. Otherwise `land` commits `chore: pin docs submodule at <sha>` on the
   branch tip; when the base moved its gitlink since the fork point and `P` differs from it, it first
   merges the base into the branch (the gitlink resolved to the base's), so the code PR does not
-  conflict on the gitlink. It pushes the branch (refused while the remote branch has commits the
-  local one lacks) and moves the local branch to the pushed commit. The check runs again on every
-  `docs-first:code-merging` pass, so a base that moved its gitlink while the code PR waited gets a
-  rebuilt pin. ADR-0048 D7's gitlink undo (`neutraliseGitlink`) never runs in this mode.
+  conflict on the gitlink. It builds only on the code PR's head: a local branch that differs from
+  the remote one is refused (local commits the PR does not carry are never pushed unreviewed), and
+  the PR is read again just before the push, which is skipped when it moved or merged meanwhile.
+  The local branch then moves to the pushed commit, and `land` merges the code PR with
+  `--match-head-commit`. The check runs again on every `docs-first:code-merging` pass, so a base that
+  moved its gitlink while the code PR waited gets a rebuilt pin. ADR-0048 D7's gitlink undo
+  (`neutraliseGitlink`) never runs in this mode.
 - **D7 A code PR merged by hand before the pin** lands without it: `land` still merges the docs PR,
   skips the pin, marks the branch `landed` and warns that the base gitlink lags the docs merge. The
   next `pr-docs-first` land pins a descendant of it (docs merges are monotonic on the docs main
-  branch), or the user bumps it by hand.
+  branch), or the user bumps it by hand. When the branch had moved the gitlink itself to a docs
+  branch commit that a squash or rebase docs merge left off the docs main branch, the warning says
+  so: later docs-first lands refuse (diverged) until the gitlink is pointed at a docs main commit by
+  hand.
 - **D8 Abandon.** `abandon` stays open at every `docs-first:*` stage (and failed at one) while the
   code PR is not merged: it asks gh first, refuses once the code PR merged, turns off auto-merge on
-  both PRs, closes an open docs PR and leaves the code PR open with a warning. A docs PR that already
+  the code PR, closes an open docs PR (refusing when it cannot) and leaves the code PR open with a
+  warning. A docs PR that already
   merged cannot be un-merged: `abandon` warns and points at a revert on the docs main branch.
 - **D9 Surface.** `status --handoff` prints `Landing mode: pr-docs-first (…)` and the docs-first
   stage chain; `doctor` runs `gh-auth` and `landing-pr-closed` for both PR modes and does not report
@@ -79,6 +88,8 @@ is no bump PR. `local` (ADR-0044) stays the default; `pr` (ADR-0048) is unchange
 - `merge_method: squash` squashes the pin into the code commit, which is expected. A pin rebuilt on a
   moved base adds a merge commit to the branch (as GitHub's "Update branch" does); a repository that
   only allows rebase merges may refuse it, and the stage fails with gh's reason.
+- A gitlink move the branch made itself is kept until the pin replaces it, so a code PR merged by
+  hand before the pin carries it to the base (D7).
 - A docs branch that adds nothing still pins the code PR to the docs main tip when the base gitlink
   is behind it, so the code PR may carry other branches' docs.
 

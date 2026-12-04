@@ -118,8 +118,11 @@ export function prCreate({ cwd, base, head, title, body, exec = defaultExec }) {
   return { number: numberOfUrl(url), url };
 }
 
-export function prMerge(number, { cwd, method = "merge", auto = false, deleteBranch = false, exec = defaultExec }) {
-  const args = ["pr", "merge", String(number), `--${method}`, ...(auto ? ["--auto"] : []), ...(deleteBranch ? ["--delete-branch"] : [])];
+export function prMerge(number, { cwd, method = "merge", auto = false, deleteBranch = false, matchHead = null, exec = defaultExec }) {
+  const args = [
+    "pr", "merge", String(number), `--${method}`, ...(auto ? ["--auto"] : []), ...(deleteBranch ? ["--delete-branch"] : []),
+    ...(matchHead ? ["--match-head-commit", matchHead] : []),
+  ];
   const r = gh("merge", exec, args, cwd);
   return { ok: r.ok, reason: r.err || r.out };
 }

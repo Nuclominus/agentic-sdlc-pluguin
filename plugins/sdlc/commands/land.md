@@ -101,8 +101,11 @@ merges carrying the code and the pin. There is no bump PR. The stages are
 - The waiting, `--docs-only`, `--accept-docs-rewrite` and `gh` rules of PR landing mode apply. The
   `waiting` field's `kind` is `docs` or `code`.
 - `land` refuses before it pushes anything when the code PR is missing, closed or targets another
-  branch, and fails before the docs PR merges when that happens later (turning off auto-merge on the
-  docs PR), so docs never land for a change without an open code PR.
+  branch, and when that happens later it fails before merging the docs PR and turns off its
+  auto-merge. That check runs only when `land` runs: once auto-merge is on, GitHub may still merge
+  the docs PR after the code PR is closed (`/sdlc:doctor` reports it as `landing-pr-closed`).
+- The pin is built on the code PR's head. Local commits the PR does not carry are refused, never
+  pushed with the pin: push them yourself so they are reviewed, or drop them.
 - Pushing the pin re-runs the code PR's checks. If the base branch moved the gitlink meanwhile,
   `land` rebuilds the pin (merging the base into the branch when it must) on its next call.
 - With `merge_method: squash` the pin is squashed into the code commit; that is expected.

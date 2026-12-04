@@ -144,7 +144,7 @@ export function earlyDocsPr(s, ctx) {
   return v?.state === "MERGED" ? v : null;
 }
 
-function viewLandingPr(s, kind, field, { mainRoot, cfg, gh }) {
+export function viewLandingPr(s, kind, field, { mainRoot, cfg, gh }) {
   const ref = s[field];
   if (!ref?.number) return null;
   const cwd = kind === "docs" ? docsCheckout(mainRoot, cfg, s) : mainRoot;

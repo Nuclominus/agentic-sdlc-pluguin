@@ -7,7 +7,7 @@ import { runGit, projectContext, isDirIgnored, gitVersion as realGitVersion } fr
 import { loadDocsRepoConfig, overlapsPlans, PR_MODES } from "./config.mjs";
 import { listStates, PR_LANDING, DOCS_FIRST_LANDING } from "./state.mjs";
 import { defaultExec, failFast } from "./pr.mjs";
-import { waitingPr, earlyDocsPr, prNextAction } from "./status.mjs";
+import { waitingPr, earlyDocsPr, prNextAction, viewLandingPr } from "./status.mjs";
 import { LOCK_NAME, defaultPidAlive, isStale, releaseStaleLock as releaseStale } from "./lock.mjs";
 import { isRepo, docsRepoFor, earlyDocsWayOut, stageLabel, docsPushedStage, codeNotPushed, docsShas } from "./guards.mjs";
 import { legacyRunLayout, MIGRATE_CLI } from "./migrate-runs.mjs";
@@ -208,6 +208,10 @@ function prModeFindings(ctx, cfg, gh, earlyDocs) {
     }
     if (w?.state === "CLOSED") {
       out.push(finding("landing-pr-closed", "warn", `${s.branch} is at ${stageLabel(s)}, but its ${w.kind} PR #${w.number} was closed without merging`, prNextAction(s, w, early)));
+    }
+    const code = at === "docs-first:docs-merging" ? viewLandingPr(s, "code", "code_pr", { mainRoot: ctx.mainRoot, cfg, gh }) : null;
+    if (code?.state === "CLOSED") {
+      out.push(finding("landing-pr-closed", "warn", `${s.branch} is at ${stageLabel(s)}, but its code PR #${code.number} was closed without merging; its docs PR may still merge if auto-merge is on`, prNextAction(s, code)));
     }
   }
   return out;

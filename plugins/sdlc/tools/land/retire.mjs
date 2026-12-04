@@ -272,7 +272,8 @@ function retractDocsFirst(ctx, cfg, state, exec, warnings, { checkOnly = false }
   if (v.state === "OPEN") warnings.push(`code PR #${n} stays open (${v.url ?? "no url"}); close it on GitHub unless you will land ${state.branch} again`);
   if (dv?.state === "OPEN") {
     const r = prClose(d, { cwd: docs, exec, comment: `Closed: ${state.branch} was abandoned.` });
-    warnings.push(r.ok ? `closed docs PR #${d}` : `could not close docs PR #${d}: ${r.reason}; close it on GitHub before it merges`);
+    if (!r.ok) throw refuse(`could not close docs PR #${d}: ${r.reason}; close it on GitHub, then abandon again`);
+    warnings.push(`closed docs PR #${d}`);
   }
   if (dv?.state === "MERGED") {
     const sha = state.docs_merge_commit ?? dv.mergeCommit;
