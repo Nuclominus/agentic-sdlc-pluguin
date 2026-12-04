@@ -96,5 +96,5 @@ is no bump PR. `local` (ADR-0044) stays the default; `pr` (ADR-0048) is unchange
   is behind it, so the code PR may carry other branches' docs.
 
 ## Related
-- Implemented by: issue #315
+- Implemented by: #319 (issue #315)
 - Relates to: [[decisions/ADR-0048-pr-landing-mode]] / [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]] / [[architecture/docs-repo-worktrees]]

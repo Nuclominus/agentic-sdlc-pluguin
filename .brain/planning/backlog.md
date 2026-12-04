@@ -294,7 +294,7 @@ docs merge skips what `abandon` does (keep run records, mark runs, delete the la
 supported `abandon --docs-merged-early` is the candidate; `stateFileOf` duplicates the private
 `stateFile`; doctor's `gh auth status` is not scoped to the remote's host.
 
-### K3-j — Two-PR landing mode, docs first *(standalone; follows K3-a, issue #315)*
+### K3-j — Two-PR landing mode, docs first *(standalone; follows K3-a, issue #315, PR #319)*
 Decided in [[decisions/ADR-0049-pr-docs-first-landing-mode]]: opt-in `landing.mode: pr-docs-first`.
 The docs PR merges first, then `land` pushes a `chore: pin docs submodule at <sha>` commit onto the
 existing code PR, which merges carrying it; no bump PR. Still owed: one land on a real GitHub
