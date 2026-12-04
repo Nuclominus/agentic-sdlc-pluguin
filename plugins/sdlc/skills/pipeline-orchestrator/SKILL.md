@@ -2162,6 +2162,10 @@ cleanup removes this worktree. Skipped under `--dry-run`.
    (ADR-0048), ask "Start landing `<branch>` through pull requests now?" instead and say that
    **Land now** merges the code PR at once if GitHub allows it, otherwise through auto-merge once
    the required reviews and checks pass; without branch protection nothing waits for review.
+   With `Landing mode: local`, say that **Land now** merges and pushes straight to the code base
+   branch and the docs main branch, with no pull requests. When the handoff lists
+   `Config warning:` lines, name each one in the question and offer **Later** first; one about
+   `docs_repo.landing` means the configured landing mode is not in effect.
    **Later** → print the handoff's next-step command.
    **Land now** → take the main root: the first `worktree ` line of `git worktree list --porcelain`
    (run it alone and read that line). Then run `land` and the handoff each in its own subshell with

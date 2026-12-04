@@ -217,3 +217,40 @@ test("an unknown merge method warns and falls back to merge", () => {
   assert.deepEqual(c.landing, { mode: "pr", mergeMethod: "merge" });
   assert.match(c.warnings.join("\n"), /landing\.merge_method 'octopus'/);
 });
+
+test("landing nested under docs_repo is ignored with a warning that names the local fallback", () => {
+  const c = load("docs_repo:\n  path: docs-site\n  landing:\n    mode: pr\n");
+  assert.equal(c.enabled, true);
+  assert.deepEqual(c.landing, { mode: "local", mergeMethod: "merge" });
+  assert.equal(c.warnings.length, 1);
+  assert.match(c.warnings[0], /^docs_repo\.landing is ignored: landing is a top-level key/);
+  assert.match(c.warnings[0], /until then landing mode is local/);
+});
+
+test("nested landing next to a top-level one: the top-level one applies, still warned", () => {
+  const c = load("docs_repo:\n  path: docs-site\n  landing:\n    mode: local\nlanding:\n  mode: pr\n");
+  assert.deepEqual(c.landing, { mode: "pr", mergeMethod: "merge" });
+  assert.match(c.warnings.join("\n"), /docs_repo\.landing is ignored: .*; the top-level landing applies$/);
+});
+
+for (const k of ["worktrees_dir: .wt", "base_branch: develop", "runs_archive: sdlc/runs", "runs_archive_max_file_mb: 5"]) {
+  const key = k.split(":")[0];
+  test(`${key} nested under docs_repo warns that it belongs at the top level`, () => {
+    const c = load(`docs_repo:\n  path: docs-site\n  ${k}\n`);
+    assert.equal(c.enabled, true);
+    assert.deepEqual(c.warnings, [`docs_repo.${key} is ignored: ${key} is a top-level key of .sdlc/sdlc.local.yaml, a sibling of docs_repo — move it out of docs_repo`]);
+  });
+}
+
+test("an unknown key under docs_repo warns; known keys do not", () => {
+  assert.deepEqual(load("docs_repo:\n  path: docs-site\n  main_branch: main\n  remote: origin\n").warnings, []);
+  const c = load("docs_repo:\n  path: docs-site\n  mainbranch: trunk\n");
+  assert.deepEqual(c.warnings, ["docs_repo.mainbranch is not a docs_repo key (known: path, main_branch, remote); ignored"]);
+});
+
+test("a misplaced key is reported even when docs_repo is disabled for another reason", () => {
+  const c = load("docs_repo:\n  landing:\n    mode: pr\n");
+  assert.equal(c.enabled, false);
+  assert.match(c.warnings.join("\n"), /docs_repo\.landing is ignored/);
+  assert.match(c.warnings.join("\n"), /docs_repo\.path is missing/);
+});

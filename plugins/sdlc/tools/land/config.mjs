@@ -45,6 +45,19 @@ function landingOf(raw, warnings) {
   return { mode, mergeMethod };
 }
 
+const DOCS_REPO_KEYS = Object.freeze(["path", "main_branch", "remote"]);
+const TOP_LEVEL_KEYS = Object.freeze(["landing", "worktrees_dir", "base_branch", "runs_archive", "runs_archive_max_file_mb"]);
+
+function misplacedKeyWarnings(d, doc) {
+  return Object.keys(d).filter((k) => !DOCS_REPO_KEYS.includes(k)).map((k) => {
+    if (!TOP_LEVEL_KEYS.includes(k)) return `docs_repo.${k} is not a docs_repo key (known: ${DOCS_REPO_KEYS.join(", ")}); ignored`;
+    const effect = k !== "landing" ? "" : doc.landing == null
+      ? "; until then landing mode is local: land merges and pushes straight to the base branches, with no pull requests"
+      : "; the top-level landing applies";
+    return `docs_repo.${k} is ignored: ${k} is a top-level key of .sdlc/sdlc.local.yaml, a sibling of docs_repo — move it out of docs_repo${effect}`;
+  });
+}
+
 const dashSegment = (p) => p.split("/").some((seg) => seg.startsWith("-"));
 
 const REF_SAFE = /^(?!-)[A-Za-z0-9._/-]+$/;
@@ -68,6 +81,7 @@ export function loadDocsRepoConfig(repoRoot) {
     warnings.push("docs_repo in .sdlc/sdlc.local.yaml must be a mapping — docs_repo disabled");
     return off();
   }
+  warnings.push(...misplacedKeyWarnings(d, doc));
   if (typeof d.path !== "string" || !d.path.trim()) {
     warnings.push("docs_repo.path is missing — docs_repo disabled");
     return off();
