@@ -448,3 +448,25 @@ test("review: doctor reports a code PR closed while the docs PR waits", async ()
   assert.ok(closed);
   assert.match(closed.message, new RegExp(`code PR #${code.number} was closed without merging`));
 });
+
+test("review: a head pushed onto the code PR after the pin stops the land and turns off its auto-merge", async () => {
+  const b = "pushedafter";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(docsPr().number);
+  assert.equal((await land([b])).code, 0);
+  assert.equal(code.auto, true);
+  const dir = otherClone();
+  fx.git(dir, "fetch", "-q", "origin");
+  fx.git(dir, "checkout", "-q", "-B", b, `origin/${b}`);
+  fx.git(dir, "update-index", "--cacheinfo", `160000,${codeR("rev-parse", `main:${DOCS}`)},${DOCS}`);
+  fx.git(dir, "commit", "-m", "chore: move the pointer back");
+  fx.git(dir, "push", "-q", "origin", `HEAD:refs/heads/${b}`);
+  const r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, /remote branch has commits your local branch lacks/);
+  assert.match(r.result.error, new RegExp(`turned off auto-merge on code PR #${code.number}`));
+  assert.equal(code.auto, false);
+  assert.equal(code.state, "OPEN");
+});

@@ -53,11 +53,13 @@ is no bump PR. `local` (ADR-0044) stays the default; `pr` (ADR-0048) is unchange
   base, nothing is pushed. Otherwise `land` commits `chore: pin docs submodule at <sha>` on the
   branch tip; when the base moved its gitlink since the fork point and `P` differs from it, it first
   merges the base into the branch (the gitlink resolved to the base's), so the code PR does not
-  conflict on the gitlink. It builds only on the code PR's head: a local branch that differs from
-  the remote one is refused (local commits the PR does not carry are never pushed unreviewed), and
-  the PR is read again just before the push, which is skipped when it moved or merged meanwhile.
-  The local branch then moves to the pushed commit, and `land` merges the code PR with
-  `--match-head-commit`. The check runs again on every `docs-first:code-merging` pass, so a base that
+  conflict on the gitlink. It works only on the code PR's head: on every pass, a local branch that
+  differs from the remote one is refused and auto-merge on the code PR is turned off (local commits
+  the PR does not carry are never pushed unreviewed, and a head pushed after the pin never merges
+  unchecked). The PR is read again just before the push, which is skipped when it moved or merged
+  meanwhile. The local branch then moves to the pushed commit, and `land` merges the code PR with
+  `--match-head-commit` set to the commit it verified, waiting while GitHub still shows another
+  head. The check runs again on every `docs-first:code-merging` pass, so a base that
   moved its gitlink while the code PR waited gets a rebuilt pin. ADR-0048 D7's gitlink undo
   (`neutraliseGitlink`) never runs in this mode.
 - **D7 A code PR merged by hand before the pin** lands without it: `land` still merges the docs PR,
