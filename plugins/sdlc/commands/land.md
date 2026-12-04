@@ -51,8 +51,8 @@ landing mode).
    all three PRs may merge in this one call. In local landing mode (`Landing mode: local` in the
    handoff) say that the yes merges and pushes straight to the code base branch and the docs main
    branch, with no pull requests. When the handoff lists `Config warning:` lines, name each one in
-   the question; one about `docs_repo.landing` means the configured landing mode is not in effect,
-   so recommend fixing `.sdlc/sdlc.local.yaml` first and land only on an explicit yes.
+   the question. Only one about `docs_repo.landing` changes the recommendation: the configured
+   landing mode is not in effect, so recommend fixing `.sdlc/sdlc.local.yaml` before landing.
 4. If the stage is `docs-committed` or `pr-open`, first run
    `node "${CLAUDE_PLUGIN_ROOT}/tools/land/cli.mjs" mark <branch> awaiting-decision --json`; `land`
    accepts only `awaiting-decision` and the landing stages. If `mark` exits non-zero, show its

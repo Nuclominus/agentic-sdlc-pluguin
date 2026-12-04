@@ -224,13 +224,20 @@ test("landing nested under docs_repo is ignored with a warning that names the lo
   assert.deepEqual(c.landing, { mode: "local", mergeMethod: "merge" });
   assert.equal(c.warnings.length, 1);
   assert.match(c.warnings[0], /^docs_repo\.landing is ignored: landing is a top-level key/);
-  assert.match(c.warnings[0], /until then landing mode is local/);
+  assert.match(c.warnings[0], /; landing mode in effect: local \(land merges and pushes straight to the base branches/);
 });
 
 test("nested landing next to a top-level one: the top-level one applies, still warned", () => {
   const c = load("docs_repo:\n  path: docs-site\n  landing:\n    mode: local\nlanding:\n  mode: pr\n");
   assert.deepEqual(c.landing, { mode: "pr", mergeMethod: "merge" });
-  assert.match(c.warnings.join("\n"), /docs_repo\.landing is ignored: .*; the top-level landing applies$/);
+  assert.match(c.warnings.join("\n"), /docs_repo\.landing is ignored: .*; landing mode in effect: pr$/m);
+});
+
+test("nested landing next to an invalid top-level one names the local fallback, not the top-level mode", () => {
+  const c = load("docs_repo:\n  path: docs-site\n  landing:\n    mode: pr\nlanding: pr\n");
+  assert.deepEqual(c.landing, { mode: "local", mergeMethod: "merge" });
+  assert.match(c.warnings.join("\n"), /docs_repo\.landing is ignored: .*; landing mode in effect: local \(/);
+  assert.match(c.warnings.join("\n"), /landing in \.sdlc\/sdlc\.local\.yaml must be a mapping/);
 });
 
 for (const k of ["worktrees_dir: .wt", "base_branch: develop", "runs_archive: sdlc/runs", "runs_archive_max_file_mb: 5"]) {
@@ -251,6 +258,8 @@ test("an unknown key under docs_repo warns; known keys do not", () => {
 test("a misplaced key is reported even when docs_repo is disabled for another reason", () => {
   const c = load("docs_repo:\n  landing:\n    mode: pr\n");
   assert.equal(c.enabled, false);
-  assert.match(c.warnings.join("\n"), /docs_repo\.landing is ignored/);
-  assert.match(c.warnings.join("\n"), /docs_repo\.path is missing/);
+  assert.deepEqual(c.warnings, [
+    "docs_repo.landing is ignored: landing is a top-level key of .sdlc/sdlc.local.yaml, a sibling of docs_repo — move it out of docs_repo",
+    "docs_repo.path is missing — docs_repo disabled",
+  ]);
 });

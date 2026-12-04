@@ -672,7 +672,7 @@ test("landing nested under docs_repo: local mode with a config warning in the ha
   assert.equal(r.result.row.pr_mode, false);
   assert.match(r.text, /Landing mode: local/);
   assert.match(r.text, /Config warning: docs_repo\.landing is ignored: landing is a top-level key/);
-  assert.match(r.text, /until then landing mode is local/);
+  assert.match(r.text, /landing mode in effect: local/);
 });
 
 test("status keeps a failed row's own next step when the failure came after the merge", async () => {
