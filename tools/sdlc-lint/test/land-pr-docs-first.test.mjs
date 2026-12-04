@@ -523,3 +523,61 @@ test("review: status does not tell a docs-first branch to wait for the docs PR o
   row = (await statusRun([b], { cwd: fx.clone, exec: gh.exec })).result.rows[0];
   assert.match(row.nextAction, new RegExp(`reopen code PR #${code.number}`));
 });
+
+test("review: an auto-merge that lands the old head while the pin is pushed lands with the lag warning and cleans up", async () => {
+  const b = "pinrace";
+  const p = await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(docsPr().number);
+  code.auto = true;
+  let views = 0;
+  const exec = (cmd, args, opts) => {
+    const r = gh.exec(cmd, args, opts);
+    if (args[1] === "view" && String(args[2]) === String(code.number) && code.state === "OPEN" && ++views === 2) gh.complete(code.number);
+    return r;
+  };
+  const r = await landRun([b], { cwd: fx.clone, json: false, verb: "land", exec });
+  assert.equal(code.state, "MERGED");
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.result.warnings.join("\n"), /while land pushed the docs pin/);
+  assert.match(r.result.warnings.join("\n"), /merged before the docs pin/);
+  assert.equal(r.result.stage, "cleaned");
+  assert.ok(p.codeTip);
+});
+
+test("review: a code PR merged into another base fails the land, and land follows a new code PR into the base", async () => {
+  const b = "elsewhere";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(docsPr().number);
+  assert.equal((await land([b])).code, 0);
+  Object.assign(code, { state: "MERGED", base: "dev", auto: false });
+  let r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  const st = readState(common(), b);
+  assert.equal(st.failed_at, "docs-first:code-merging");
+  assert.match(st.reason, new RegExp(`code PR #${code.number} was merged into dev, not main`));
+  assert.match(st.next_action, /open a new pull request/);
+  const next = codePr(b);
+  r = await land([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(readState(common(), b).code_pr.number, next.number);
+  assert.equal(next.auto, true);
+  gh.complete(next.number);
+  assert.equal((await land([b])).result.stage, "cleaned");
+  assert.equal(codeR("rev-parse", `main:${DOCS}`), docsR("rev-parse", "main"));
+});
+
+test("review: abandon is not refused by a code PR merged into another base", async () => {
+  const b = "elsewherequit";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  Object.assign(code, { state: "MERGED", base: "dev", auto: false });
+  const r = await abandon([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(stage(b), "abandoned");
+  assert.equal(docsPr().state, "CLOSED");
+});

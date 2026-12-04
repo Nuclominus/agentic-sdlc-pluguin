@@ -112,6 +112,9 @@ merges carrying the code and the pin. There is no bump PR. The stages are
 - Pushing the pin re-runs the code PR's checks. If the base branch moved the gitlink meanwhile,
   `land` rebuilds the pin (merging the base into the branch when it must) on its next call.
 - With `merge_method: squash` the pin is squashed into the code commit; that is expected.
+- A code PR merged into a branch other than the base branch does not land the branch: open a new
+  pull request from the branch into the base branch and run `land` again (it follows the new PR),
+  or abandon. The same holds in `pr` mode.
 - `abandon` works at every docs-first stage while the code PR is not merged. It cannot un-merge a
   docs PR that already merged: show its warning, which points at a revert on the docs main branch.
 

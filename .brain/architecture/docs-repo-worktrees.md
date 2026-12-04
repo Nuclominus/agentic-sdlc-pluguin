@@ -376,7 +376,12 @@ awaiting-decision -> docs-first:docs-merging -> docs-first:pin-pushed -> docs-fi
   the base moved the gitlink since the fork and the pin differs from it. Pushed without force; the
   local branch follows (fast-forward in the task worktree, else `update-ref`).
 - **A code PR merged before the pin** still lands; `land` warns that the base gitlink does not
-  include the docs merge.
+  include the docs merge. When the merge raced the pin push, the pin recorded in `pin_pushed` is
+  recognised as land's own commit and the local branch is moved back (`rewindLocalBranch`), so
+  cleanup still finds the branch merged.
+- **A code PR merged into another branch** fails (`codeProblem`); `codeView` follows a new open code
+  PR from the branch into `base_branch` instead of failing when one exists. `pr` mode's
+  `advanceCode` fails the same way, and `abandon` refuses only a merge into `base_branch`.
 - **abandon** at any `docs-first:*` stage while the code PR is not merged (`retractDocsFirst`): turns
   off auto-merge on the code PR, closes an open docs PR, and warns with a revert pointer when the docs
   PR already merged.

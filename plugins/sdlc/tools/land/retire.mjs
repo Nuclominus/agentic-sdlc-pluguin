@@ -209,13 +209,13 @@ function retractPrs(ctx, cfg, state, exec, warnings, { checkOnly = false } = {})
   };
   const merged = () => refuse(`code PR #${n} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
   let v = look();
-  if (v.state === "MERGED") throw merged();
+  if (v.state === "MERGED" && v.base === cfg.baseBranch) throw merged();
   refuseEarlyDocs(ctx, cfg, state, exec);
   if (checkOnly) return;
   if (v.state === "OPEN" && v.autoMerge) {
     const r = prDisableAuto(n, { cwd: ctx.mainRoot, exec });
     v = look();
-    if (v.state === "MERGED") throw merged();
+    if (v.state === "MERGED" && v.base === cfg.baseBranch) throw merged();
     if (!r.ok || v.autoMerge) throw refuse(`could not turn off auto-merge on code PR #${n}: ${r.reason || "still on"}; turn it off on GitHub, then abandon again`);
     warnings.push(`turned off auto-merge on code PR #${n}`);
   }
@@ -249,7 +249,7 @@ function retractDocsFirst(ctx, cfg, state, exec, warnings, { checkOnly = false }
   };
   const merged = () => refuse(`code PR #${n} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
   let v = look();
-  if (v.state === "MERGED") throw merged();
+  if (v.state === "MERGED" && v.base === cfg.baseBranch) throw merged();
   const d = state.docs_pr?.number;
   const docs = d ? docsRepoFor(ctx, cfg, state) : null;
   if (d && !docs) throw refuse(`cannot check docs PR #${d} before abandoning: no docs checkout to run gh from; run git submodule update --init ${state.docs_path ?? cfg.path} in the main checkout, then abandon again`);
@@ -265,7 +265,7 @@ function retractDocsFirst(ctx, cfg, state, exec, warnings, { checkOnly = false }
   if (v.state === "OPEN" && v.autoMerge) {
     const r = prDisableAuto(n, { cwd: ctx.mainRoot, exec });
     v = look();
-    if (v.state === "MERGED") throw merged();
+    if (v.state === "MERGED" && v.base === cfg.baseBranch) throw merged();
     if (!r.ok || v.autoMerge) throw refuse(`could not turn off auto-merge on code PR #${n}: ${r.reason || "still on"}; turn it off on GitHub, then abandon again`);
     warnings.push(`turned off auto-merge on code PR #${n}`);
   }

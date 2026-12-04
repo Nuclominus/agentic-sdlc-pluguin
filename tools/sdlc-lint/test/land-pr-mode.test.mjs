@@ -687,3 +687,28 @@ test("status keeps a failed row's own next step when the failure came after the 
   writeState(common(), b, { ...st, stage: "failed", failed_at: "pr:code-merging", reason: "code PR merged x, but b is at y", next_action: "move those commits to a new branch", last_error: { step: "code-pr", reason: "code PR merged x, but b is at y", next_action: "move those commits to a new branch", at: new Date().toISOString() }, history: st.history });
   assert.equal((await handoff(b)).nextAction, "move those commits to a new branch");
 });
+
+test("review: a code PR merged into another base does not land the branch", async () => {
+  const b = "prelsewhere";
+  await prepared(b);
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  Object.assign(code, { state: "MERGED", base: "dev", auto: false });
+  const r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  const st = readState(common(), b);
+  assert.equal(st.failed_at, "pr:code-merging");
+  assert.match(st.reason, new RegExp(`code PR #${code.number} was merged into dev, not main`));
+});
+
+test("review: abandon is not refused by a pr-mode code PR merged into another base", async () => {
+  const b = "prelsewherequit";
+  await prepared(b);
+  const code = codePr(b);
+  assert.equal((await land([b])).code, 0);
+  Object.assign(code, { state: "MERGED", base: "dev", auto: false });
+  assert.equal((await land([b])).code, 1);
+  const r = await abandon([b]);
+  assert.equal(r.code, 0, r.text);
+  assert.equal(stage(b), "abandoned");
+});

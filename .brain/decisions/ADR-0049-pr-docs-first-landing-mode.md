@@ -72,9 +72,15 @@ is no bump PR. `local` (ADR-0044) stays the default; `pr` (ADR-0048) is unchange
   branch), or the user bumps it by hand. When the branch had moved the gitlink itself to a docs
   branch commit that a squash or rebase docs merge left off the docs main branch, the warning says
   so: later docs-first lands refuse (diverged) until the gitlink is pointed at a docs main commit by
-  hand.
+  hand. When auto-merge merged the old head while `land` pushed the pin, `land` recognises its own
+  pin (recorded as `pin_pushed`) as the only commit the merge lacks, moves the local branch back to
+  the merged head's ancestor and lands the same way, with a warning.
+- **D7a A code PR merged into another branch** does not land the branch: `land` fails at the stage
+  it reached and follows a new open code PR from the branch into `base_branch` when one exists
+  (the same holds when a closed or retargeted code PR has an open replacement). `abandon` is not
+  closed by such a merge. `pr` mode fails the same way (`pr:code-merging`).
 - **D8 Abandon.** `abandon` stays open at every `docs-first:*` stage (and failed at one) while the
-  code PR is not merged: it asks gh first, refuses once the code PR merged, turns off auto-merge on
+  code PR is not merged: it asks gh first, refuses once the code PR merged into `base_branch`, turns off auto-merge on
   the code PR, closes an open docs PR (refusing when it cannot) and leaves the code PR open with a
   warning. A docs PR that already
   merged cannot be un-merged: `abandon` warns and points at a revert on the docs main branch.

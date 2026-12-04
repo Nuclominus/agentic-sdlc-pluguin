@@ -219,6 +219,9 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
       throw new StepFailed("code-pr", `${label} was closed without merging`, `reopen ${label}, then ${again}; or /sdlc:land abandon ${branch}`);
     }
     if (v.state !== "MERGED") throw new StepFailed("code-pr", `cannot read the state of ${label}`);
+    if (v.base !== cfg.baseBranch) {
+      throw new StepFailed("code-pr", `${label} was merged into ${v.base}, not ${cfg.baseBranch}`, `merge ${v.base} into ${cfg.baseBranch} yourself, or /sdlc:land abandon ${branch}`);
+    }
     const local = runGit(["rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: codeCwd });
     const tip = local.code === 0 ? local.stdout : null;
     if (tip && v.headOid && !headCarries(codeCwd, cfg.remote, v.headOid, tip)) {
@@ -336,6 +339,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
 
   const codeProblem = (v) => (v.state === "CLOSED" ? "was closed without merging"
     : v.state === "OPEN" && v.base !== cfg.baseBranch ? `targets ${v.base}, not ${cfg.baseBranch}`
+    : v.state === "MERGED" && v.base !== cfg.baseBranch ? `was merged into ${v.base}, not ${cfg.baseBranch}`
     : v.state === "OPEN" || v.state === "MERGED" ? null : "cannot be read");
 
   function codeView() {
@@ -343,11 +347,27 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     const v = view(n, codeCwd);
     const problem = codeProblem(v);
     if (!problem) return v;
+    const next = find(branch, cfg.baseBranch, codeCwd);
+    if (next.number !== n && next.state === "OPEN" && ours(next, branch, cfg.baseBranch)) {
+      save({ code_pr: prOf(next) });
+      step(`code PR #${n} ${problem}; following code PR #${next.number} for ${branch} instead`);
+      return view(next.number, codeCwd);
+    }
     const docsMerged = Boolean(state.docs_merge_commit && state.docs_pr);
     throw new StepFailed(
       "code-pr", `code PR #${n} ${problem}${docsMerged ? `; docs PR #${state.docs_pr.number} is already merged into ${cfg.mainBranch}` : ""}`,
-      `reopen code PR #${n} (or retarget it to ${cfg.baseBranch}), then ${again}; or /sdlc:land abandon ${branch}`,
+      v.state === "MERGED"
+        ? `open a new pull request from ${branch} into ${cfg.baseBranch} (land follows it), then ${again}; or /sdlc:land abandon ${branch}`
+        : `reopen code PR #${n} (or retarget it to ${cfg.baseBranch}), then ${again}; or /sdlc:land abandon ${branch}`,
     );
+  }
+
+  function rewindLocalBranch(to, from) {
+    const onBranch = existsSync(state.worktree ?? "") && runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: state.worktree }).stdout === branch;
+    const r = onBranch ? runGit(["reset", "--keep", to], { cwd: state.worktree }) : runGit(["update-ref", `refs/heads/${branch}`, to, from], { cwd: codeCwd });
+    if (r.code !== 0) {
+      throw new StepFailed("code-pr", `could not move ${branch} back from the unmerged docs pin ${short(from)} to ${short(to)}: ${r.stderr || r.stdout}`, `run git reset --keep ${short(to)} on ${branch}${onBranch ? ` in ${state.worktree}` : ""}, then ${again}`);
+    }
   }
 
   function moveLocalBranch(sha, tip) {
@@ -443,6 +463,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
       report.waiting = { kind: "code", ...prOf(now) };
       return null;
     }
+    save({ pin_pushed: { sha, from: tip } });
     fence("pin-push");
     git("pin-push", ["push", "--no-recurse-submodules", cfg.remote, `${sha}:refs/heads/${branch}`], codeCwd);
     moveLocalBranch(sha, tip);
@@ -530,7 +551,12 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     const local = runGit(["rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: codeCwd });
     const tip = local.code === 0 ? local.stdout : null;
     if (tip && v.headOid && !headCarries(codeCwd, cfg.remote, v.headOid, tip)) {
-      throw new StepFailed("code-pr", `${label} merged ${short(v.headOid)}, but ${branch} is at ${short(tip)}: commits after the merge are not on ${cfg.baseBranch}`, `move those commits to a new branch and pull request, or reset ${branch} to ${short(v.headOid)}, then ${again}`);
+      const pin = state.pin_pushed;
+      if (pin?.sha !== tip || !headCarries(codeCwd, cfg.remote, v.headOid, pin.from)) {
+        throw new StepFailed("code-pr", `${label} merged ${short(v.headOid)}, but ${branch} is at ${short(tip)}: commits after the merge are not on ${cfg.baseBranch}`, `move those commits to a new branch and pull request, or reset ${branch} to ${short(v.headOid)}, then ${again}`);
+      }
+      rewindLocalBranch(pin.from, tip);
+      report.warnings.push(`${label} merged ${short(v.headOid)} while land pushed the docs pin ${short(tip)}; the pin is not on ${cfg.baseBranch}, and ${branch} is back at ${short(pin.from)}`);
     }
     fetchCode(I);
     save({ code_merge_commit: v.mergeCommit, code_merged_head: v.headOid });
