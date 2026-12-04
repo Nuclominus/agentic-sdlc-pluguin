@@ -364,7 +364,10 @@ awaiting-decision -> docs-first:docs-merging -> docs-first:pin-pushed -> docs-fi
   `landing_mode: pr-docs-first` and `pin_target`.
 - **Code PR gate.** `findCodePr` refuses a missing, closed, retargeted or foreign code PR before
   anything is pushed; every `docs-first:docs-merging` pass re-checks it (`codeView`) before enabling
-  the docs merge and turns the docs PR's auto-merge off when it fails.
+  the docs merge and turns the docs PR's auto-merge off when it fails. The same pass refuses
+  (`refuseUnpinnableDocs`, step `pin`) while the code PR is open and the base gitlink is neither on
+  the docs main branch nor, under `merge_method: merge`, in the docs PR head's history. `status`
+  shows a closed or retargeted code PR at this stage instead of the docs PR it would wait on.
 - **Pin** (`ensurePin`, idempotent, run on entering the pin and on every `docs-first:code-merging`
   pass). Pin value: the base gitlink when it is at or past the target, the target when it descends
   from the base gitlink, a `pin` failure when they diverged. If the 3-way result of merging the

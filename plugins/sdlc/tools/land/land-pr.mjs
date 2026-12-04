@@ -373,6 +373,20 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     );
   }
 
+  function refuseUnpinnableDocs(v) {
+    fetchCode(I);
+    fetchDocs(I);
+    const lt = git("pin", ["rev-parse", `${I.base}:${cfg.path}`], I.int);
+    const main = git("pin", ["rev-parse", I.docsMain], I.docs);
+    if (hasCommit(I.docs, lt) && isAncestor(I.docs, lt, main)) return;
+    const keptHead = cfg.landing.mergeMethod === "merge" && v.headOid && hasCommit(I.docs, v.headOid);
+    if (keptHead && hasCommit(I.docs, lt) && isAncestor(I.docs, lt, v.headOid)) return;
+    throw new StepFailed(
+      "pin", `${I.base} points ${cfg.path} at ${short(lt)}, which has diverged from ${cfg.remote}/${cfg.mainBranch} of the docs repo; after docs PR #${v.number} merged, code PR #${state.code_pr.number} could not pin it`,
+      `point ${cfg.path} on ${cfg.baseBranch} at a commit of ${cfg.mainBranch} (a pull request in the code repo), then ${again}`,
+    );
+  }
+
   function holdCode(codeNumber, message) {
     const v = view(codeNumber, codeCwd);
     if (v.state === "OPEN" && v.autoMerge) {
@@ -475,7 +489,7 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
     const v = view(n, I.docs);
     if (v.state === "OPEN") {
       try {
-        codeView();
+        if (codeView().state === "OPEN") refuseUnpinnableDocs(v);
       } catch (e) {
         if (e instanceof StepFailed && v.autoMerge) {
           const off = prDisableAuto(n, { cwd: I.docs, exec });

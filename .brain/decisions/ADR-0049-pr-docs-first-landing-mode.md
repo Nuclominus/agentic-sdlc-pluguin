@@ -45,11 +45,15 @@ is no bump PR. `local` (ADR-0044) stays the default; `pr` (ADR-0048) is unchange
   pass fails and first turns off auto-merge on the docs PR), so `land` never merges docs, or leaves
   auto-merge on, for a change that has no open code PR. The check runs when `land` runs: once the
   docs PR has auto-merge on, GitHub may still merge it after the code PR is closed, so `doctor`
-  reports a closed code PR at `docs-first:docs-merging` (`landing-pr-closed`).
+  reports a closed code PR at `docs-first:docs-merging` (`landing-pr-closed`), and `status` points
+  at the code PR (reopen or retarget) instead of telling the user to wait for the docs PR.
 - **D6 The pin.** In the integration worktree `land` reads the base gitlink `Lt` and the target `T`
   (the docs merge commit, or the docs main tip when there is no docs PR). The pin value `P` is `Lt`
   when `Lt` is at or past `T`, `T` when `T` descends from `Lt`, and refused when they diverged (the
-  ADR-0048 `covered()` ancestry check). If merging the code branch would already leave `P` on the
+  ADR-0048 `covered()` ancestry check). The divergence is checked before the docs merge too: while
+  the code PR is open, a `docs-first:docs-merging` pass refuses (and turns off the docs PR's
+  auto-merge) when `Lt` is neither on the docs main branch nor, with `merge_method: merge`, in the
+  docs PR head's history, so the docs never merge for a pin that cannot follow. If merging the code branch would already leave `P` on the
   base, nothing is pushed. Otherwise `land` commits `chore: pin docs submodule at <sha>` on the
   branch tip; when the base moved its gitlink since the fork point and `P` differs from it, it first
   merges the base into the branch (the gitlink resolved to the base's), so the code PR does not

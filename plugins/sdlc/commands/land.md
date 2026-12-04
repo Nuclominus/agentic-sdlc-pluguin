@@ -103,7 +103,10 @@ merges carrying the code and the pin. There is no bump PR. The stages are
 - `land` refuses before it pushes anything when the code PR is missing, closed or targets another
   branch, and when that happens later it fails before merging the docs PR and turns off its
   auto-merge. That check runs only when `land` runs: once auto-merge is on, GitHub may still merge
-  the docs PR after the code PR is closed (`/sdlc:doctor` reports it as `landing-pr-closed`).
+  the docs PR after the code PR is closed (`/sdlc:doctor` reports it as `landing-pr-closed`, and
+  `status` tells you to reopen or retarget the code PR).
+- `land` also refuses to merge the docs PR when the base branch points the docs submodule off the
+  docs main branch: the pin could not follow. Point it at a docs main commit first.
 - The pin is built on the code PR's head. Local commits the PR does not carry are refused, never
   pushed with the pin: push them yourself so they are reviewed, or drop them.
 - Pushing the pin re-runs the code PR's checks. If the base branch moved the gitlink meanwhile,

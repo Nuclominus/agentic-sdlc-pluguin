@@ -470,3 +470,56 @@ test("review: a head pushed onto the code PR after the pin stops the land and tu
   assert.equal(code.auto, false);
   assert.equal(code.state, "OPEN");
 });
+
+test("review: a base gitlink off the docs main branch stops the land before the docs PR merges", async () => {
+  gh.policy.autoAllowed = false;
+  const b = "offbase";
+  const p = await prepared(b);
+  codePr(b);
+  bumpBase(docsMainCommit("side", "side"));
+  const r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  const st = readState(common(), b);
+  assert.equal(st.failed_at, "docs-first:docs-merging");
+  assert.equal(st.last_error.step, "pin");
+  assert.match(st.reason, /diverged/);
+  assert.equal(docsPr().state, "OPEN");
+  assert.equal(codeR("rev-parse", `refs/heads/${b}`), p.codeTip);
+});
+
+test("review: a base gitlink that leaves docs main while the docs PR waits turns off its auto-merge", async () => {
+  const b = "offbaselater";
+  await prepared(b);
+  codePr(b);
+  await land([b]);
+  const docs = docsPr();
+  assert.equal(docs.auto, true);
+  bumpBase(docsMainCommit("side2", "side2"));
+  const r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.equal(readState(common(), b).last_error.step, "pin");
+  assert.equal(docs.auto, false);
+  assert.equal(docs.state, "OPEN");
+});
+
+test("review: status does not tell a docs-first branch to wait for the docs PR once its code PR is closed", async () => {
+  const b = "statusclosed";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  assert.equal(docsPr().auto, true);
+  code.state = "CLOSED";
+  let row = (await statusRun([b], { cwd: fx.clone, exec: gh.exec })).result.rows[0];
+  assert.doesNotMatch(row.nextAction, /wait for docs PR/);
+  assert.match(row.nextAction, new RegExp(`reopen code PR #${code.number}`));
+  assert.match(row.note, /still has auto-merge on/);
+  code.state = "OPEN";
+  code.base = "dev";
+  row = (await statusRun([b], { cwd: fx.clone, exec: gh.exec })).result.rows[0];
+  assert.match(row.nextAction, new RegExp(`retarget code PR #${code.number} to main`));
+  code.base = "main";
+  code.state = "CLOSED";
+  assert.equal((await land([b])).code, 1);
+  row = (await statusRun([b], { cwd: fx.clone, exec: gh.exec })).result.rows[0];
+  assert.match(row.nextAction, new RegExp(`reopen code PR #${code.number}`));
+});
