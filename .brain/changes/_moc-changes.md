@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-04 | #319 | `feat` | — | [[changes/2026-12-04-PR-319-pr-docs-first-landing-mode-docs-pr-first-then-the-docs-pin-r]] |
 | 2026-12-04 | #317 | `fix` | — | [[changes/2026-12-04-PR-317-warn-on-keys-nested-under-docs-repo-show-the-landing-mode-in]] |
 | 2026-12-03 | #313 | `feat` | — | [[changes/2026-12-03-PR-313-pr-landing-mode-surface-status-doctor-sdlc-land-text]] |
 | 2026-12-03 | #311 | `feat` | — | [[changes/2026-12-03-PR-311-pr-landing-mode-code-pr-docs-pr-gitlink-bump-pr]] |
