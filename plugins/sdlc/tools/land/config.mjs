@@ -22,7 +22,8 @@ function submoduleNameFor(repoRoot, path) {
 
 export const DEFAULT_MAX_FILE_MB = 10;
 
-export const LANDING_MODES = Object.freeze(["local", "pr"]);
+export const LANDING_MODES = Object.freeze(["local", "pr", "pr-docs-first"]);
+export const PR_MODES = Object.freeze(["pr", "pr-docs-first"]);
 export const MERGE_METHODS = Object.freeze(["merge", "squash", "rebase"]);
 
 function landingOf(raw, warnings) {

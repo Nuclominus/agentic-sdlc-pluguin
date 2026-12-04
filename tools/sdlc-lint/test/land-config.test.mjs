@@ -205,11 +205,17 @@ test("landing pr mode with a squash merge method", () => {
   assert.deepEqual(c.landing, { mode: "pr", mergeMethod: "squash" });
 });
 
+test("landing pr-docs-first mode (ADR-0049)", () => {
+  const c = load("docs_repo:\n  path: docs-site\nlanding:\n  mode: pr-docs-first\n  merge_method: squash\n");
+  assert.deepEqual(c.landing, { mode: "pr-docs-first", mergeMethod: "squash" });
+  assert.deepEqual(c.warnings, []);
+});
+
 test("an unknown landing mode warns and falls back to local", () => {
   const c = load("docs_repo:\n  path: docs-site\nlanding:\n  mode: github\n");
   assert.equal(c.enabled, true);
   assert.deepEqual(c.landing, { mode: "local", mergeMethod: "merge" });
-  assert.match(c.warnings.join("\n"), /landing\.mode 'github'/);
+  assert.match(c.warnings.join("\n"), /landing\.mode 'github' must be one of local, pr, pr-docs-first/);
 });
 
 test("an unknown merge method warns and falls back to merge", () => {

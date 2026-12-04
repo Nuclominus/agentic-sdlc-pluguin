@@ -5,6 +5,7 @@ export const STAGES = Object.freeze([
   "setup", "in-progress", "docs-committed", "pr-open", "awaiting-decision",
   "landing:docs-merged-local", "landing:code-merged-local", "landing:gitlink-bumped",
   "docs-pushed", "code-pushed", "pr:code-merging", "pr:docs-merging", "pr:bump-merging",
+  "docs-first:docs-merging", "docs-first:pin-pushed", "docs-first:code-merging",
   "landed", "cleaned", "abandoned", "failed",
 ]);
 
@@ -14,7 +15,9 @@ export const LOCAL_LANDING = Object.freeze([
 
 export const PR_LANDING = Object.freeze(["pr:code-merging", "pr:docs-merging", "pr:bump-merging"]);
 
-const RESUMABLE = [...LOCAL_LANDING, "docs-pushed", "code-pushed", ...PR_LANDING];
+export const DOCS_FIRST_LANDING = Object.freeze(["docs-first:docs-merging", "docs-first:pin-pushed", "docs-first:code-merging"]);
+
+const RESUMABLE = [...LOCAL_LANDING, "docs-pushed", "code-pushed", ...PR_LANDING, ...DOCS_FIRST_LANDING];
 
 export const TRANSITIONS = {
   "setup": ["in-progress", "abandoned"],
@@ -22,7 +25,7 @@ export const TRANSITIONS = {
   "docs-committed": ["in-progress", "pr-open", "awaiting-decision", "abandoned"],
   "pr-open": ["in-progress", "awaiting-decision", "abandoned"],
   "awaiting-decision": [
-    "in-progress", "landing:docs-merged-local", "landing:code-merged-local", "pr:code-merging", "abandoned",
+    "in-progress", "landing:docs-merged-local", "landing:code-merged-local", "pr:code-merging", ...DOCS_FIRST_LANDING, "abandoned",
   ],
   "landing:docs-merged-local": [
     "landing:code-merged-local", "landing:gitlink-bumped", "landing:docs-merged-local", "failed", "abandoned",
@@ -38,6 +41,9 @@ export const TRANSITIONS = {
   "pr:code-merging": ["pr:docs-merging", "pr:bump-merging", "landed", "failed", "abandoned"],
   "pr:docs-merging": ["pr:bump-merging", "landed", "failed"],
   "pr:bump-merging": ["landed", "failed"],
+  "docs-first:docs-merging": ["docs-first:pin-pushed", "docs-first:code-merging", "failed", "abandoned"],
+  "docs-first:pin-pushed": ["docs-first:code-merging", "failed", "abandoned"],
+  "docs-first:code-merging": ["landed", "failed", "abandoned"],
   "landed": ["cleaned"],
   "cleaned": [],
   "abandoned": [],
@@ -113,7 +119,7 @@ function canLeaveFailed(state, to) {
   const at = state.failed_at;
   if (!STAGES.includes(at) || !TRANSITIONS[at].includes("failed")) return false;
   const local = LOCAL_LANDING.includes(at);
-  if (to === "abandoned" && at === "pr:code-merging") return true;
+  if (to === "abandoned" && (at === "pr:code-merging" || DOCS_FIRST_LANDING.includes(at))) return true;
   if (to === "awaiting-decision" || to === "abandoned") return local;
   if (!RESUMABLE.includes(to)) return true;
   if (to === at || TRANSITIONS[at].includes(to)) return true;
