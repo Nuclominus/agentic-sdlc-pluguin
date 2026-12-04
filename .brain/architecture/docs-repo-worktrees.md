@@ -414,6 +414,11 @@ only the handoff markdown (`sdlc/land/<key>.md`).
   `landed`: `/sdlc:land cleanup <b>`. `cleaned` and `abandoned`: none. `failed`: its `next_action`.
   Land stores the CLI form (`land <b>`, or prose ending `then land <b>`); the render rewrites only
   that command (at the start or after `then `) to `/sdlc:land <b>`.
+- **Landing mode and config warnings** (#317). The handoff names the landing mode: the pr line in
+  pr mode, `Landing mode: local (merge and push here, …)` for a branch that can still land locally
+  (docs_repo enabled, not `abandoned` or `cleaned`). Every config warning follows as a
+  `Config warning:` line, so a nested `landing:` shows before the land question; the land question
+  names each one and steers away from landing only for `docs_repo.landing`.
 - **Open runs.** An unsealed run (`docs/plans/*/.checkpoint` without `_sealed`) in an existing
   worktree, before `code-pushed`, overrides the next action with `finish or seal run(s) <slugs> in
   <worktree>`. Land refuses it, so the command offers no landing and never runs `mark`.
@@ -687,6 +692,11 @@ landing:
   mode: local               # local (default, local merge) | pr (ADR-0048)
   merge_method: merge       # merge | squash | rebase; used for every PR in pr mode
 ```
+
+Only `path`, `main_branch` and `remote` belong under `docs_repo`; the other keys are top-level
+siblings. A key nested under `docs_repo` is ignored with a warning (#317): the five top-level keys
+are told to move out, anything else is reported as unknown, and a nested `landing` also names the
+mode in effect, because a silent fallback to local would push straight to the base branches.
 
 The feature is active only when `docs_repo` is present. When `base_branch` is unset and
 `refs/remotes/<remote>/HEAD` is missing, it defaults to `main` with a warning. The old worktree

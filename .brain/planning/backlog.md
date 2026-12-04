@@ -292,7 +292,10 @@ Still owed: one pr-mode land on a real GitHub repository pair with branch protec
 is merged as GitHub holds it. Open Minors from the #313 review: the manual way out after an early
 docs merge skips what `abandon` does (keep run records, mark runs, delete the land ref), so a
 supported `abandon --docs-merged-early` is the candidate; `stateFileOf` duplicates the private
-`stateFile`; doctor's `gh auth status` is not scoped to the remote's host.
+`stateFile`; doctor's `gh auth status` is not scoped to the remote's host. Follow-ups: #317
+(issue #316) warns on keys nested under `docs_repo` and names the landing mode in every handoff
+that can still land; issue #315, a two-PR docs-first mode that pins the gitlink in the code PR
+instead of a bump PR, is open.
 
 ### K3-b — Configurable Android vault path *(standalone, small; follows K3, ADR-0044 D15)*
 The Android vault path stays hard-coded (`.obsidian-vault`). Make it a config key so
