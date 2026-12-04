@@ -209,7 +209,7 @@ export function collectStatus({ cwd, branch = null, all = false, exec = defaultE
       const blocked = Boolean(blocks && isLandAction(proposed));
       const finish = `finish /sdlc:land ${blocker?.branch} first`;
       return {
-        ...s, pr, pr_ref, waiting, pr_mode: inPrMode, pr_mismatch: mismatch ? (mismatch.url ?? `#${mismatch.number}`) : null, derived,
+        ...s, pr, pr_ref, waiting, pr_mode: inPrMode, local_landing: !inPrMode && cfg.enabled && !HIDDEN.includes(s.stage), config_warnings: cfg.warnings ?? [], pr_mismatch: mismatch ? (mismatch.url ?? `#${mismatch.number}`) : null, derived,
         note: kind ? BLOCKING_NOTE[kind] : early ? `docs PR #${early.number} merged before the code PR: docs on the docs main branch describe unmerged code` : null, openRuns, last_error_current: errorCurrent,
         lock: lock && (lock.corrupt || lock.branch === s.branch) ? lock : null,
         docsAhead: docsAheadOf(cfg, s),
@@ -270,6 +270,8 @@ export function renderHandoff(row) {
   const worktree = row.worktree ? `${row.worktree}${existsSync(row.worktree) ? "" : " (removed)"}` : "none recorded";
   const stands = [`Branch \`${row.branch}\` is at \`${stageLabel(row)}\`.`, `Worktree: ${worktree}`];
   if (row.pr_mode) stands.push("Landing mode: pr (code PR, then docs PR, then a docs submodule bump PR).");
+  else if (row.local_landing) stands.push("Landing mode: local (merge and push here, straight to the code base branch and the docs main branch; no pull requests).");
+  for (const w of row.config_warnings ?? []) stands.push(`Config warning: ${w}`);
   if (row.note) stands.push(`Note: ${row.note}.`);
   if (row.openRuns?.length) stands.push(`Open run(s): ${row.openRuns.join(", ")} — finish or seal them before landing.`);
   if (row.derived) stands.push(`Derived status: ${row.derived} (the PR is merged but the stage precedes landed).`);

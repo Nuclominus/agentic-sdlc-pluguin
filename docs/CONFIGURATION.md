@@ -280,6 +280,12 @@ The configuration rules:
   `land` again to continue. It needs `gh` installed and authenticated. The run archive still pushes
   straight to the docs main branch.
 - An unknown `landing.mode` or `landing.merge_method` falls back to the default with a warning.
+- `landing`, `worktrees_dir`, `base_branch`, `runs_archive` and `runs_archive_max_file_mb` are
+  top-level keys, siblings of `docs_repo`. Nested under `docs_repo` they are ignored with a
+  warning, and so is any other key there except `path`, `main_branch` and `remote`. The handoff
+  (`status <branch> --handoff`) of a branch that can still land names the landing mode in effect
+  and lists these warnings, so a nested `landing:` that leaves `land` in local mode shows before
+  you confirm it.
 - `runs_archive` must be a relative, ref-safe path inside the docs repo (no `..`, no segment
   starting with `-`); otherwise docs_repo is disabled with a warning.
 - `runs_archive_max_file_mb` must be a number >= 0; anything else falls back to 10 with a warning

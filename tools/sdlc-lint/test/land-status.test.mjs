@@ -424,6 +424,19 @@ test("renderHandoff: failed marks failed_at with the reason; abandoned says so",
   const g = renderHandoff(rows.g);
   assert.match(g, /abandoned/i);
   assert.doesNotMatch(g, /\*\*\[/);
+  assert.match(f, /Landing mode: local/);
+  assert.doesNotMatch(g, /Landing mode/);
+});
+
+test("renderHandoff: no landing mode line when docs_repo is disabled; its config warnings still show", () => {
+  writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), "docs_repo:\n  landing:\n    mode: pr\n");
+  seed("feat/a", { stage: "awaiting-decision" });
+  const [row] = collectStatus({ cwd: fx.clone, exec: noPr });
+  assert.equal(row.local_landing, false);
+  const md = renderHandoff(row);
+  assert.doesNotMatch(md, /Landing mode/);
+  assert.match(md, /Config warning: docs_repo\.landing is ignored/);
+  assert.match(md, /Config warning: docs_repo\.path is missing/);
 });
 
 test("renderHandoff: a failed handoff shows the reason once; last_error adds only step and next step unless its reason differs", () => {

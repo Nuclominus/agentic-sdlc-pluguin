@@ -660,7 +660,19 @@ test("local mode: rows carry no pr-mode lines", async () => {
   const r = await statusRun([b, "--handoff"], { cwd: fx.clone, exec: gh.exec });
   assert.equal(r.result.row.pr_mode, false);
   assert.equal(r.result.row.waiting, null);
-  assert.doesNotMatch(r.text, /Landing mode|Landing pull requests|pr:code-merging/);
+  assert.match(r.text, /Landing mode: local \(merge and push here/);
+  assert.doesNotMatch(r.text, /Landing mode: pr|Landing pull requests|pr:code-merging|Config warning/);
+});
+
+test("landing nested under docs_repo: local mode with a config warning in the handoff", async () => {
+  writeFileSync(join(fx.clone, ".sdlc", "sdlc.local.yaml"), `docs_repo:\n  path: ${DOCS}\n  landing:\n    mode: pr\n`);
+  const b = "nestedlanding";
+  await prepared(b);
+  const r = await statusRun([b, "--handoff"], { cwd: fx.clone, exec: gh.exec });
+  assert.equal(r.result.row.pr_mode, false);
+  assert.match(r.text, /Landing mode: local/);
+  assert.match(r.text, /Config warning: docs_repo\.landing is ignored: landing is a top-level key/);
+  assert.match(r.text, /landing mode in effect: local/);
 });
 
 test("status keeps a failed row's own next step when the failure came after the merge", async () => {
