@@ -148,8 +148,13 @@ export const register: Register = on => {
     const current = await read($, band)
     if (current === null || isFinal(current) || current.isPaused) return result
     await tick($)
-    if (isFinal(await read($, band))) return result
+    const settled = await read($, band)
+    if (isFinal(settled)) return result
     stop()
+    if (settled?.runDir == null) {
+      await update($, band, () => null)
+      return result
+    }
     const pausedAt = await $.clock.now()
     await update($, band, prev => (prev === null || isFinal(prev) ? prev : { ...prev, isPaused: true, pausedAt }))
     // The Stop hook may seal the run just after the turn: look once more.

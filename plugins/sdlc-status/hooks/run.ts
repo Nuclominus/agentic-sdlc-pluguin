@@ -48,13 +48,13 @@ type Candidate = { dir: string; startedMtime: number; activity: number; isResuma
 const isAborted = (tel: unknown) =>
   isRecord(tel) && typeof tel.aborted_at_phase === 'string' && tel.aborted_at_phase !== ''
 
-const candidate = async (fs: Fs, dir: string): Promise<Candidate | null> => {
+const candidate = async (fs: Fs, dir: string, isResume: boolean): Promise<Candidate | null> => {
   const entries = await tryList(fs, join(dir, '.checkpoint'))
   const started = entries.find(e => e.name === '_started_at')
   if (started === undefined) return null
   const activity = Math.max(...entries.map(e => e.mtimeMs))
   const isSealed = entries.some(e => e.name === '_sealed')
-  const isResumable = !isSealed || isAborted(await tryJson(fs, join(dir, '_telemetry.json')))
+  const isResumable = !isSealed || (isResume && isAborted(await tryJson(fs, join(dir, '_telemetry.json'))))
   return { dir, startedMtime: started.mtimeMs, activity, isResumable }
 }
 
@@ -69,7 +69,7 @@ export const findRun = async (
     for (const e of await tryList(fs, root)) {
       if (e.kind === 'file' || e.name.startsWith('_') || e.name.startsWith('.')) continue
       if (resume.slug !== null && e.name !== resume.slug) continue
-      const c = await candidate(fs, join(root, e.name))
+      const c = await candidate(fs, join(root, e.name), resume.isResume)
       if (c) found.push(c)
     }
   }

@@ -61,7 +61,8 @@ directory and writes nothing.** The pipeline does not change.
 - **D6 States.** `▶` running; `⏸ paused at <phase>` when the turn ends before the seal (the timer
   stops; the next prompt resumes polling); `✔ done` once sealed; `✖ aborted at <phase>` from
   `aborted_at_phase`. After the turn the mod looks once more 4 s later, because the `Stop` hook may
-  seal the run. A finished band stays until the next `/sdlc:start`, with a Hide button.
+  seal the run. A turn that ends with no run directory found (Step 0 halted before Step 2) removes
+  the band. A finished band stays until the next `/sdlc:start`, with a Hide button.
 - **D7 Robustness.** Every read is defensive: a missing, unparseable or unknown field shows as `…`
   or is left out, and never throws.
 
