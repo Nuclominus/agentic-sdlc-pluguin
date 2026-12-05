@@ -11,6 +11,7 @@
 
 ## Components
 - [[components/sdlc]]
+- [[components/sdlc-status]]
 - [[components/android-foundation]]
 - [[components/retrofit-plugin]]
 - [[components/room-plugin]]
