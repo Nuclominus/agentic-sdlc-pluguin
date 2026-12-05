@@ -4,6 +4,29 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+## [4.7.1] — 2026-12-05
+
+New plugin `sdlc-status` `0.1.0` (opt-in). No other plugin changed.
+
+### Added
+
+- **`sdlc-status`: a status band above the prompt for the running `/sdlc:start`** (ADR-0050;
+  #322). An opt-in mod that draws one row for the run started in the session, on the desktop app,
+  terminal, VS Code and mobile:
+
+  ```
+  ▶ /sdlc:start · feat/add-billing · development 2/5 · 12m 04s · ≈1.2M tok · ≈$3.41
+  ```
+
+  - Branch from `_run.json`; phase is the first unfinished one, with `⟳n` loop rounds and `a‖b`
+    parallel groups; time from `_started_at`, also across `--resume`.
+  - Tokens and cost: live sums of the phase checkpoints, marked `≈` (orchestration overhead is
+    priced only at the seal); once sealed, the `_telemetry.json` totals.
+  - States: running, paused (the turn ended before the seal), done, aborted. A finished band stays
+    until the next `/sdlc:start`, with a Hide button.
+  - It only reads the run directory (`docs/plans/*/`, `.worktrees/*/docs/plans/*/`); the pipeline is
+    unchanged. Install with `/plugin install sdlc-status@agentic-sdlc`.
+
 ## [4.7.0] — 2026-12-05
 
 `sdlc` `3.7.0` → `3.8.0` (minor: the `pr-docs-first` landing mode for `/sdlc:land`, from #319, and a config warning fix from #317.)
