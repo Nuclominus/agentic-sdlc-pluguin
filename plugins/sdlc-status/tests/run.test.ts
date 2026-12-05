@@ -1,0 +1,201 @@
+import { describe, expect, test } from 'claude-code/testing'
+
+import type { Entry, Fs } from '../hooks/run'
+import { findRun, formatDuration, formatTokens, parseStartArgs, readRun } from '../hooks/run'
+
+type Tree = Record<string, { text: string; mtimeMs: number }>
+
+const memFs = (files: Tree): Fs => ({
+  list: async path => {
+    const prefix = `${path.replace(/\/$/, '')}/`
+    const out = new Map<string, Entry>()
+    for (const [p, f] of Object.entries(files)) {
+      if (!p.startsWith(prefix)) continue
+      const rest = p.slice(prefix.length)
+      const [head, ...tail] = rest.split('/')
+      if (head === undefined) continue
+      const kind = tail.length === 0 ? 'file' : 'dir'
+      const prev = out.get(head)
+      out.set(head, { name: head, kind, mtimeMs: kind === 'file' ? f.mtimeMs : 0 })
+      if (prev?.kind === 'dir') out.set(head, prev)
+    }
+    if (out.size === 0) throw new Error(`${path} failed: ENOENT`)
+    return [...out.values()]
+  },
+  read: async path => {
+    const f = files[path]
+    if (f === undefined) throw new Error(`${path} failed: ENOENT`)
+    return f.text
+  },
+})
+
+const CWD = '/p'
+const RUN = `${CWD}/docs/plans/add-billing`
+const CK = `${RUN}/.checkpoint`
+const T0 = 1_700_000_000_000
+
+const file = (text: unknown, mtimeMs = T0) => ({
+  text: typeof text === 'string' ? text : JSON.stringify(text),
+  mtimeMs,
+})
+
+const RUN_JSON = {
+  task_slug: 'add-billing',
+  workflow: 'android-feature',
+  branch_name: 'feat/add-billing',
+  resolved_phases: [
+    { name: 'business_analysis', kind: 'plain', aspects: null },
+    { name: 'development', kind: 'plain', aspects: ['android'] },
+    { name: 'review', kind: 'loop', aspects: null },
+    {
+      name: 'security+test',
+      kind: 'parallel',
+      members: [
+        { name: 'security', aspects: null },
+        { name: 'test', aspects: null },
+      ],
+    },
+    { name: 'documentation', kind: 'plain', aspects: null },
+  ],
+}
+
+const done = (phase: string, billed: number, cost: number) =>
+  file({ phase, status: 'completed', completed_at: 'x', billed_tokens: billed, cost_usd: cost, usage_source: 'transcript' })
+
+describe('readRun', () => {
+  test('before _run.json: start time only, no branch or phase', async () => {
+    const fs = memFs({ [`${CK}/_started_at`]: file(`${T0 / 1000}\n`) })
+    const run = await readRun(fs, RUN)
+    expect(run.startedAt).toBe(T0)
+    expect(run.branch).toBeNull()
+    expect(run.phase).toBeNull()
+    expect(run.tokens).toBeNull()
+    expect(run.outcome).toBe('running')
+  })
+
+  test('mid-run: branch, current phase and summed checkpoint usage', async () => {
+    const fs = memFs({
+      [`${CK}/_started_at`]: file(`${T0 / 1000}`),
+      [`${CK}/_run.json`]: file(RUN_JSON),
+      [`${CK}/business_analysis.json`]: done('business_analysis', 100_000, 0.5),
+      [`${CK}/development-plan-android.json`]: file({ phase: 'development', status: 'approved', completed_at: 'x' }),
+    })
+    const run = await readRun(fs, RUN)
+    expect(run.branch).toBe('feat/add-billing')
+    expect(run.phase).toBe('development 2/5')
+    expect(run.tokens).toBe(100_000)
+    expect(run.costUsd).toBe(0.5)
+    expect(run.isEstimate).toBe(true)
+  })
+
+  test('loop: round number from _loops.json', async () => {
+    const fs = memFs({
+      [`${CK}/_started_at`]: file(`${T0 / 1000}`),
+      [`${CK}/_run.json`]: file(RUN_JSON),
+      [`${CK}/business_analysis.json`]: done('business_analysis', 1, 0.1),
+      [`${CK}/development-android.json`]: done('development', 2, 0.2),
+      [`${CK}/_loops.json`]: file({ run: 'r', rounds: [{ phase: 'review', round: 1 }] }),
+    })
+    expect((await readRun(fs, RUN)).phase).toBe('review ⟳2 3/5')
+  })
+
+  test('parallel group: members joined', async () => {
+    const fs = memFs({
+      [`${CK}/_started_at`]: file(`${T0 / 1000}`),
+      [`${CK}/_run.json`]: file(RUN_JSON),
+      [`${CK}/business_analysis.json`]: done('business_analysis', 1, 0.1),
+      [`${CK}/development-android.json`]: done('development', 2, 0.2),
+      [`${CK}/review.json`]: done('review', 3, 0.3),
+      [`${CK}/security.json`]: done('security', 4, 0.4),
+    })
+    expect((await readRun(fs, RUN)).phase).toBe('security‖test 4/5')
+  })
+
+  test('sealed: totals from _telemetry.json, overhead included', async () => {
+    const fs = memFs({
+      [`${CK}/_started_at`]: file(`${T0 / 1000}`),
+      [`${CK}/_run.json`]: file(RUN_JSON),
+      [`${CK}/business_analysis.json`]: done('business_analysis', 1, 0.1),
+      [`${CK}/_sealed`]: file({ sealed_at: 'x', by: 'orchestrator', wall_clock_seconds: 900 }),
+      [`${RUN}/_telemetry.json`]: file({
+        wall_clock_seconds: 1390,
+        total_input_tokens: 10,
+        total_output_tokens: 20,
+        total_cached_input_tokens: 1_000_000,
+        total_cache_creation_tokens: 100_000,
+        total_cost_usd: 5.2,
+        orchestration_overhead: { main_loop: { billed_tokens: 500_000 }, nested_subagents: 0 },
+      }),
+    })
+    const run = await readRun(fs, RUN)
+    expect(run.outcome).toBe('sealed')
+    expect(run.seconds).toBe(1390)
+    expect(run.tokens).toBe(1_600_030)
+    expect(run.costUsd).toBe(5.2)
+    expect(run.isEstimate).toBe(false)
+  })
+
+  test('aborted: phase from aborted_at_phase', async () => {
+    const fs = memFs({
+      [`${CK}/_started_at`]: file(`${T0 / 1000}`),
+      [`${CK}/_run.json`]: file(RUN_JSON),
+      [`${CK}/business_analysis.json`]: done('business_analysis', 1, 0.1, ),
+      [`${RUN}/_telemetry.json`]: file({ aborted_at_phase: 'development' }, T0 + 60_000),
+    })
+    const run = await readRun(fs, RUN)
+    expect(run.outcome).toBe('aborted')
+    expect(run.phase).toBe('development')
+    expect(run.seconds).toBe(0)
+  })
+
+  test('garbage files read as unknown, never throw', async () => {
+    const fs = memFs({
+      [`${CK}/_started_at`]: file('not a number'),
+      [`${CK}/_run.json`]: file('{ broken'),
+      [`${CK}/qa.json`]: file('[]'),
+    })
+    const run = await readRun(fs, RUN)
+    expect(run.startedAt).toBeNull()
+    expect(run.branch).toBeNull()
+    expect(run.tokens).toBeNull()
+  })
+})
+
+describe('findRun', () => {
+  const tree: Tree = {
+    [`${CWD}/docs/plans/_journal.md`]: file('j'),
+    [`${CWD}/docs/plans/old/.checkpoint/_started_at`]: file('1', T0 - 3_600_000),
+    [`${CWD}/docs/plans/old/.checkpoint/_sealed`]: file('{}', T0 - 3_000_000),
+    [`${CWD}/docs/plans/stale/.checkpoint/_started_at`]: file('1', T0 - 7_200_000),
+    [`${CWD}/.worktrees/feat-x/docs/plans/new/.checkpoint/_started_at`]: file('1', T0 + 2_000),
+  }
+
+  test('a fresh run is the newest with activity since the command, worktrees included', async () => {
+    expect(await findRun(memFs(tree), CWD, T0, { isResume: false, slug: null })).toBe(
+      `${CWD}/.worktrees/feat-x/docs/plans/new`,
+    )
+  })
+
+  test('nothing new yet: no run', async () => {
+    expect(await findRun(memFs(tree), CWD, T0 + 60_000, { isResume: false, slug: null })).toBeNull()
+  })
+
+  test('a resume falls back to the newest unsealed run, or the named slug', async () => {
+    const fs = memFs(tree)
+    expect(await findRun(fs, CWD, T0 + 60_000, { isResume: true, slug: null })).toBe(
+      `${CWD}/.worktrees/feat-x/docs/plans/new`,
+    )
+    expect(await findRun(fs, CWD, T0 + 60_000, { isResume: true, slug: 'stale' })).toBe(`${CWD}/docs/plans/stale`)
+  })
+})
+
+describe('format', () => {
+  test('duration, tokens, args', () => {
+    expect(formatDuration(724)).toBe('12m 04s')
+    expect(formatDuration(3725)).toBe('1h 02m')
+    expect(formatTokens(1_234_567)).toBe('1.2M')
+    expect(formatTokens(340_400)).toBe('340k')
+    expect(parseStartArgs('"add x" --dry-run')).toEqual({ isDryRun: true, isResume: false, slug: null })
+    expect(parseStartArgs('--resume=add-billing')).toEqual({ isDryRun: false, isResume: true, slug: 'add-billing' })
+  })
+})

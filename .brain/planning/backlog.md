@@ -407,3 +407,21 @@ observations are listed under K3-h. The abandon path passed the same day in the 
 docs branch, kept the code branch, removed the worktree, left code main untouched, and the run reads
 `status: abandoned` on docs main). It showed the same empty interim-store key directory and the
 leftover remote code branch as the land path. Still to do: a PR on a real GitHub remote.
+
+## Track M — run observability (follow-ups to ADR-0050)
+
+### M1-a — Active-run pointer file *(standalone; follows ADR-0050 D3)*
+The `sdlc-status` band finds its run by scanning `docs/plans/*/` and `.worktrees/*/docs/plans/*/`
+for checkpoint activity since the command. Two runs started in one project within one polling
+window can be confused. Have the orchestrator write a pointer at run start (for example
+`<git-common-dir>/sdlc/active/<session-id>.json` with the run directory) and remove it at the seal,
+and make the band read it first. This changes the pipeline's state contract: it needs its own ADR.
+
+### M1-b — Run mod validation and tests in CI *(standalone, small; follows ADR-0050)*
+`claude plugin validate` and `claude plugin test` for `plugins/sdlc-status` run only locally. Add a
+CI step once the runner has the `claude` CLI.
+
+### M1-c — Test the `/sdlc:start` → poll path in the kit *(standalone, small; follows ADR-0050)*
+The test kit's `$.prompt.submit` carries no `command`, so the tests cover the band's rendering and
+`run.ts`, not the hook that starts polling. That path was checked live on 2026-12-05 with a fake run
+directory. Add a kit test when the kit can raise a slash command.

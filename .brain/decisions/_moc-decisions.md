@@ -2,6 +2,7 @@
 
 > One note per architecture decision. Newest first.
 
+- [[decisions/ADR-0050-sdlc-status-band-mod]]
 - [[decisions/ADR-0049-pr-docs-first-landing-mode]]
 - [[decisions/ADR-0048-pr-landing-mode]]
 - [[decisions/ADR-0047-archive-the-whole-run-dir]]

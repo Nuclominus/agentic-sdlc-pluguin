@@ -1,0 +1,44 @@
+---
+plugin: sdlc-status
+kind: mod
+enriches_aspect: null
+dependency: sdlc
+---
+
+# sdlc-status
+
+## Responsibility
+
+An opt-in Claude Code mod (function hooks, `hooks/hooks.json` → `hooks/register.tsx`) that draws one
+row above the prompt for the `/sdlc:start` run started in this session, on every surface that has
+the band (Claude Desktop, terminal, VS Code, mobile):
+
+```
+▶ /sdlc:start · feat/add-billing · development 2/5 · 12m 04s · ≈1.2M tok · ≈$3.41
+```
+
+It reads the run directory and writes nothing. It is not a stack provider: no `manifest.yaml`, no
+agents, no skills. Decision: [[decisions/ADR-0050-sdlc-status-band-mod]].
+
+## How it works
+
+- `prompt.submit` sees `/sdlc:start` (not `--dry-run`) and starts a 5 s `$.clock.every` poll.
+- `hooks/run.ts` finds the run (`findRun`: `docs/plans/*/` and `.worktrees/*/docs/plans/*/`, activity
+  since the command; a resume also takes the newest unsealed run or the named slug) and reads it
+  (`readRun`): `_started_at`, `_run.json`, the phase checkpoints, `_loops.json`, `_sealed`,
+  `_telemetry.json`.
+- `turn.complete` without a seal pauses the band (`⏸`); the next prompt resumes it. The band's
+  values live in `$.state` (`types/index.d.ts`), so a hot reload keeps them.
+
+## Contract it depends on
+
+The `.checkpoint/` layout of [[components/sdlc]]: `_started_at`, `_run.json` (`branch_name`,
+`resolved_phases`), checkpoint token fields and `cost_usd`, `_loops.json` `rounds[].phase`,
+`_sealed`, and `_telemetry.json`'s `total_*`, `orchestration_overhead.*.billed_tokens`,
+`total_cost_usd`, `wall_clock_seconds` and `aborted_at_phase`. `run.ts` copies the "phase done" rule
+of `run/reentry.mjs`; a change to either belongs in both.
+
+## Develop
+
+`claude plugin validate plugins/sdlc-status` and `claude plugin test plugins/sdlc-status` (tests in
+`tests/`, fixtures in memory). Not run in CI yet (backlog M1-b).

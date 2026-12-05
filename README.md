@@ -84,6 +84,7 @@ Step-by-step guide, optional dependencies and upgrading an existing install →
 | ------ | ---- | -------------- |
 | `sdlc` | Core | Orchestrator + the 13-agent roster |
 | `android-foundation` | Stack provider | Android expertise, MASVS / MASTG audit, Obsidian vault support, 7 embedded frameworks |
+| `sdlc-status` | Mod (opt-in) | A status band above the prompt for the running `/sdlc:start`: branch, phase, time, tokens, cost → [`plugins/sdlc-status/README.md`](plugins/sdlc-status/README.md) |
 
 **Optional:** `superpowers` and `security-guidance` from `claude-plugins-official`, and Google's
 Android CLI skills. Everything degrades gracefully without them →
