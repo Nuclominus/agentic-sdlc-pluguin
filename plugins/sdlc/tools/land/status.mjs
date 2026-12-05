@@ -141,7 +141,10 @@ export function waitingPr(s, ctx) {
 function replacementOf(s, { mainRoot, cfg, gh }) {
   try {
     const r = prFor(s.branch, cfg.baseBranch, { cwd: mainRoot, exec: gh });
-    return r.number !== s.code_pr.number && ["OPEN", "MERGED"].includes(r.state) && !r.crossRepo && r.base === cfg.baseBranch ? r : null;
+    if (!(r.number > s.code_pr.number) || !["OPEN", "MERGED"].includes(r.state) || r.crossRepo || r.base !== cfg.baseBranch) return null;
+    if (r.state !== "MERGED" || !r.headOid) return r;
+    const tip = runGit(["rev-parse", "--verify", "-q", `refs/heads/${s.branch}`], { cwd: mainRoot });
+    return tip.code !== 0 || runGit(["merge-base", "--is-ancestor", tip.stdout, r.headOid], { cwd: mainRoot }).code === 0 ? r : null;
   } catch {
     return null;
   }
@@ -184,10 +187,10 @@ export function prNextAction(s, w, early = null) {
   const land = `/sdlc:land ${s.branch}`;
   if (w?.state === "UNKNOWN" && /no (docs )?checkout/.test(w.reason ?? "")) return land;
   if (w?.state === "UNKNOWN") return `check gh (installed, gh auth status, network), then ${land}`;
+  if (w?.replaced_by) return `/sdlc:land ${s.branch} (it follows code PR #${w.replaced_by})`;
   if (w?.merged_into) return `code PR #${w.number} was merged into ${w.merged_into}; open a new pull request from ${s.branch} into ${w.base_to}, then ${land} (it follows the new one); or /sdlc:land abandon ${s.branch}`;
   if (!w || !["OPEN", "CLOSED"].includes(w.state)) return land;
   const label = `${w.kind} PR #${w.number}`;
-  if (w.replaced_by) return `${land} (it follows code PR #${w.replaced_by})`;
   if (w.state === "CLOSED") {
     if (w.kind === "code" && early) return `reopen ${label}, then ${land}; docs PR #${early.number} is already merged, so abandon is closed (/sdlc:doctor shows the manual way out)`;
     if (w.kind === "code") return `reopen ${label}, then ${land}; or /sdlc:land abandon ${s.branch}`;

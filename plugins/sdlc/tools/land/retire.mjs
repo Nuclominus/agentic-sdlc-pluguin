@@ -204,7 +204,9 @@ function refuseMergedReplacement(ctx, cfg, state, n, exec) {
   } catch (e) {
     throw refuse(`cannot check the pull requests for ${state.branch} before abandoning: ${e.message}`);
   }
-  if (r.state === "MERGED" && r.number !== n && !r.crossRepo && r.head === state.branch && r.base === cfg.baseBranch) {
+  const local = runGit(["rev-parse", "--verify", "-q", `refs/heads/${state.branch}`], { cwd: ctx.mainRoot });
+  const carries = local.code !== 0 || headCarries(ctx.mainRoot, cfg.remote, r.headOid, local.stdout);
+  if (r.state === "MERGED" && r.number > n && carries && !r.crossRepo && r.head === state.branch && r.base === cfg.baseBranch) {
     throw refuse(`code PR #${r.number} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
   }
 }
@@ -222,7 +224,7 @@ function retractPrs(ctx, cfg, state, exec, warnings, { checkOnly = false } = {})
   const merged = () => refuse(`code PR #${n} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
   let v = look();
   if (v.state === "MERGED" && v.base === cfg.baseBranch) throw merged();
-  if (v.state !== "OPEN") refuseMergedReplacement(ctx, cfg, state, n, exec);
+  if (v.state !== "OPEN" || v.base !== cfg.baseBranch) refuseMergedReplacement(ctx, cfg, state, n, exec);
   refuseEarlyDocs(ctx, cfg, state, exec);
   if (checkOnly) return;
   if (v.state === "OPEN" && v.autoMerge) {
@@ -263,7 +265,7 @@ function retractDocsFirst(ctx, cfg, state, exec, warnings, { checkOnly = false }
   const merged = () => refuse(`code PR #${n} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
   let v = look();
   if (v.state === "MERGED" && v.base === cfg.baseBranch) throw merged();
-  if (v.state !== "OPEN") refuseMergedReplacement(ctx, cfg, state, n, exec);
+  if (v.state !== "OPEN" || v.base !== cfg.baseBranch) refuseMergedReplacement(ctx, cfg, state, n, exec);
   const d = state.docs_pr?.number;
   const docs = d ? docsRepoFor(ctx, cfg, state) : null;
   if (d && !docs) throw refuse(`cannot check docs PR #${d} before abandoning: no docs checkout to run gh from; run git submodule update --init ${state.docs_path ?? cfg.path} in the main checkout, then abandon again`);

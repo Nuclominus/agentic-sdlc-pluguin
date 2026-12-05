@@ -4,6 +4,16 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+`sdlc` `3.8.0` → `3.8.1` (patch: replacement code PR lookup in both PR landing modes.)
+
+### Fixed
+
+- `land` follows a replacement code PR only when it is newer than the recorded one and, if it
+  already merged, carries the branch tip, so a reused branch name never picks up an old merged PR.
+  `abandon` applies the same rule. It also refuses when a replacement merged into the base while
+  the recorded code PR is open on another branch. `status` points at `land` when a code PR merged
+  elsewhere already has a replacement, instead of asking for another new PR.
+
 ## [4.7.0] — 2026-12-05
 
 `sdlc` `3.7.0` → `3.8.0` (minor: the `pr-docs-first` landing mode for `/sdlc:land`, from #319, and a config warning fix from #317.)

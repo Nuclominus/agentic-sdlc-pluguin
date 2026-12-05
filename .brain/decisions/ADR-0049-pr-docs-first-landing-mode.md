@@ -76,8 +76,9 @@ is no bump PR. `local` (ADR-0044) stays the default; `pr` (ADR-0048) is unchange
   pin (recorded as `pin_pushed`) as the only commit the merge lacks, moves the local branch back to
   the merged head's ancestor and lands the same way, with a warning.
 - **D7a A code PR merged into another branch** does not land the branch: `land` fails at the stage
-  it reached and follows a new code PR from the branch into `base_branch` when one exists, open or
-  already merged (the same holds when a closed or retargeted code PR has a replacement). `abandon`
+  it reached and follows a newer code PR from the branch into `base_branch` when one exists, open
+  or already merged (a merged one only when it carries the branch tip, so a reused branch name never
+  picks up an old PR; the same holds when a closed or retargeted code PR has a replacement). `abandon`
   is not closed by such a merge, but is by a replacement merged into `base_branch`. `pr` mode
   (`pr:code-merging`) fails and follows the same way, and `status` names the merge and the way out.
 - **D8 Abandon.** `abandon` stays open at every `docs-first:*` stage (and failed at one) while the
