@@ -43,14 +43,19 @@ export const runRoots = async (fs: Fs, cwd: string): Promise<string[]> => {
   return roots
 }
 
-type Candidate = { dir: string; activity: number; isSealed: boolean }
+type Candidate = { dir: string; startedMtime: number; activity: number; isResumable: boolean }
+
+const isAborted = (tel: unknown) =>
+  isRecord(tel) && typeof tel.aborted_at_phase === 'string' && tel.aborted_at_phase !== ''
 
 const candidate = async (fs: Fs, dir: string): Promise<Candidate | null> => {
   const entries = await tryList(fs, join(dir, '.checkpoint'))
-  const names = new Set(entries.map(e => e.name))
-  if (!names.has('_started_at')) return null
+  const started = entries.find(e => e.name === '_started_at')
+  if (started === undefined) return null
   const activity = Math.max(...entries.map(e => e.mtimeMs))
-  return { dir, activity, isSealed: names.has('_sealed') }
+  const isSealed = entries.some(e => e.name === '_sealed')
+  const isResumable = !isSealed || isAborted(await tryJson(fs, join(dir, '_telemetry.json')))
+  return { dir, startedMtime: started.mtimeMs, activity, isResumable }
 }
 
 export const findRun = async (
@@ -69,9 +74,9 @@ export const findRun = async (
     }
   }
   const newest = (cs: Candidate[]) => cs.sort((a, b) => b.activity - a.activity)[0]?.dir ?? null
-  const fresh = newest(found.filter(c => c.activity >= sinceMs - SLACK_MS))
-  if (fresh !== null || !resume.isResume) return fresh
-  return newest(found.filter(c => !c.isSealed))
+  if (!resume.isResume) return newest(found.filter(c => c.startedMtime >= sinceMs - SLACK_MS))
+  const active = found.filter(c => c.isResumable)
+  return newest(active.filter(c => c.activity >= sinceMs - SLACK_MS)) ?? newest(active)
 }
 
 const DONE = new Set(['completed', 'skipped'])
@@ -139,10 +144,12 @@ const telemetryTotals = (tel: Record<string, unknown>) => {
   }
 }
 
-export const readRun = async (fs: Fs, runDir: string): Promise<RunSnapshot> => {
+// A seal or telemetry older than the command belongs to an earlier attempt that --resume continues.
+export const readRun = async (fs: Fs, runDir: string, sinceMs: number): Promise<RunSnapshot> => {
   const ckpt = join(runDir, '.checkpoint')
   const entries = await tryList(fs, ckpt)
   const names = new Set(entries.map(e => e.name))
+  const isCurrent = (e: Entry | undefined) => e !== undefined && e.mtimeMs >= sinceMs - SLACK_MS
   const lastActivity = entries.length === 0 ? null : Math.max(...entries.map(e => e.mtimeMs))
 
   const startedRaw = names.has('_started_at') ? await fs.read(join(ckpt, '_started_at')).catch(() => '') : ''
@@ -177,15 +184,16 @@ export const readRun = async (fs: Fs, runDir: string): Promise<RunSnapshot> => {
     lastActivity,
   }
 
-  const tel = await tryJson(fs, join(runDir, '_telemetry.json'))
-  if (isRecord(tel) && typeof tel.aborted_at_phase === 'string' && tel.aborted_at_phase !== '') {
+  const telEntry = (await tryList(fs, runDir)).find(e => e.name === '_telemetry.json')
+  const tel = isCurrent(telEntry) ? await tryJson(fs, join(runDir, '_telemetry.json')) : null
+  if (isRecord(tel) && isAborted(tel) && typeof tel.aborted_at_phase === 'string') {
     const seconds =
       num(tel.wall_clock_seconds) ??
       (startedAt !== null && lastActivity !== null ? Math.max(0, Math.round((lastActivity - startedAt) / 1000)) : null)
     return { ...live, phase: tel.aborted_at_phase, outcome: 'aborted', seconds }
   }
 
-  if (!names.has('_sealed')) return live
+  if (!isCurrent(entries.find(e => e.name === '_sealed'))) return live
 
   const sealed = await tryJson(fs, join(ckpt, '_sealed'))
   const totals = isRecord(tel) ? telemetryTotals(tel) : { tokens: null, costUsd: null }

@@ -65,7 +65,7 @@ const done = (phase: string, billed: number, cost: number) =>
 describe('readRun', () => {
   test('before _run.json: start time only, no branch or phase', async () => {
     const fs = memFs({ [`${CK}/_started_at`]: file(`${T0 / 1000}\n`) })
-    const run = await readRun(fs, RUN)
+    const run = await readRun(fs, RUN, T0 - 1000)
     expect(run.startedAt).toBe(T0)
     expect(run.branch).toBeNull()
     expect(run.phase).toBeNull()
@@ -80,7 +80,7 @@ describe('readRun', () => {
       [`${CK}/business_analysis.json`]: done('business_analysis', 100_000, 0.5),
       [`${CK}/development-plan-android.json`]: file({ phase: 'development', status: 'approved', completed_at: 'x' }),
     })
-    const run = await readRun(fs, RUN)
+    const run = await readRun(fs, RUN, T0 - 1000)
     expect(run.branch).toBe('feat/add-billing')
     expect(run.phase).toBe('development 2/5')
     expect(run.tokens).toBe(100_000)
@@ -96,7 +96,7 @@ describe('readRun', () => {
       [`${CK}/development-android.json`]: done('development', 2, 0.2),
       [`${CK}/_loops.json`]: file({ run: 'r', rounds: [{ phase: 'review', round: 1 }] }),
     })
-    expect((await readRun(fs, RUN)).phase).toBe('review ⟳2 3/5')
+    expect((await readRun(fs, RUN, T0 - 1000)).phase).toBe('review ⟳2 3/5')
   })
 
   test('parallel group: members joined', async () => {
@@ -108,7 +108,7 @@ describe('readRun', () => {
       [`${CK}/review.json`]: done('review', 3, 0.3),
       [`${CK}/security.json`]: done('security', 4, 0.4),
     })
-    expect((await readRun(fs, RUN)).phase).toBe('security‖test 4/5')
+    expect((await readRun(fs, RUN, T0 - 1000)).phase).toBe('security‖test 4/5')
   })
 
   test('sealed: totals from _telemetry.json, overhead included', async () => {
@@ -127,7 +127,7 @@ describe('readRun', () => {
         orchestration_overhead: { main_loop: { billed_tokens: 500_000 }, nested_subagents: 0 },
       }),
     })
-    const run = await readRun(fs, RUN)
+    const run = await readRun(fs, RUN, T0 - 1000)
     expect(run.outcome).toBe('sealed')
     expect(run.seconds).toBe(1390)
     expect(run.tokens).toBe(1_600_030)
@@ -139,13 +139,26 @@ describe('readRun', () => {
     const fs = memFs({
       [`${CK}/_started_at`]: file(`${T0 / 1000}`),
       [`${CK}/_run.json`]: file(RUN_JSON),
-      [`${CK}/business_analysis.json`]: done('business_analysis', 1, 0.1, ),
+      [`${CK}/business_analysis.json`]: done('business_analysis', 1, 0.1),
       [`${RUN}/_telemetry.json`]: file({ aborted_at_phase: 'development' }, T0 + 60_000),
     })
-    const run = await readRun(fs, RUN)
+    const run = await readRun(fs, RUN, T0 - 1000)
     expect(run.outcome).toBe('aborted')
     expect(run.phase).toBe('development')
     expect(run.seconds).toBe(0)
+  })
+
+  test('a resume ignores the seal and abort of the attempt it continues', async () => {
+    const fs = memFs({
+      [`${CK}/_started_at`]: file(`${T0 / 1000}`),
+      [`${CK}/_run.json`]: file(RUN_JSON),
+      [`${CK}/business_analysis.json`]: done('business_analysis', 1, 0.1),
+      [`${CK}/_sealed`]: file({ by: 'orchestrator' }, T0 + 60_000),
+      [`${RUN}/_telemetry.json`]: file({ aborted_at_phase: 'development' }, T0 + 60_000),
+    })
+    const run = await readRun(fs, RUN, T0 + 3_600_000)
+    expect(run.outcome).toBe('running')
+    expect(run.phase).toBe('development 2/5')
   })
 
   test('garbage files read as unknown, never throw', async () => {
@@ -154,7 +167,7 @@ describe('readRun', () => {
       [`${CK}/_run.json`]: file('{ broken'),
       [`${CK}/qa.json`]: file('[]'),
     })
-    const run = await readRun(fs, RUN)
+    const run = await readRun(fs, RUN, T0 - 1000)
     expect(run.startedAt).toBeNull()
     expect(run.branch).toBeNull()
     expect(run.tokens).toBeNull()
@@ -186,6 +199,25 @@ describe('findRun', () => {
       `${CWD}/.worktrees/feat-x/docs/plans/new`,
     )
     expect(await findRun(fs, CWD, T0 + 60_000, { isResume: true, slug: 'stale' })).toBe(`${CWD}/docs/plans/stale`)
+  })
+})
+
+describe('findRun, sealed and aborted runs', () => {
+  const tree: Tree = {
+    [`${CWD}/docs/plans/old/.checkpoint/_started_at`]: file('1', T0 - 3_600_000),
+    [`${CWD}/docs/plans/old/.checkpoint/_sealed`]: file('{}', T0 - 1_000),
+    [`${CWD}/docs/plans/old/_telemetry.json`]: file({ total_cost_usd: 1 }, T0 - 1_000),
+    [`${CWD}/docs/plans/capped/.checkpoint/_started_at`]: file('1', T0 - 7_200_000),
+    [`${CWD}/docs/plans/capped/.checkpoint/_sealed`]: file('{}', T0 - 600_000),
+    [`${CWD}/docs/plans/capped/_telemetry.json`]: file({ aborted_at_phase: 'qa' }, T0 - 600_000),
+  }
+
+  test('a fresh run never takes a run sealed just before the command', async () => {
+    expect(await findRun(memFs(tree), CWD, T0, { isResume: false, slug: null })).toBeNull()
+  })
+
+  test('a bare resume finds an aborted run even though it is sealed', async () => {
+    expect(await findRun(memFs(tree), CWD, T0, { isResume: true, slug: null })).toBe(`${CWD}/docs/plans/capped`)
   })
 })
 

@@ -42,9 +42,13 @@ directory and writes nothing.** The pipeline does not change.
   at `prompt.submit`. `--dry-run` writes no run, so it gets no band. The other `/sdlc:*` commands
   write no run either.
 - **D3 Discovery.** After the command, poll every 5 s for a run directory under `docs/plans/*/` or
-  `.worktrees/*/docs/plans/*/` whose `.checkpoint/` changed since the command (5 s slack); newest
-  wins. A resume also accepts the newest unsealed run, or the named slug. Once found, the directory
-  is kept for the run.
+  `.worktrees/*/docs/plans/*/` (5 s slack on every time comparison). A fresh run is the newest whose
+  `.checkpoint/_started_at` was written since the command; any other activity, such as the `Stop`
+  hook sealing an old run, does not count. A resume takes the run (or the named slug) with
+  checkpoint activity since the command, else the newest run that is unsealed or aborted: `finish`
+  seals an aborted run too, and that is the run a resume continues. Once found, the directory is
+  kept for the run. A `_sealed` or `_telemetry.json` older than the command belongs to the attempt
+  a resume continues and is ignored.
 - **D4 Figures.** While running: tokens and cost are the sum of the phase checkpoints
   (`billed_tokens`, else the four token fields, else `subagent_tokens`), shown with `≈` because the
   overhead is missing. Once `_sealed` exists: `_telemetry.json` totals plus the overhead's
@@ -76,7 +80,7 @@ directory and writes nothing.** The pipeline does not change.
 - The mod's tests (`claude plugin test`) run locally only; CI has no `claude` CLI step yet.
 
 ## Related
-- Implemented by: the PR that adds `plugins/sdlc-status`.
+- Implemented by: #322
 - Relates to: [[decisions/ADR-0014-the-run-tail-is-one-command]],
   [[decisions/ADR-0011-in-run-transcript-pricing-for-the-cost-cap]],
   [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]], [[components/sdlc-status]].

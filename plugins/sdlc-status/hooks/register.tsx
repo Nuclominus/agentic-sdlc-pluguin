@@ -88,7 +88,7 @@ async function tick($: Dollar) {
         isResume: current.isResume,
         slug: current.slug,
       }))
-    const run = runDir === null ? null : await readRun(fs, runDir)
+    const run = runDir === null ? null : await readRun(fs, runDir, current.invokedAt)
     await update($, band, prev =>
       prev === null || prev.invokedAt !== current.invokedAt ? prev : { ...prev, runDir, run },
     )
