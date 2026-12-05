@@ -212,7 +212,9 @@ export function landPrPass({ ctx, cfg, branch, state: initial, report, fence, ex
 
   function followNewCode(n, problem) {
     const next = find(branch, cfg.baseBranch, codeCwd);
-    if (next.number === n || !["OPEN", "MERGED"].includes(next.state) || !ours(next, branch, cfg.baseBranch)) return null;
+    if (!(next.number > n) || !["OPEN", "MERGED"].includes(next.state) || !ours(next, branch, cfg.baseBranch)) return null;
+    const local = runGit(["rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: codeCwd });
+    if (next.state === "MERGED" && local.code === 0 && !headCarries(codeCwd, cfg.remote, next.headOid, local.stdout)) return null;
     save({ code_pr: prOf(next) });
     step(`code PR #${n} ${problem}; following code PR #${next.number} for ${branch} instead`);
     return next;
