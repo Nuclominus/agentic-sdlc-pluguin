@@ -4,9 +4,13 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+## [4.7.3] — 2026-12-06
+
+`sdlc-status` `0.1.2`. No other plugin changed.
+
 ### Fixed
 
-- **`sdlc-status` shows the band for every run, and joins a run already going** (`0.1.2`). The
+- **`sdlc-status` shows the band for every run, and joins a run already going** (`0.1.2`; #326). The
   band armed only on a typed `/sdlc:start`, so a session started by an orchestrating session, whose
   model ran the pipeline through the Skill tool, drew nothing. It now also arms on a Skill-tool
   `sdlc:start` call (same `--dry-run` and `--resume[=slug]` handling); on session start or plugin
