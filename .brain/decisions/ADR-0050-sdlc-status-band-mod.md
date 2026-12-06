@@ -83,7 +83,7 @@ directory and writes nothing.** The pipeline does not change.
 - The mod's tests (`claude plugin test`) run locally only; CI has no `claude` CLI step yet.
 
 ## Related
-- Implemented by: #322
+- Implemented by: #322, #324
 - Relates to: [[decisions/ADR-0014-the-run-tail-is-one-command]],
   [[decisions/ADR-0011-in-run-transcript-pricing-for-the-cost-cap]],
   [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]], [[components/sdlc-status]].
