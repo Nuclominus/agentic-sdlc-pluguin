@@ -23,7 +23,8 @@ agents, no skills. Decision: [[decisions/ADR-0050-sdlc-status-band-mod]].
 ## How it works
 
 - `prompt.submit` sees `/sdlc:start` (not `--dry-run`) and starts a 5 s `$.clock.every` poll.
-- `hooks/run.ts` finds the run (`findRun`: `docs/plans/*/` and `.worktrees/*/docs/plans/*/`; a fresh
+- `hooks/run.ts` finds the run (`findRun`: `docs/plans/*/` and `.worktrees/*/docs/plans/*/` of the session's
+  folder and each folder above it up to the nearest `.git`, plus the main checkout of a worktree, own folders before siblings; a fresh
   run by `_started_at` written since the command, a resume by activity since the command, else the
   newest unsealed or aborted run, or the named slug) and reads it
   (`readRun`): `_started_at`, `_run.json`, the phase checkpoints, `_loops.json`, `_sealed`,

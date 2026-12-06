@@ -161,6 +161,17 @@ describe('readRun', () => {
     expect(run.phase).toBe('development 2/5')
   })
 
+  test('control characters from the run files never reach the band', async () => {
+    const fs = memFs({
+      [`${CK}/_started_at`]: file(`${T0 / 1000}`),
+      [`${CK}/_run.json`]: file({ ...RUN_JSON, branch_name: 'feat/\u001b[2Jx\u0007\u202e' }),
+      [`${RUN}/_telemetry.json`]: file({ aborted_at_phase: 'qa\u001b]0;pwn\u0007' }, T0 + 1),
+    })
+    const run = await readRun(fs, RUN, T0 - 1000)
+    expect(run.branch).toBe('feat/[2Jx')
+    expect(run.phase).toBe('qa]0;pwn')
+  })
+
   test('garbage files read as unknown, never throw', async () => {
     const fs = memFs({
       [`${CK}/_started_at`]: file('not a number'),
@@ -218,6 +229,94 @@ describe('findRun, sealed and aborted runs', () => {
 
   test('a bare resume finds an aborted run even though it is sealed', async () => {
     expect(await findRun(memFs(tree), CWD, T0, { isResume: true, slug: null })).toBe(`${CWD}/docs/plans/capped`)
+  })
+})
+
+describe('findRun, roots above the session folder', () => {
+  const REPO = '/home/me/app'
+  const tree: Tree = {
+    [`${REPO}/.git/HEAD`]: file('ref'),
+    [`${REPO}/.worktrees/fix-a/.git`]: file(`gitdir: ${REPO}/.git/worktrees/fix-a\n`),
+    [`${REPO}/.worktrees/fix-a/src/Main.kt`]: file('k'),
+    [`${REPO}/.worktrees/refactor-b/docs/plans/refactor-b/.checkpoint/_started_at`]: file('1', T0 + 2_000),
+    [`${REPO}/docs/plans/in-root/.checkpoint/_started_at`]: file('1', T0 + 1_000),
+    ['/home/me/docs/plans/outside/.checkpoint/_started_at']: file('1', T0 + 9_000),
+  }
+
+  test('a session in one worktree sees a run in a sibling worktree', async () => {
+    expect(await findRun(memFs(tree), `${REPO}/.worktrees/fix-a`, T0, { isResume: false, slug: null })).toBe(
+      `${REPO}/.worktrees/refactor-b/docs/plans/refactor-b`,
+    )
+  })
+
+  test('a session in a subfolder sees the root run, and nothing above the repository', async () => {
+    const fs = memFs(tree)
+    expect(await findRun(fs, `${REPO}/src`, T0, { isResume: false, slug: null })).toBe(
+      `${REPO}/.worktrees/refactor-b/docs/plans/refactor-b`,
+    )
+    expect(await findRun(fs, `${REPO}/src`, T0, { isResume: true, slug: 'in-root' })).toBe(`${REPO}/docs/plans/in-root`)
+    expect(await findRun(fs, `${REPO}/src`, T0, { isResume: true, slug: 'outside' })).toBeNull()
+  })
+
+  test('a worktree pointer with a relative gitdir finds the siblings too', async () => {
+    const rel: Tree = { ...tree, [`${REPO}/.worktrees/fix-a/.git`]: file('gitdir: ../../.git/worktrees/fix-a\n') }
+    expect(await findRun(memFs(rel), `${REPO}/.worktrees/fix-a`, T0, { isResume: false, slug: null })).toBe(
+      `${REPO}/.worktrees/refactor-b/docs/plans/refactor-b`,
+    )
+  })
+})
+
+describe('findRun, the session folder before a sibling worktree', () => {
+  const REPO = '/home/me/app'
+  const OWN = `${REPO}/.worktrees/fix-a`
+  const base: Tree = {
+    [`${REPO}/.git/HEAD`]: file('ref'),
+    [`${OWN}/.git`]: file(`gitdir: ${REPO}/.git/worktrees/fix-a\n`),
+    [`${REPO}/.worktrees/other/docs/plans/other-live/.checkpoint/_started_at`]: file('1', T0 + 3_000),
+    [`${REPO}/.worktrees/other/docs/plans/other-live/.checkpoint/development.json`]: file('{}', T0 + 60_000),
+  }
+
+  test('a fresh run here wins over a newer one in a sibling', async () => {
+    const fs = memFs({ ...base, [`${OWN}/docs/plans/mine/.checkpoint/_started_at`]: file('1', T0 + 1_000) })
+    expect(await findRun(fs, OWN, T0, { isResume: false, slug: null })).toBe(`${OWN}/docs/plans/mine`)
+  })
+
+  test('a bare resume keeps to its own unsealed run over a live one next door', async () => {
+    const fs = memFs({ ...base, [`${OWN}/docs/plans/mine/.checkpoint/_started_at`]: file('1', T0 - 3_600_000) })
+    expect(await findRun(fs, OWN, T0, { isResume: true, slug: null })).toBe(`${OWN}/docs/plans/mine`)
+  })
+
+  test('a bare resume never takes a stale sibling run; a named one does', async () => {
+    const stale: Tree = {
+      [`${REPO}/.git/HEAD`]: file('ref'),
+      [`${OWN}/.git`]: file(`gitdir: ${REPO}/.git/worktrees/fix-a\n`),
+      [`${REPO}/.worktrees/old/docs/plans/abandoned/.checkpoint/_started_at`]: file('1', T0 - 86_400_000),
+    }
+    const fs = memFs(stale)
+    expect(await findRun(fs, OWN, T0, { isResume: true, slug: null })).toBeNull()
+    expect(await findRun(fs, OWN, T0, { isResume: true, slug: 'abandoned' })).toBe(
+      `${REPO}/.worktrees/old/docs/plans/abandoned`,
+    )
+  })
+})
+
+describe('findRun, no repository marker', () => {
+  test('only the session folder is scanned, never the folders above it', async () => {
+    const fs = memFs({
+      ['/tmp/proj/src/a.txt']: file('x'),
+      ['/tmp/docs/plans/planted/.checkpoint/_started_at']: file('1', T0 + 1_000),
+    })
+    expect(await findRun(fs, '/tmp/proj', T0, { isResume: false, slug: null })).toBeNull()
+  })
+
+  test('a submodule .git pointer stops the walk there', async () => {
+    const fs = memFs({
+      ['/r/.git/HEAD']: file('ref'),
+      ['/r/docs/plans/up/.checkpoint/_started_at']: file('1', T0 + 1_000),
+      ['/r/sub/.git']: file('gitdir: ../.git/modules/sub'),
+      ['/r/sub/src/a.kt']: file('k'),
+    })
+    expect(await findRun(fs, '/r/sub/src', T0, { isResume: false, slug: null })).toBeNull()
   })
 })
 

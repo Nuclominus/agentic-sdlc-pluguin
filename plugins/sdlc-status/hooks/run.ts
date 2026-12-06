@@ -30,17 +30,64 @@ const tryJson = async (fs: Fs, path: string): Promise<unknown> => {
   }
 }
 
+const printable = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
 
-export const runRoots = async (fs: Fs, cwd: string): Promise<string[]> => {
-  const roots = [join(cwd, 'docs/plans')]
-  for (const e of await tryList(fs, join(cwd, '.worktrees'))) {
-    if (e.kind !== 'file' && !e.name.startsWith('.')) roots.push(join(cwd, '.worktrees', e.name, 'docs/plans'))
+const parentOf = (path: string) => {
+  const cut = path.lastIndexOf('/')
+  return cut <= 0 ? null : path.slice(0, cut)
+}
+
+const MAX_DEPTH = 32
+
+const levelRoots = async (fs: Fs, dir: string) => {
+  const roots = [join(dir, 'docs/plans')]
+  for (const e of await tryList(fs, join(dir, '.worktrees'))) {
+    if (e.kind !== 'file' && !e.name.startsWith('.')) roots.push(join(dir, '.worktrees', e.name, 'docs/plans'))
   }
   return roots
+}
+
+const resolvePath = (base: string, rel: string) => {
+  const out: string[] = []
+  for (const part of `${base}/${rel}`.split('/')) {
+    if (part === '..') out.pop()
+    else if (part !== '' && part !== '.') out.push(part)
+  }
+  return `/${out.join('/')}`
+}
+
+// A worktree's .git file points into <main>/.git/worktrees/<name>; the main checkout holds its siblings.
+const mainCheckoutOf = async (fs: Fs, worktree: string): Promise<string | null> => {
+  const text = await fs.read(join(worktree, '.git')).catch(() => '')
+  const target = /^gitdir:\s*(.+?)\s*$/m.exec(text)?.[1]
+  if (target === undefined) return null
+  const gitdir = target.startsWith('/') ? resolvePath('/', target) : resolvePath(worktree, target)
+  return /^(\/.*)\/\.git\/worktrees\/[^/]+$/.exec(gitdir)?.[1] ?? null
+}
+
+export type Roots = { near: string[]; far: string[] }
+
+export const runRoots = async (fs: Fs, cwd: string): Promise<Roots> => {
+  const start = cwd.replace(/\/+$/, '')
+  const chain: string[] = []
+  let dir: string | null = start
+  for (let depth = 0; dir !== null && dir !== '' && depth < MAX_DEPTH; depth++) {
+    chain.push(dir)
+    const git = (await tryList(fs, dir)).find(e => e.name === '.git')
+    if (git !== undefined) {
+      const near = [...new Set((await Promise.all(chain.map(d => levelRoots(fs, d)))).flat())]
+      const main = git.kind === 'file' ? await mainCheckoutOf(fs, dir) : null
+      const far = main === null ? [] : (await levelRoots(fs, main)).filter(r => !near.includes(r))
+      return { near, far }
+    }
+    dir = parentOf(dir)
+  }
+  return { near: await levelRoots(fs, start), far: [] }
 }
 
 type Candidate = { dir: string; startedMtime: number; activity: number; isResumable: boolean }
@@ -58,14 +105,9 @@ const candidate = async (fs: Fs, dir: string, isResume: boolean): Promise<Candid
   return { dir, startedMtime: started.mtimeMs, activity, isResumable }
 }
 
-export const findRun = async (
-  fs: Fs,
-  cwd: string,
-  sinceMs: number,
-  resume: { isResume: boolean; slug: string | null },
-): Promise<string | null> => {
+const scan = async (fs: Fs, roots: readonly string[], resume: { isResume: boolean; slug: string | null }) => {
   const found: Candidate[] = []
-  for (const root of await runRoots(fs, cwd)) {
+  for (const root of roots) {
     for (const e of await tryList(fs, root)) {
       if (e.kind === 'file' || e.name.startsWith('_') || e.name.startsWith('.')) continue
       if (resume.slug !== null && e.name !== resume.slug) continue
@@ -73,10 +115,33 @@ export const findRun = async (
       if (c) found.push(c)
     }
   }
+  return found
+}
+
+// Runs under the session's own folders win over a sibling worktree's, which may belong to another session.
+export const findRun = async (
+  fs: Fs,
+  cwd: string,
+  sinceMs: number,
+  resume: { isResume: boolean; slug: string | null },
+): Promise<string | null> => {
+  const roots = await runRoots(fs, cwd)
+  const near = await scan(fs, roots.near, resume)
+  const far = await scan(fs, roots.far, resume)
   const newest = (cs: Candidate[]) => cs.sort((a, b) => b.activity - a.activity)[0]?.dir ?? null
-  if (!resume.isResume) return newest(found.filter(c => c.startedMtime >= sinceMs - SLACK_MS))
-  const active = found.filter(c => c.isResumable)
-  return newest(active.filter(c => c.activity >= sinceMs - SLACK_MS)) ?? newest(active)
+  if (!resume.isResume) {
+    const isFresh = (c: Candidate) => c.startedMtime >= sinceMs - SLACK_MS
+    return newest(near.filter(isFresh)) ?? newest(far.filter(isFresh))
+  }
+  const isRecent = (c: Candidate) => c.activity >= sinceMs - SLACK_MS
+  const nearActive = near.filter(c => c.isResumable)
+  const farActive = far.filter(c => c.isResumable)
+  return (
+    newest(nearActive.filter(isRecent)) ??
+    newest(nearActive) ??
+    newest(farActive.filter(isRecent)) ??
+    (resume.slug === null ? null : newest(farActive))
+  )
 }
 
 const DONE = new Set(['completed', 'skipped'])
@@ -157,7 +222,7 @@ export const readRun = async (fs: Fs, runDir: string, sinceMs: number): Promise<
   const startedAt = Number.isFinite(startedSec) ? startedSec * 1000 : null
 
   const run = names.has('_run.json') ? await tryJson(fs, join(ckpt, '_run.json')) : null
-  const branch = isRecord(run) && typeof run.branch_name === 'string' && run.branch_name !== '' ? run.branch_name : null
+  const branch = isRecord(run) && typeof run.branch_name === 'string' && printable(run.branch_name) !== '' ? printable(run.branch_name) : null
   const phases = isRecord(run) && Array.isArray(run.resolved_phases) ? run.resolved_phases.filter(isPhase) : []
 
   const units = new Map<string, Unit>()
@@ -170,7 +235,7 @@ export const readRun = async (fs: Fs, runDir: string, sinceMs: number): Promise<
 
   const liveTokens = sumOrNull([...units.values()].map(unitTokens))
   const liveCost = sumOrNull([...units.values()].map(u => num(u.cost_usd)))
-  const phase = phases.length > 0 ? phaseLabel(phases, units, loops) : null
+  const phase = phases.length > 0 ? printable(phaseLabel(phases, units, loops)) : null
 
   const live: RunSnapshot = {
     startedAt,
@@ -190,7 +255,7 @@ export const readRun = async (fs: Fs, runDir: string, sinceMs: number): Promise<
     const seconds =
       num(tel.wall_clock_seconds) ??
       (startedAt !== null && lastActivity !== null ? Math.max(0, Math.round((lastActivity - startedAt) / 1000)) : null)
-    return { ...live, phase: tel.aborted_at_phase, outcome: 'aborted', seconds }
+    return { ...live, phase: printable(tel.aborted_at_phase), outcome: 'aborted', seconds }
   }
 
   if (!isCurrent(entries.find(e => e.name === '_sealed'))) return live
