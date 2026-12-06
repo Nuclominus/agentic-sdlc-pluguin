@@ -161,6 +161,17 @@ describe('readRun', () => {
     expect(run.phase).toBe('development 2/5')
   })
 
+  test('control characters from the run files never reach the band', async () => {
+    const fs = memFs({
+      [`${CK}/_started_at`]: file(`${T0 / 1000}`),
+      [`${CK}/_run.json`]: file({ ...RUN_JSON, branch_name: 'feat/\u001b[2Jx\u0007' }),
+      [`${RUN}/_telemetry.json`]: file({ aborted_at_phase: 'qa\u001b]0;pwn\u0007' }, T0 + 1),
+    })
+    const run = await readRun(fs, RUN, T0 - 1000)
+    expect(run.branch).toBe('feat/[2Jx')
+    expect(run.phase).toBe('qa]0;pwn')
+  })
+
   test('garbage files read as unknown, never throw', async () => {
     const fs = memFs({
       [`${CK}/_started_at`]: file('not a number'),
@@ -225,7 +236,7 @@ describe('findRun, roots above the session folder', () => {
   const REPO = '/home/me/app'
   const tree: Tree = {
     [`${REPO}/.git/HEAD`]: file('ref'),
-    [`${REPO}/.worktrees/fix-a/.git`]: file('gitdir: x'),
+    [`${REPO}/.worktrees/fix-a/.git`]: file(`gitdir: ${REPO}/.git/worktrees/fix-a\n`),
     [`${REPO}/.worktrees/fix-a/src/Main.kt`]: file('k'),
     [`${REPO}/.worktrees/refactor-b/docs/plans/refactor-b/.checkpoint/_started_at`]: file('1', T0 + 2_000),
     [`${REPO}/docs/plans/in-root/.checkpoint/_started_at`]: file('1', T0 + 1_000),
@@ -245,6 +256,26 @@ describe('findRun, roots above the session folder', () => {
     )
     expect(await findRun(fs, `${REPO}/src`, T0, { isResume: true, slug: 'in-root' })).toBe(`${REPO}/docs/plans/in-root`)
     expect(await findRun(fs, `${REPO}/src`, T0, { isResume: true, slug: 'outside' })).toBeNull()
+  })
+})
+
+describe('findRun, no repository marker', () => {
+  test('only the session folder is scanned, never the folders above it', async () => {
+    const fs = memFs({
+      ['/tmp/proj/src/a.txt']: file('x'),
+      ['/tmp/docs/plans/planted/.checkpoint/_started_at']: file('1', T0 + 1_000),
+    })
+    expect(await findRun(fs, '/tmp/proj', T0, { isResume: false, slug: null })).toBeNull()
+  })
+
+  test('a worktree .git file that is not a worktree pointer stops the walk there', async () => {
+    const fs = memFs({
+      ['/r/.git/HEAD']: file('ref'),
+      ['/r/docs/plans/up/.checkpoint/_started_at']: file('1', T0 + 1_000),
+      ['/r/sub/.git']: file('gitdir: ../.git/modules/sub'),
+      ['/r/sub/src/a.kt']: file('k'),
+    })
+    expect(await findRun(fs, '/r/sub/src', T0, { isResume: false, slug: null })).toBeNull()
   })
 })
 

@@ -9,7 +9,9 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 - **`sdlc-status` finds a run in a sibling worktree or above a subfolder** (`0.1.1`; #324). The
   mod scanned only `docs/plans` and `.worktrees/*` of the session's own folder, so a session opened in
   one docs-repo task worktree, or in a project subfolder, never found the run and drew no band. It
-  now walks up to the repository root and scans each level.
+  now walks up to the nearest `.git` (at most 8 levels) and, from a worktree, also scans the main
+  checkout its `gitdir:` names; outside a repository it scans only the session's folder. Control
+  characters in branch and phase names are stripped before drawing.
 
 ## [4.7.1] — 2026-12-05
 

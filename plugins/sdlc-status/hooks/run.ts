@@ -30,6 +30,8 @@ const tryJson = async (fs: Fs, path: string): Promise<unknown> => {
   }
 }
 
+const printable = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -40,19 +42,37 @@ const parentOf = (path: string) => {
   return cut <= 0 ? null : path.slice(0, cut)
 }
 
-// Walks up to the repository root (.git a directory): the run may be in a sibling worktree or above a subfolder.
-export const runRoots = async (fs: Fs, cwd: string): Promise<string[]> => {
-  const roots: string[] = []
-  let dir: string | null = cwd.replace(/\/+$/, '')
-  while (dir !== null && dir !== '') {
-    roots.push(join(dir, 'docs/plans'))
-    for (const e of await tryList(fs, join(dir, '.worktrees'))) {
-      if (e.kind !== 'file' && !e.name.startsWith('.')) roots.push(join(dir, '.worktrees', e.name, 'docs/plans'))
-    }
-    const isRepoRoot = (await tryList(fs, dir)).some(e => e.name === '.git' && e.kind === 'dir')
-    dir = isRepoRoot ? null : parentOf(dir)
+const MAX_DEPTH = 8
+
+const levelRoots = async (fs: Fs, dir: string) => {
+  const roots = [join(dir, 'docs/plans')]
+  for (const e of await tryList(fs, join(dir, '.worktrees'))) {
+    if (e.kind !== 'file' && !e.name.startsWith('.')) roots.push(join(dir, '.worktrees', e.name, 'docs/plans'))
   }
-  return [...new Set(roots)]
+  return roots
+}
+
+// A worktree's .git file points into <main>/.git/worktrees/<name>; the main checkout holds its siblings.
+const mainCheckoutOf = async (fs: Fs, gitFile: string): Promise<string | null> => {
+  const text = await fs.read(gitFile).catch(() => '')
+  const m = /^gitdir:\s*(\/.*)\/\.git\/worktrees\/[^/]+\s*$/m.exec(text)
+  return m?.[1] ?? null
+}
+
+export const runRoots = async (fs: Fs, cwd: string): Promise<string[]> => {
+  const chain: string[] = []
+  let dir: string | null = cwd.replace(/\/+$/, '')
+  for (let depth = 0; dir !== null && dir !== '' && depth < MAX_DEPTH; depth++) {
+    chain.push(dir)
+    const git = (await tryList(fs, dir)).find(e => e.name === '.git')
+    if (git !== undefined) {
+      const main = git.kind === 'file' ? await mainCheckoutOf(fs, join(dir, '.git')) : null
+      const levels = main === null ? chain : [...chain, main]
+      return [...new Set((await Promise.all(levels.map(d => levelRoots(fs, d)))).flat())]
+    }
+    dir = parentOf(dir)
+  }
+  return levelRoots(fs, cwd.replace(/\/+$/, ''))
 }
 
 type Candidate = { dir: string; startedMtime: number; activity: number; isResumable: boolean }
@@ -169,7 +189,7 @@ export const readRun = async (fs: Fs, runDir: string, sinceMs: number): Promise<
   const startedAt = Number.isFinite(startedSec) ? startedSec * 1000 : null
 
   const run = names.has('_run.json') ? await tryJson(fs, join(ckpt, '_run.json')) : null
-  const branch = isRecord(run) && typeof run.branch_name === 'string' && run.branch_name !== '' ? run.branch_name : null
+  const branch = isRecord(run) && typeof run.branch_name === 'string' && printable(run.branch_name) !== '' ? printable(run.branch_name) : null
   const phases = isRecord(run) && Array.isArray(run.resolved_phases) ? run.resolved_phases.filter(isPhase) : []
 
   const units = new Map<string, Unit>()
@@ -182,7 +202,7 @@ export const readRun = async (fs: Fs, runDir: string, sinceMs: number): Promise<
 
   const liveTokens = sumOrNull([...units.values()].map(unitTokens))
   const liveCost = sumOrNull([...units.values()].map(u => num(u.cost_usd)))
-  const phase = phases.length > 0 ? phaseLabel(phases, units, loops) : null
+  const phase = phases.length > 0 ? printable(phaseLabel(phases, units, loops)) : null
 
   const live: RunSnapshot = {
     startedAt,
@@ -202,7 +222,7 @@ export const readRun = async (fs: Fs, runDir: string, sinceMs: number): Promise<
     const seconds =
       num(tel.wall_clock_seconds) ??
       (startedAt !== null && lastActivity !== null ? Math.max(0, Math.round((lastActivity - startedAt) / 1000)) : null)
-    return { ...live, phase: tel.aborted_at_phase, outcome: 'aborted', seconds }
+    return { ...live, phase: printable(tel.aborted_at_phase), outcome: 'aborted', seconds }
   }
 
   if (!isCurrent(entries.find(e => e.name === '_sealed'))) return live

@@ -42,9 +42,12 @@ directory and writes nothing.** The pipeline does not change.
   at `prompt.submit`. `--dry-run` writes no run, so it gets no band. The other `/sdlc:*` commands
   write no run either.
 - **D3 Discovery.** After the command, poll every 5 s for a run directory under `docs/plans/*/` or
-  `.worktrees/*/docs/plans/*/` of the session's folder and of every folder above it, up to the
-  repository root (the first with a `.git` directory), so a session in one task worktree or in a
-  project subfolder still sees the run (#324; 5 s slack on every time comparison). A fresh run is the newest whose
+  `.worktrees/*/docs/plans/*/` of the session's folder and of every folder above it, up to the first
+  that has `.git` (at most 8 levels). When that `.git` is a worktree's pointer file
+  (`gitdir: <main>/.git/worktrees/<name>`), the main checkout is scanned too, so a session in one
+  task worktree sees a run in a sibling one; a session in a project subfolder sees the root. With no
+  `.git` found, only the session's folder is scanned, never a shared folder above it (#324; 5 s
+  slack on every time comparison). A fresh run is the newest whose
   `.checkpoint/_started_at` was written since the command; any other activity, such as the `Stop`
   hook sealing an old run, does not count. A resume takes the run (or the named slug) with
   checkpoint activity since the command, else the newest run that is unsealed or aborted: `finish`
@@ -66,7 +69,8 @@ directory and writes nothing.** The pipeline does not change.
   seal the run. A turn that ends with no run directory found (Step 0 halted before Step 2) removes
   the band. A finished band stays until the next `/sdlc:start`, with a Hide button.
 - **D7 Robustness.** Every read is defensive: a missing, unparseable or unknown field shows as `…`
-  or is left out, and never throws.
+  or is left out, and never throws. Control characters are stripped from the branch and phase text
+  before it is drawn.
 
 ## Consequences
 
