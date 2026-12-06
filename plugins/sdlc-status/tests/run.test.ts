@@ -3,6 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { Entry, Fs } from '../hooks/run'
 import {
   findActiveRun,
+  isLiveRun,
   findRun,
   formatDuration,
   formatTokens,
@@ -360,6 +361,17 @@ describe('findActiveRun, attaching mid-run', () => {
       [`${OWN}/docs/plans/capped/_telemetry.json`]: file({ aborted_at_phase: 'qa' }, NOW - 60_000),
     })
     expect(await findActiveRun(fs, OWN, NOW, WINDOW)).toBeNull()
+  })
+
+  test('isLiveRun: a recent unsealed run only', async () => {
+    const fs = memFs({
+      ...base,
+      [`${OWN}/docs/plans/mine/.checkpoint/_started_at`]: file('1', NOW - 60_000),
+      [`${OWN}/docs/plans/stale/.checkpoint/_started_at`]: file('1', NOW - 16 * 60_000),
+    })
+    expect(await isLiveRun(fs, `${OWN}/docs/plans/mine`, NOW, WINDOW)).toBe(true)
+    expect(await isLiveRun(fs, `${OWN}/docs/plans/stale`, NOW, WINDOW)).toBe(false)
+    expect(await isLiveRun(fs, `${OWN}/docs/plans/missing`, NOW, WINDOW)).toBe(false)
   })
 
   test('from the main checkout, runs in .worktrees are siblings', async () => {

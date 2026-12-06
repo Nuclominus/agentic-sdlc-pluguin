@@ -35,11 +35,13 @@ The band arms in three ways:
   `docs/plans/*/` of the session's own worktree whose checkpoints changed in the last 15 minutes,
   and shows it as `/sdlc:start (attached)`. Older runs count as abandoned and stay dark. Sibling
   worktrees are never read for this, since their runs may belong to other sessions.
-- **Attaching on run activity.** With no band, a call to an `sdlc:` subagent attaches to the
-  active run the same way, and a write, edit or shell command that touches
-  `docs/plans/<slug>/.checkpoint/` attaches to that run.
+- **Attaching on run activity.** With no running band (none, paused, finished, or still looking
+  for its run), a call to an `sdlc:` subagent attaches to the active run the same way, and a write,
+  edit or shell command that touches `docs/plans/<slug>/.checkpoint/` attaches to that run if it is
+  live by the same rule (unsealed, not aborted, changed in the last 15 minutes). Reading an old
+  run's checkpoints lights nothing.
 
-If the first turn ends before the run directory exists, the band pauses rather than disappearing,
+A subagent's turn ending does not pause the band. If the first turn ends before the run directory exists, the band pauses rather than disappearing,
 and is dropped only if no run turns up within 10 minutes of the command.
 
 No pointer file exists, so after `/sdlc:start` it polls every 5 s for a run directory under

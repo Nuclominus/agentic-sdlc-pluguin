@@ -54,7 +54,9 @@ directory and writes nothing.** The pipeline does not change.
   count as abandoned and stay dark. With no running band, a tool call showing pipeline activity
   attaches too: an `Agent` call whose `subagent_type` starts with `sdlc:` (only if such an active run
   exists, since `/sdlc:ask-me` and on-demand agents run without a pipeline), or a Write, Edit or Bash
-  whose path is inside `docs/plans/<slug>/.checkpoint/`, which names the run directly. The check is a
+  whose path is inside `docs/plans/<slug>/.checkpoint/`, which names the run directly but is
+  attached only if that run is live by the same rule, so reading an old run's checkpoints (an AAR,
+  a report, a person looking) lights nothing and never re-points a band waiting for its fresh run. The check is a
   string test first and a file read only on a match; the call is never held or rewritten.
 - **D3 Discovery.** After the command, poll every 5 s for a run directory under `docs/plans/*/` or
   `.worktrees/*/docs/plans/*/` of the session's folder and of every folder above it, up to the first
@@ -82,7 +84,8 @@ directory and writes nothing.** The pipeline does not change.
   `run/reentry.mjs` (a loop is done by its own checkpoint, a parallel group when every member is),
   as `name n/N`; a loop round from `_loops.json` as `⟳n`; a parallel group as `a‖b`. Branch from
   `_run.json`, `…` before Step 3.
-- **D6 States.** `▶` running; `⏸ paused at <phase>` when the turn ends before the seal (the timer
+- **D6 States.** `▶` running; `⏸ paused at <phase>` when the main turn ends before the seal (a
+  subagent's `turn.complete`, which carries `agentId`, is ignored) (the timer
   stops; the next prompt resumes polling); `✔ done` once sealed; `✖ aborted at <phase>` from
   `aborted_at_phase`. After the turn the mod looks once more 4 s later, because the `Stop` hook may
   seal the run. A turn that ends with no run directory found pauses the band like any other, so a

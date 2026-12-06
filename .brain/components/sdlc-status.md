@@ -26,14 +26,14 @@ agents, no skills. Decision: [[decisions/ADR-0050-sdlc-status-band-mod]].
   `--dry-run`) and starts a 5 s `$.clock.every` poll.
 - `session.start` attaches to a run already going (`findActiveRun`: unsealed, not aborted, changed in
   the last 15 minutes, own worktree only) as `/sdlc:start (attached)`; with no running band, an
-  `sdlc:` subagent call or a write into `.checkpoint/` attaches the same way.
+  `sdlc:` subagent call or a tool call on a live run's `.checkpoint/` attaches the same way.
 - `hooks/run.ts` finds the run (`findRun`: `docs/plans/*/` and `.worktrees/*/docs/plans/*/` of the session's
   folder and each folder above it up to the nearest `.git`, plus the main checkout of a worktree, own folders before siblings; a fresh
   run by `_started_at` written since the command, a resume by activity since the command, else the
   newest unsealed or aborted run, or the named slug) and reads it
   (`readRun`): `_started_at`, `_run.json`, the phase checkpoints, `_loops.json`, `_sealed`,
   `_telemetry.json`.
-- `turn.complete` without a seal pauses the band (`⏸`), even before the run directory exists (dropped
+- The main turn's `turn.complete` (not a subagent's) without a seal pauses the band (`⏸`), even before the run directory exists (dropped
   10 minutes after the command with no run); the next prompt or run activity resumes it. The band's
   values live in `$.state` (`types/index.d.ts`), so a hot reload keeps them.
 

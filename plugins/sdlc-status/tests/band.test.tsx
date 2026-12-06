@@ -231,6 +231,35 @@ describe('attaching on run activity', () => {
   })
 })
 
+describe('activity on runs that are not live', () => {
+  test('reading a stale run, or a path with no run, arms nothing', async ($, on) => {
+    mock.clock(on, { now: NOW })
+    world(on, liveRun(T0, NOW - 20 * 60_000))
+    await $.tool.call({ tool: 'Bash', command: `cat ${CK}/_run.json` })
+    await $.tool.call({ tool: 'Bash', command: 'cd /elsewhere && cat docs/plans/nope/.checkpoint/_run.json' })
+    expect(await rowOf($)).toBeUndefined()
+  })
+
+  test('a band waiting for its fresh run is not re-pointed to a stale one', async ($, on) => {
+    mock.clock(on, { now: NOW })
+    world(on, liveRun(T0, NOW - 20 * 60_000))
+    await $.tool.call({ tool: 'Skill', skill: 'sdlc:start', args: '"add search"' })
+    await $.tool.call({ tool: 'Bash', command: `cat ${CK}/_run.json` })
+    expect(await rowOf($)).toMatch(/^▶ \/sdlc:start · … · starting/)
+  })
+})
+
+describe('a subagent turn ending', () => {
+  test('leaves the running band alone', async ($, on) => {
+    mock.clock(on, { now: NOW })
+    world(on, liveRun(NOW + 1_000, NOW + 1_000))
+    on('turn.complete', () => ({ text: '' }))
+    await $.tool.call({ tool: 'Skill', skill: 'sdlc:start', args: '"add billing"' })
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't2', agentId: 'a1', reason: 'answer' })
+    expect(await rowOf($)).toMatch(/^▶ \/sdlc:start · /)
+  })
+})
+
 describe('a first turn that ends before the run dir exists', () => {
   test('keeps the band paused, then picks the run up', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })

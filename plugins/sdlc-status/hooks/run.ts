@@ -160,14 +160,18 @@ export const readStartedAt = async (fs: Fs, runDir: string): Promise<number | nu
 
 export type ActiveRun = { runDir: string; startedAt: number | null }
 
+const isLive = async (fs: Fs, c: Candidate, nowMs: number, maxAgeMs: number) =>
+  !c.isSealed && c.activity >= nowMs - maxAgeMs && !isAborted(await tryJson(fs, join(c.dir, '_telemetry.json')))
+
+export const isLiveRun = async (fs: Fs, runDir: string, nowMs: number, maxAgeMs: number) => {
+  const c = await candidate(fs, runDir, false)
+  return c !== null && (await isLive(fs, c, nowMs, maxAgeMs))
+}
+
 export const findActiveRun = async (fs: Fs, cwd: string, nowMs: number, maxAgeMs: number): Promise<ActiveRun | null> => {
   const found = await scan(fs, await ownRoots(fs, cwd), { isResume: false, slug: null })
   const live: Candidate[] = []
-  for (const c of found) {
-    if (c.isSealed || c.activity < nowMs - maxAgeMs) continue
-    if (isAborted(await tryJson(fs, join(c.dir, '_telemetry.json')))) continue
-    live.push(c)
-  }
+  for (const c of found) if (await isLive(fs, c, nowMs, maxAgeMs)) live.push(c)
   const newest = live.sort((a, b) => b.activity - a.activity)[0]
   return newest === undefined ? null : { runDir: newest.dir, startedAt: await readStartedAt(fs, newest.dir) }
 }

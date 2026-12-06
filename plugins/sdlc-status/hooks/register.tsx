@@ -9,6 +9,7 @@ import {
   formatCost,
   formatDuration,
   formatTokens,
+  isLiveRun,
   isStartSkill,
   parseStartArgs,
   readRun,
@@ -225,14 +226,18 @@ export const register: Register = on => {
     }
     const result = await next(e)
     if (await isIdle()) {
+      const fs = fsOf($)
       const runDir = runDirFromPath(activity.text, await $.session.cwd())
-      if (runDir !== null) await attach($, runDir, await readStartedAt(fsOf($), runDir))
+      if (runDir !== null && (await isLiveRun(fs, runDir, await $.clock.now(), ATTACH_RECENT_MS))) {
+        await attach($, runDir, await readStartedAt(fs, runDir))
+      }
     }
     return result
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
+    if (e.agentId !== undefined) return result
     const current = await read($, band)
     if (current === null || isFinal(current) || current.isPaused) return result
     await tick($)
