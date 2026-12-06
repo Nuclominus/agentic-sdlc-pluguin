@@ -10,7 +10,7 @@ dependency: sdlc
 ## Responsibility
 
 An opt-in Claude Code mod (function hooks, `hooks/hooks.json` → `hooks/register.tsx`) that draws one
-row above the prompt for the `/sdlc:start` run started in this session, on every surface that has
+row above the prompt for the `/sdlc:start` run of this session's folder, on every surface that has
 the band (Claude Desktop, terminal, VS Code, mobile):
 
 ```
@@ -22,14 +22,19 @@ agents, no skills. Decision: [[decisions/ADR-0050-sdlc-status-band-mod]].
 
 ## How it works
 
-- `prompt.submit` sees `/sdlc:start` (not `--dry-run`) and starts a 5 s `$.clock.every` poll.
+- `prompt.submit` (typed) or `tool.call` on `Skill` (run by the model) sees `/sdlc:start` (not
+  `--dry-run`) and starts a 5 s `$.clock.every` poll.
+- `session.start` attaches to a run already going (`findActiveRun`: unsealed, not aborted, changed in
+  the last 15 minutes, own worktree only) as `/sdlc:start (attached)`; with no running band, an
+  `sdlc:` subagent call or a write into `.checkpoint/` attaches the same way.
 - `hooks/run.ts` finds the run (`findRun`: `docs/plans/*/` and `.worktrees/*/docs/plans/*/` of the session's
   folder and each folder above it up to the nearest `.git`, plus the main checkout of a worktree, own folders before siblings; a fresh
   run by `_started_at` written since the command, a resume by activity since the command, else the
   newest unsealed or aborted run, or the named slug) and reads it
   (`readRun`): `_started_at`, `_run.json`, the phase checkpoints, `_loops.json`, `_sealed`,
   `_telemetry.json`.
-- `turn.complete` without a seal pauses the band (`⏸`); the next prompt resumes it. The band's
+- `turn.complete` without a seal pauses the band (`⏸`), even before the run directory exists (dropped
+  10 minutes after the command with no run); the next prompt or run activity resumes it. The band's
   values live in `$.state` (`types/index.d.ts`), so a hot reload keeps them.
 
 ## Contract it depends on

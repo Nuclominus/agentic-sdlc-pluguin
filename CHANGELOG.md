@@ -4,6 +4,19 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`sdlc-status` shows the band for every run, and joins a run already going** (`0.1.2`). The
+  band armed only on a typed `/sdlc:start`, so a session started by an orchestrating session, whose
+  model ran the pipeline through the Skill tool, drew nothing. It now also arms on a Skill-tool
+  `sdlc:start` call (same `--dry-run` and `--resume[=slug]` handling); on session start or plugin
+  reload it attaches to an unsealed, non-aborted run of the session's own worktree that changed in
+  the last 15 minutes, labelled `/sdlc:start (attached)`; and, with no band, an `sdlc:` subagent
+  call or a write into `docs/plans/<slug>/.checkpoint/` attaches to the run. A first turn that ends
+  before the run directory exists pauses the band instead of dropping it (dropped after 10 minutes
+  with no run). Upgrade a running session with `claude plugin update sdlc-status@agentic-sdlc`, then
+  `/reload-plugins`.
+
 ## [4.7.2] — 2026-12-06
 
 `sdlc-status` `0.1.1`. No other plugin changed.
