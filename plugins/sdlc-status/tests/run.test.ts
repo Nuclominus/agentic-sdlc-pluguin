@@ -1,7 +1,17 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { Entry, Fs } from '../hooks/run'
-import { findRun, formatDuration, formatTokens, parseStartArgs, readRun } from '../hooks/run'
+import {
+  findActiveRun,
+  isLiveRun,
+  findRun,
+  formatDuration,
+  formatTokens,
+  isStartSkill,
+  parseStartArgs,
+  readRun,
+  runDirFromPath,
+} from '../hooks/run'
 
 type Tree = Record<string, { text: string; mtimeMs: number }>
 
@@ -317,6 +327,79 @@ describe('findRun, no repository marker', () => {
       ['/r/sub/src/a.kt']: file('k'),
     })
     expect(await findRun(fs, '/r/sub/src', T0, { isResume: false, slug: null })).toBeNull()
+  })
+})
+
+describe('findActiveRun, attaching mid-run', () => {
+  const REPO = '/home/me/app'
+  const OWN = `${REPO}/.worktrees/fix-a`
+  const NOW = T0 + 3_600_000
+  const WINDOW = 15 * 60_000
+  const base: Tree = {
+    [`${REPO}/.git/HEAD`]: file('ref'),
+    [`${OWN}/.git`]: file(`gitdir: ${REPO}/.git/worktrees/fix-a\n`),
+    [`${REPO}/.worktrees/other/docs/plans/next-door/.checkpoint/_started_at`]: file('1', NOW - 60_000),
+    [`${REPO}/docs/plans/in-main/.checkpoint/_started_at`]: file('1', NOW - 60_000),
+  }
+
+  test('a recently active unsealed run in the own worktree, with its start time', async () => {
+    const fs = memFs({
+      ...base,
+      [`${OWN}/docs/plans/mine/.checkpoint/_started_at`]: file(`${T0 / 1000}`, T0),
+      [`${OWN}/docs/plans/mine/.checkpoint/development.json`]: file('{}', NOW - 120_000),
+    })
+    expect(await findActiveRun(fs, OWN, NOW, WINDOW)).toEqual({ runDir: `${OWN}/docs/plans/mine`, startedAt: T0 })
+  })
+
+  test('stale, sealed and aborted runs stay dark, and siblings are never read', async () => {
+    const fs = memFs({
+      ...base,
+      [`${OWN}/docs/plans/stale/.checkpoint/_started_at`]: file('1', NOW - 16 * 60_000),
+      [`${OWN}/docs/plans/sealed/.checkpoint/_started_at`]: file('1', NOW - 120_000),
+      [`${OWN}/docs/plans/sealed/.checkpoint/_sealed`]: file('{}', NOW - 60_000),
+      [`${OWN}/docs/plans/capped/.checkpoint/_started_at`]: file('1', NOW - 120_000),
+      [`${OWN}/docs/plans/capped/_telemetry.json`]: file({ aborted_at_phase: 'qa' }, NOW - 60_000),
+    })
+    expect(await findActiveRun(fs, OWN, NOW, WINDOW)).toBeNull()
+  })
+
+  test('isLiveRun: a recent unsealed run only', async () => {
+    const fs = memFs({
+      ...base,
+      [`${OWN}/docs/plans/mine/.checkpoint/_started_at`]: file('1', NOW - 60_000),
+      [`${OWN}/docs/plans/stale/.checkpoint/_started_at`]: file('1', NOW - 16 * 60_000),
+    })
+    expect(await isLiveRun(fs, `${OWN}/docs/plans/mine`, NOW, WINDOW)).toBe(true)
+    expect(await isLiveRun(fs, `${OWN}/docs/plans/stale`, NOW, WINDOW)).toBe(false)
+    expect(await isLiveRun(fs, `${OWN}/docs/plans/missing`, NOW, WINDOW)).toBe(false)
+  })
+
+  test('from the main checkout, runs in .worktrees are siblings', async () => {
+    const fs = memFs({ ...base, [`${REPO}/docs/plans/in-main/.checkpoint/_sealed`]: file('{}', NOW) })
+    expect(await findActiveRun(fs, REPO, NOW, WINDOW)).toBeNull()
+  })
+})
+
+describe('runDirFromPath and isStartSkill', () => {
+  test('a checkpoint path names its run', () => {
+    expect(runDirFromPath('/p/docs/plans/add-billing/.checkpoint/development.json', '/x')).toBe('/p/docs/plans/add-billing')
+    expect(runDirFromPath('docs/plans/add-billing/.checkpoint/_run.json', '/p')).toBe('/p/docs/plans/add-billing')
+    expect(runDirFromPath(`mkdir -p "/p/docs/plans/add-billing/.checkpoint" && date +%s > x`, '/q')).toBe(
+      '/p/docs/plans/add-billing',
+    )
+    expect(runDirFromPath('cat "$ROOT/docs/plans/add-billing/.checkpoint/_started_at"', '/p')).toBe(
+      '/p/docs/plans/add-billing',
+    )
+    expect(runDirFromPath('/p/src/Main.kt', '/p')).toBeNull()
+    expect(runDirFromPath('/p/docs/plans/_journal/.checkpoint/x', '/p')).toBeNull()
+  })
+
+  test('the start skill, plain or plugin-qualified', () => {
+    expect(isStartSkill('sdlc:start')).toBe(true)
+    expect(isStartSkill('/sdlc:start')).toBe(true)
+    expect(isStartSkill('agentic-sdlc:sdlc:start')).toBe(true)
+    expect(isStartSkill('sdlc:brief')).toBe(false)
+    expect(isStartSkill('start')).toBe(false)
   })
 })
 

@@ -38,9 +38,26 @@ directory and writes nothing.** The pipeline does not change.
 
 - **D1 Packaging.** A plugin of its own (`dependencies: ["sdlc"]`), not a module inside `sdlc`:
   the band is UI some users do not want, and it can be disabled without touching the core.
-- **D2 Scope.** Only `/sdlc:start` (fresh, `--resume[=slug]`, `--brief`) typed in this session, seen
-  at `prompt.submit`. `--dry-run` writes no run, so it gets no band. The other `/sdlc:*` commands
-  write no run either.
+- **D2 Scope.** `/sdlc:start` (fresh, `--resume[=slug]`, `--brief`), however it starts: typed at
+  the prompt (`prompt.submit`) or run by the model through the Skill tool (`tool.call` on `Skill`,
+  `skill` equal to `sdlc:start` or ending in `:sdlc:start`, args parsed the same way). `--dry-run`
+  writes no run, so it gets no band. The other `/sdlc:*` commands write no run either. `skill.prompt`
+  was not used: it carries no args, so `--dry-run` and `--resume=slug` would be lost, and it also
+  fires for a typed command, arming twice (#326 changed this; before it only a typed command armed).
+- **D2a Attaching mid-run.** A session can meet a run already going: the mod loaded or reloaded
+  (`/reload-plugins` after `claude plugin update`, a desktop restart, `--resume`), or a run started
+  where no arming hook saw it. On `session.start`, with no band or a finished one for another run,
+  the mod looks under `docs/plans/*/` of the session's own folder chain up to `.git` (never
+  `.worktrees/*` or the main checkout, whose runs may be other sessions') for a run that is not
+  sealed, not aborted, and whose checkpoints changed in the last 15 minutes (`ATTACH_RECENT_MS`).
+  The newest such run is shown as `/sdlc:start (attached)`, timed from its `_started_at`. Older runs
+  count as abandoned and stay dark. With no running band, a tool call showing pipeline activity
+  attaches too: an `Agent` call whose `subagent_type` starts with `sdlc:` (only if such an active run
+  exists, since `/sdlc:ask-me` and on-demand agents run without a pipeline), or a Write, Edit or Bash
+  whose path is inside `docs/plans/<slug>/.checkpoint/`, which names the run directly but is
+  attached only if that run is live by the same rule, so reading an old run's checkpoints (an AAR,
+  a report, a person looking) lights nothing and never re-points a band waiting for its fresh run. The check is a
+  string test first and a file read only on a match; the call is never held or rewritten.
 - **D3 Discovery.** After the command, poll every 5 s for a run directory under `docs/plans/*/` or
   `.worktrees/*/docs/plans/*/` of the session's folder and of every folder above it, up to the first
   that has `.git` (at most 32 levels). When that `.git` is a worktree's pointer file
@@ -67,11 +84,14 @@ directory and writes nothing.** The pipeline does not change.
   `run/reentry.mjs` (a loop is done by its own checkpoint, a parallel group when every member is),
   as `name n/N`; a loop round from `_loops.json` as `⟳n`; a parallel group as `a‖b`. Branch from
   `_run.json`, `…` before Step 3.
-- **D6 States.** `▶` running; `⏸ paused at <phase>` when the turn ends before the seal (the timer
+- **D6 States.** `▶` running; `⏸ paused at <phase>` when the main turn ends before the seal (a
+  subagent's `turn.complete`, which carries `agentId`, is ignored) (the timer
   stops; the next prompt resumes polling); `✔ done` once sealed; `✖ aborted at <phase>` from
   `aborted_at_phase`. After the turn the mod looks once more 4 s later, because the `Stop` hook may
-  seal the run. A turn that ends with no run directory found (Step 0 halted before Step 2) removes
-  the band. A finished band stays until the next `/sdlc:start`, with a Hide button.
+  seal the run. A turn that ends with no run directory found pauses the band like any other, so a
+  run whose directory appears after the first turn is still picked up by the next poll or by the
+  activity attach; the band is removed only once 10 minutes (`RUN_WAIT_MS`) have passed since the
+  command with no run (Step 0 halted before Step 2). A finished band stays until the next `/sdlc:start`, with a Hide button.
 - **D7 Robustness.** Every read is defensive: a missing, unparseable or unknown field shows as `…`
   or is left out, and never throws. Control characters are stripped from the branch and phase text
   before it is drawn.
@@ -89,9 +109,12 @@ directory and writes nothing.** The pipeline does not change.
   change, so it is in the backlog, not in this decision.
 - Live figures undercount by the overhead until the seal. The `≈` says so.
 - The mod's tests (`claude plugin test`) run locally only; CI has no `claude` CLI step yet.
+- Attaching trades a little precision for coverage: a run another session drives in the same
+  worktree is attached to if it moved in the last 15 minutes. Keeping the attach to the own worktree
+  and to recent activity bounds that to the case where the band is most likely right.
 
 ## Related
-- Implemented by: #322, #324
+- Implemented by: #322, #324, #326
 - Relates to: [[decisions/ADR-0014-the-run-tail-is-one-command]],
   [[decisions/ADR-0011-in-run-transcript-pricing-for-the-cost-cap]],
   [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]], [[components/sdlc-status]].

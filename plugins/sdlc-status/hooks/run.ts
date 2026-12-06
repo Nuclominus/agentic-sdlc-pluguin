@@ -72,25 +72,33 @@ const mainCheckoutOf = async (fs: Fs, worktree: string): Promise<string | null> 
 
 export type Roots = { near: string[]; far: string[] }
 
-export const runRoots = async (fs: Fs, cwd: string): Promise<Roots> => {
+const walkUp = async (fs: Fs, cwd: string) => {
   const start = cwd.replace(/\/+$/, '')
   const chain: string[] = []
   let dir: string | null = start
   for (let depth = 0; dir !== null && dir !== '' && depth < MAX_DEPTH; depth++) {
     chain.push(dir)
     const git = (await tryList(fs, dir)).find(e => e.name === '.git')
-    if (git !== undefined) {
-      const near = [...new Set((await Promise.all(chain.map(d => levelRoots(fs, d)))).flat())]
-      const main = git.kind === 'file' ? await mainCheckoutOf(fs, dir) : null
-      const far = main === null ? [] : (await levelRoots(fs, main)).filter(r => !near.includes(r))
-      return { near, far }
-    }
+    if (git !== undefined) return { chain, root: dir, git }
     dir = parentOf(dir)
   }
-  return { near: await levelRoots(fs, start), far: [] }
+  return { chain: [start], root: null, git: undefined }
 }
 
-type Candidate = { dir: string; startedMtime: number; activity: number; isResumable: boolean }
+export const runRoots = async (fs: Fs, cwd: string): Promise<Roots> => {
+  const { chain, root, git } = await walkUp(fs, cwd)
+  const near = [...new Set((await Promise.all(chain.map(d => levelRoots(fs, d)))).flat())]
+  if (root === null || git === undefined) return { near, far: [] }
+  const main = git.kind === 'file' ? await mainCheckoutOf(fs, root) : null
+  const far = main === null ? [] : (await levelRoots(fs, main)).filter(r => !near.includes(r))
+  return { near, far }
+}
+
+// Attaching mid-run reads only the session's own worktree: a sibling's run may be another session's.
+export const ownRoots = async (fs: Fs, cwd: string): Promise<string[]> =>
+  (await walkUp(fs, cwd)).chain.map(d => join(d, 'docs/plans'))
+
+type Candidate = { dir: string; startedMtime: number; activity: number; isSealed: boolean; isResumable: boolean }
 
 const isAborted = (tel: unknown) =>
   isRecord(tel) && typeof tel.aborted_at_phase === 'string' && tel.aborted_at_phase !== ''
@@ -102,7 +110,7 @@ const candidate = async (fs: Fs, dir: string, isResume: boolean): Promise<Candid
   const activity = Math.max(...entries.map(e => e.mtimeMs))
   const isSealed = entries.some(e => e.name === '_sealed')
   const isResumable = !isSealed || (isResume && isAborted(await tryJson(fs, join(dir, '_telemetry.json'))))
-  return { dir, startedMtime: started.mtimeMs, activity, isResumable }
+  return { dir, startedMtime: started.mtimeMs, activity, isSealed, isResumable }
 }
 
 const scan = async (fs: Fs, roots: readonly string[], resume: { isResume: boolean; slug: string | null }) => {
@@ -142,6 +150,47 @@ export const findRun = async (
     newest(farActive.filter(isRecent)) ??
     (resume.slug === null ? null : newest(farActive))
   )
+}
+
+export const readStartedAt = async (fs: Fs, runDir: string): Promise<number | null> => {
+  const raw = await fs.read(join(runDir, '.checkpoint', '_started_at')).catch(() => '')
+  const sec = Number.parseInt(raw.trim(), 10)
+  return Number.isFinite(sec) ? sec * 1000 : null
+}
+
+export type ActiveRun = { runDir: string; startedAt: number | null }
+
+const isLive = async (fs: Fs, c: Candidate, nowMs: number, maxAgeMs: number) =>
+  !c.isSealed && c.activity >= nowMs - maxAgeMs && !isAborted(await tryJson(fs, join(c.dir, '_telemetry.json')))
+
+export const isLiveRun = async (fs: Fs, runDir: string, nowMs: number, maxAgeMs: number) => {
+  const c = await candidate(fs, runDir, false)
+  return c !== null && (await isLive(fs, c, nowMs, maxAgeMs))
+}
+
+export const findActiveRun = async (fs: Fs, cwd: string, nowMs: number, maxAgeMs: number): Promise<ActiveRun | null> => {
+  const found = await scan(fs, await ownRoots(fs, cwd), { isResume: false, slug: null })
+  const live: Candidate[] = []
+  for (const c of found) if (await isLive(fs, c, nowMs, maxAgeMs)) live.push(c)
+  const newest = live.sort((a, b) => b.activity - a.activity)[0]
+  return newest === undefined ? null : { runDir: newest.dir, startedAt: await readStartedAt(fs, newest.dir) }
+}
+
+const CHECKPOINT_PATH = /((?:[^\s'"`]*\/)?docs\/plans\/([^/\s'"`]+))\/\.checkpoint(?:[/\s'"`]|$)/
+
+export const runDirFromPath = (text: string, cwd: string): string | null => {
+  if (!text.includes('.checkpoint')) return null
+  const m = CHECKPOINT_PATH.exec(text)
+  if (m === null || m[1] === undefined || m[2] === undefined || m[2].startsWith('_') || m[2].startsWith('.')) return null
+  const path = m[1]
+  if (path.startsWith('/') && !path.includes('$')) return resolvePath('/', path)
+  const rel = path.includes('$') ? `docs/plans/${m[2]}` : path
+  return resolvePath(cwd, rel)
+}
+
+export const isStartSkill = (name: string) => {
+  const bare = name.replace(/^\//, '')
+  return bare === 'sdlc:start' || bare.endsWith(':sdlc:start')
 }
 
 const DONE = new Set(['completed', 'skipped'])
@@ -217,9 +266,7 @@ export const readRun = async (fs: Fs, runDir: string, sinceMs: number): Promise<
   const isCurrent = (e: Entry | undefined) => e !== undefined && e.mtimeMs >= sinceMs - SLACK_MS
   const lastActivity = entries.length === 0 ? null : Math.max(...entries.map(e => e.mtimeMs))
 
-  const startedRaw = names.has('_started_at') ? await fs.read(join(ckpt, '_started_at')).catch(() => '') : ''
-  const startedSec = Number.parseInt(startedRaw.trim(), 10)
-  const startedAt = Number.isFinite(startedSec) ? startedSec * 1000 : null
+  const startedAt = names.has('_started_at') ? await readStartedAt(fs, runDir) : null
 
   const run = names.has('_run.json') ? await tryJson(fs, join(ckpt, '_run.json')) : null
   const branch = isRecord(run) && typeof run.branch_name === 'string' && printable(run.branch_name) !== '' ? printable(run.branch_name) : null
