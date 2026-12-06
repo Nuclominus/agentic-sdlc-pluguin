@@ -415,7 +415,9 @@ The `sdlc-status` band finds its run by scanning `docs/plans/*/` and `.worktrees
 of the session's folders up to the nearest `.git`, plus the main checkout's worktrees (#324), for
 checkpoint activity since the command, preferring the session's own folders. Two runs started in one
 project within one polling window can still be confused, most of all when the run lands in a sibling
-worktree while the session's own folder has none yet. Have the orchestrator write a pointer at run start (for example
+worktree while the session's own folder has none yet. Since #326 the band also attaches mid-run to
+the newest live run of the session's own worktree, which a second session in that worktree can
+share. Have the orchestrator write a pointer at run start (for example
 `<git-common-dir>/sdlc/active/<session-id>.json` with the run directory) and remove it at the seal,
 and make the band read it first. This changes the pipeline's state contract: it needs its own ADR.
 
@@ -423,7 +425,7 @@ and make the band read it first. This changes the pipeline's state contract: it 
 `claude plugin validate` and `claude plugin test` for `plugins/sdlc-status` run only locally. Add a
 CI step once the runner has the `claude` CLI.
 
-### M1-c — Test the `/sdlc:start` → poll path in the kit *(standalone, small; follows ADR-0050)*
-The test kit's `$.prompt.submit` carries no `command`, so the tests cover the band's rendering and
-`run.ts`, not the hook that starts polling. That path was checked live on 2026-12-05 with a fake run
-directory. Add a kit test when the kit can raise a slash command.
+### M1-c — Test the `/sdlc:start` → poll path in the kit *(standalone, small; follows ADR-0050)* — done in #326
+The kit's `$.prompt.submit` takes a `command`, and #326 drives the hooks through it, `$.tool.call`,
+`$.session.start` and `$.turn.complete`: the typed and Skill-tool arming, attaching, and the
+turn-end pause are tested, not only the rendering and `run.ts`.
