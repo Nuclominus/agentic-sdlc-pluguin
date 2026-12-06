@@ -43,9 +43,13 @@ directory and writes nothing.** The pipeline does not change.
   write no run either.
 - **D3 Discovery.** After the command, poll every 5 s for a run directory under `docs/plans/*/` or
   `.worktrees/*/docs/plans/*/` of the session's folder and of every folder above it, up to the first
-  that has `.git` (at most 8 levels). When that `.git` is a worktree's pointer file
-  (`gitdir: <main>/.git/worktrees/<name>`), the main checkout is scanned too, so a session in one
-  task worktree sees a run in a sibling one; a session in a project subfolder sees the root. With no
+  that has `.git` (at most 32 levels). When that `.git` is a worktree's pointer file
+  (`gitdir: <main>/.git/worktrees/<name>`, absolute or relative), the main checkout is scanned too, so a
+  session in one task worktree sees a run in a sibling one; a session in a project subfolder sees the
+  root. A run under the session's own folders wins over a sibling's, which may belong to another
+  session; a bare resume takes a sibling's run only if it has activity since the command, and an older
+  one only by its slug. Two sessions whose fresh runs start in the same few seconds can still swap
+  runs: no session id is recorded. With no
   `.git` found, only the session's folder is scanned, never a shared folder above it (#324; 5 s
   slack on every time comparison). A fresh run is the newest whose
   `.checkpoint/_started_at` was written since the command; any other activity, such as the `Stop`
