@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-06 | #324 | `fix` | — | [[changes/2026-12-06-PR-324-find-a-run-in-a-sibling-worktree-or-above-a-subfolder]] |
 | 2026-12-05 | #322 | `feat` | — | [[changes/2026-12-05-PR-322-status-band-above-the-prompt-for-the-running-sdlc-start]] |
 | 2026-12-04 | #319 | `feat` | — | [[changes/2026-12-04-PR-319-pr-docs-first-landing-mode-docs-pr-first-then-the-docs-pin-r]] |
 | 2026-12-04 | #317 | `fix` | — | [[changes/2026-12-04-PR-317-warn-on-keys-nested-under-docs-repo-show-the-landing-mode-in]] |
