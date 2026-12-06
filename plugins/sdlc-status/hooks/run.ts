@@ -35,12 +35,24 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
 
+const parentOf = (path: string) => {
+  const cut = path.lastIndexOf('/')
+  return cut <= 0 ? null : path.slice(0, cut)
+}
+
+// Walks up to the repository root (.git a directory): the run may be in a sibling worktree or above a subfolder.
 export const runRoots = async (fs: Fs, cwd: string): Promise<string[]> => {
-  const roots = [join(cwd, 'docs/plans')]
-  for (const e of await tryList(fs, join(cwd, '.worktrees'))) {
-    if (e.kind !== 'file' && !e.name.startsWith('.')) roots.push(join(cwd, '.worktrees', e.name, 'docs/plans'))
+  const roots: string[] = []
+  let dir: string | null = cwd.replace(/\/+$/, '')
+  while (dir !== null && dir !== '') {
+    roots.push(join(dir, 'docs/plans'))
+    for (const e of await tryList(fs, join(dir, '.worktrees'))) {
+      if (e.kind !== 'file' && !e.name.startsWith('.')) roots.push(join(dir, '.worktrees', e.name, 'docs/plans'))
+    }
+    const isRepoRoot = (await tryList(fs, dir)).some(e => e.name === '.git' && e.kind === 'dir')
+    dir = isRepoRoot ? null : parentOf(dir)
   }
-  return roots
+  return [...new Set(roots)]
 }
 
 type Candidate = { dir: string; startedMtime: number; activity: number; isResumable: boolean }

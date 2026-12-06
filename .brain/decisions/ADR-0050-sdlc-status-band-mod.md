@@ -42,7 +42,9 @@ directory and writes nothing.** The pipeline does not change.
   at `prompt.submit`. `--dry-run` writes no run, so it gets no band. The other `/sdlc:*` commands
   write no run either.
 - **D3 Discovery.** After the command, poll every 5 s for a run directory under `docs/plans/*/` or
-  `.worktrees/*/docs/plans/*/` (5 s slack on every time comparison). A fresh run is the newest whose
+  `.worktrees/*/docs/plans/*/` of the session's folder and of every folder above it, up to the
+  repository root (the first with a `.git` directory), so a session in one task worktree or in a
+  project subfolder still sees the run (#324; 5 s slack on every time comparison). A fresh run is the newest whose
   `.checkpoint/_started_at` was written since the command; any other activity, such as the `Stop`
   hook sealing an old run, does not count. A resume takes the run (or the named slug) with
   checkpoint activity since the command, else the newest run that is unsealed or aborted: `finish`

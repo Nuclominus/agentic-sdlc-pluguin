@@ -26,7 +26,8 @@ States: `▶` running, `⏸` the turn ended before the run was sealed, `✔` sea
 ## How it finds the run
 
 No pointer file exists, so after `/sdlc:start` it polls every 5 s for a run directory under
-`docs/plans/*/` or `.worktrees/*/docs/plans/*/`: a fresh run is the one whose `.checkpoint/_started_at`
+`docs/plans/*/` or `.worktrees/*/docs/plans/*/` of the session's folder and every folder above it up
+to the repository root (so a sibling task worktree or a project subfolder works): a fresh run is the one whose `.checkpoint/_started_at`
 appeared after the command; `--resume[=slug]` takes the run with new checkpoint activity, else the
 newest unsealed or aborted run (or that slug), and ignores the seal of the attempt it continues.
 It only reads files.

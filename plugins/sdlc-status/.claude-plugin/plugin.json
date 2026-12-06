@@ -1,6 +1,6 @@
 {
   "name": "sdlc-status",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Opt-in status band above the prompt for the SDLC pipeline run started in this session (/sdlc:start): command, branch, current phase, elapsed time, tokens and cost. Live figures come from the run's checkpoints (marked ≈); once sealed, from _telemetry.json. A Claude Code mod (function hooks); reads files only, changes nothing.",
   "author": {
     "name": "Nuclominus",

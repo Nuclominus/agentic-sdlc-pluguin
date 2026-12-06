@@ -221,6 +221,33 @@ describe('findRun, sealed and aborted runs', () => {
   })
 })
 
+describe('findRun, roots above the session folder', () => {
+  const REPO = '/home/me/app'
+  const tree: Tree = {
+    [`${REPO}/.git/HEAD`]: file('ref'),
+    [`${REPO}/.worktrees/fix-a/.git`]: file('gitdir: x'),
+    [`${REPO}/.worktrees/fix-a/src/Main.kt`]: file('k'),
+    [`${REPO}/.worktrees/refactor-b/docs/plans/refactor-b/.checkpoint/_started_at`]: file('1', T0 + 2_000),
+    [`${REPO}/docs/plans/in-root/.checkpoint/_started_at`]: file('1', T0 + 1_000),
+    ['/home/me/docs/plans/outside/.checkpoint/_started_at']: file('1', T0 + 9_000),
+  }
+
+  test('a session in one worktree sees a run in a sibling worktree', async () => {
+    expect(await findRun(memFs(tree), `${REPO}/.worktrees/fix-a`, T0, { isResume: false, slug: null })).toBe(
+      `${REPO}/.worktrees/refactor-b/docs/plans/refactor-b`,
+    )
+  })
+
+  test('a session in a subfolder sees the root run, and nothing above the repository', async () => {
+    const fs = memFs(tree)
+    expect(await findRun(fs, `${REPO}/src`, T0, { isResume: false, slug: null })).toBe(
+      `${REPO}/.worktrees/refactor-b/docs/plans/refactor-b`,
+    )
+    expect(await findRun(fs, `${REPO}/src`, T0, { isResume: true, slug: 'in-root' })).toBe(`${REPO}/docs/plans/in-root`)
+    expect(await findRun(fs, `${REPO}/src`, T0, { isResume: true, slug: 'outside' })).toBeNull()
+  })
+})
+
 describe('format', () => {
   test('duration, tokens, args', () => {
     expect(formatDuration(724)).toBe('12m 04s')
