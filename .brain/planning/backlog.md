@@ -412,8 +412,10 @@ leftover remote code branch as the land path. Still to do: a PR on a real GitHub
 
 ### M1-a — Active-run pointer file *(standalone; follows ADR-0050 D3)*
 The `sdlc-status` band finds its run by scanning `docs/plans/*/` and `.worktrees/*/docs/plans/*/`
-for checkpoint activity since the command. Two runs started in one project within one polling
-window can be confused. Have the orchestrator write a pointer at run start (for example
+of the session's folders up to the nearest `.git`, plus the main checkout's worktrees (#324), for
+checkpoint activity since the command, preferring the session's own folders. Two runs started in one
+project within one polling window can still be confused, most of all when the run lands in a sibling
+worktree while the session's own folder has none yet. Have the orchestrator write a pointer at run start (for example
 `<git-common-dir>/sdlc/active/<session-id>.json` with the run directory) and remove it at the seal,
 and make the band read it first. This changes the pipeline's state contract: it needs its own ADR.
 
