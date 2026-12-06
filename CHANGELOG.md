@@ -4,6 +4,10 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+## [4.7.2] — 2026-12-06
+
+`sdlc-status` `0.1.1`. No other plugin changed.
+
 ### Fixed
 
 - **`sdlc-status` finds a run in a sibling worktree or above a subfolder** (`0.1.1`; #324). The
