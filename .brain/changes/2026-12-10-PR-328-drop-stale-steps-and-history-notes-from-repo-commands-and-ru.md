@@ -14,15 +14,34 @@ files_changed: 3
 
 ## Summary
 
-Removes outdated steps and history notes from the maintainer-only Claude Code files in `.claude/`. No plugin or shipped behavior changes.
+Removes outdated steps and history notes from the maintainer-only Claude Code files in `.claude/`.
+They came from a prompt audit of the configuration that loads into sessions in this repo, which
+looked for stale facts, contradictions between files, and text that narrates history instead of
+saying what to do. No plugin or shipped behavior changes.
+
+## What changed
+
+- **`/android-skills-sync`** (`.claude/commands/android-skills-sync.md`). Step 5 no longer runs
+  `sdlc-lint emit` and step 8 no longer stages `dist/`. `emit` is dormant and `dist/` is gitignored
+  since the only host package was muted, so `git add dist/` would fail. `/models-sync` already said
+  not to commit `dist/`; the two commands now agree.
+- **Second Brain rule** (`.claude/rules/second-brain.md`). Removed incident anecdotes (dates, PR
+  numbers, ADRs that once shipped unlisted) and two sentences about how the rule used to be worded.
+  Every rule and the reason behind it stay.
+- **`/release`** (`.claude/commands/release.md`). Removed the anecdote about the release where the
+  `release` branch push failed; the zsh `:r` explanation and the verification step stay.
+- **Checks**: `sdlc-lint all` and `brain-sync check` clean; an in-session code review found nothing.
 
 ## Changed areas
 
-- _Repo-level change (no plugin under `plugins/` touched)._
+- _Repo-level change (no plugin under `plugins/` touched)._ Maintainer commands and rules only.
 
 ## Decisions & rationale
 
-- _Enrich: record or link the decision behind this change, e.g. `decisions/ADR-XXXX`._
+- [[decisions/ADR-0046-antigravity-host-is-muted]]: the muted host package is why `dist/` is not
+  committed and `emit` is out of `all` and CI; `/android-skills-sync` had not caught up.
+- Rule text states what to do and why; incident history belongs in change notes and ADRs, not in
+  rules that load into every session.
 
 ## Planning
 
