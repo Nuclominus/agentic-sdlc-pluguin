@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-10 | #328 | `chore` | — | [[changes/2026-12-10-PR-328-drop-stale-steps-and-history-notes-from-repo-commands-and-ru]] |
 | 2026-12-06 | #326 | `fix` | — | [[changes/2026-12-06-PR-326-arm-the-band-for-skill-tool-runs-and-attach-mid-run]] |
 | 2026-12-06 | #324 | `fix` | — | [[changes/2026-12-06-PR-324-find-a-run-in-a-sibling-worktree-or-above-a-subfolder]] |
 | 2026-12-05 | #322 | `feat` | — | [[changes/2026-12-05-PR-322-status-band-above-the-prompt-for-the-running-sdlc-start]] |
