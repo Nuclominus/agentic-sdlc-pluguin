@@ -1,6 +1,6 @@
 {
   "name": "agentic-sdlc",
-  "version": "4.7.0",
+  "version": "4.7.3",
   "description": "AI-assisted SDLC pipelines for ANDROID development (Kotlin + Gradle) in Claude Code. Android Foundation is the centerpiece stack provider; it embeds its own additive framework providers (Retrofit, Ktor, Room, Proto DataStore, Dagger/Hilt, Koin, WorkManager — ADR-0026) via manifest.yaml's `frameworks:` array, resolved by the same conditional-activation mechanism (kind: foundation | framework) the Stack Provider Pattern always used. The generic sdlc core owns the pipeline. Adapted from AratKruglik/claude-sdlc (MIT).",
   "owner": {
     "name": "Nuclominus",
@@ -16,6 +16,11 @@
       "name": "android-foundation",
       "source": "./plugins/android-foundation",
       "description": "Android Foundation — the centerpiece stack provider (Kotlin + Gradle, aspect android, priority 300, auto-detected via Gradle-AND-Kotlin). Ships NO agents (ADR-0021): the roster is the core's, and this plugin declares the Android EXPERTISE those core roles consume — role_expertise for all 11 roles (invariants, rule paths, mandatory skills) plus 20 skills: android-requirements, android-review, android-security-masvs (MASVS/MASTG), android-testing, android-e2e, android-docs-vault, android-debugging, android-build-release, android-ci, the four convention skills for Compose UI, architecture, data and Navigation, and the seven embedded framework-conventions skills (ADR-0026): retrofit, ktor, room, datastore, hilt, koin, workmanager. Frameworks are declared inline via manifest.yaml's `frameworks:` array — one row per additive library, each carrying its own `enriches_aspect` + `dependency` for conditional activation (retrofit/ktor on `network`, room/datastore-proto on `persistence`, dagger/koin on `di`, workmanager on `background` — only the detected provider per aspect activates). Plugin-resident rules, optional Obsidian vault (manage-vault skill), optional Android CLI advisory, ktlint/detekt + non-negotiable hooks. Carries pinned house rules (Coil3, Kermit, KSP, @Serializable routes, DataStore, Play Billing). Workflow android-feature: BA->Dev->Review(<->Dev x3)->[Security||Test]->QA->Docs, auto-selected on Android projects."
+    },
+    {
+      "name": "sdlc-status",
+      "source": "./plugins/sdlc-status",
+      "description": "Opt-in Claude Code mod: a status band above the prompt for the /sdlc:start run of this session — command, branch, current phase, elapsed time, tokens and cost (live from the run's checkpoints, marked ≈; exact from _telemetry.json once sealed). Draws on Claude Desktop, terminal, VS Code and mobile. Reads files only."
     }
   ]
 }

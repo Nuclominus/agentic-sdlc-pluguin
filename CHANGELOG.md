@@ -14,6 +14,62 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
   the recorded code PR is open on another branch. `status` points at `land` when a code PR merged
   elsewhere already has a replacement, instead of asking for another new PR.
 
+## [4.7.3] — 2026-12-06
+
+`sdlc-status` `0.1.2`. No other plugin changed.
+
+### Fixed
+
+- **`sdlc-status` shows the band for every run, and joins a run already going** (`0.1.2`; #326). The
+  band armed only on a typed `/sdlc:start`, so a session started by an orchestrating session, whose
+  model ran the pipeline through the Skill tool, drew nothing. It now also arms on a Skill-tool
+  `sdlc:start` call (same `--dry-run` and `--resume[=slug]` handling); on session start or plugin
+  reload it attaches to an unsealed, non-aborted run of the session's own worktree that changed in
+  the last 15 minutes, labelled `/sdlc:start (attached)`; and, with no running band, an `sdlc:`
+  subagent call or a tool call on `docs/plans/<slug>/.checkpoint/` of such a live run attaches to
+  it. A first turn that ends before the run directory exists pauses the band instead of dropping it
+  (dropped after 10 minutes with no run), and a subagent's turn ending no longer pauses the band
+  mid-run. Upgrade a running session with `claude plugin update sdlc-status@agentic-sdlc`, then
+  `/reload-plugins`.
+
+## [4.7.2] — 2026-12-06
+
+`sdlc-status` `0.1.1`. No other plugin changed.
+
+### Fixed
+
+- **`sdlc-status` finds a run in a sibling worktree or above a subfolder** (`0.1.1`; #324). The
+  mod scanned only `docs/plans` and `.worktrees/*` of the session's own folder, so a session opened in
+  one docs-repo task worktree, or in a project subfolder, never found the run and drew no band. It
+  now walks up to the nearest `.git` (at most 32 levels) and, from a worktree, also scans the main
+  checkout its `gitdir:` names (absolute or relative); outside a repository it scans only the
+  session's folder. A run under the session's own folders wins over a sibling worktree's, and a bare
+  `--resume` never takes a stale run from another worktree (name it with `--resume=<slug>`). Control
+  and bidi characters in branch and phase names are stripped before drawing.
+
+## [4.7.1] — 2026-12-05
+
+New plugin `sdlc-status` `0.1.0` (opt-in). No other plugin changed.
+
+### Added
+
+- **`sdlc-status`: a status band above the prompt for the running `/sdlc:start`** (ADR-0050;
+  #322). An opt-in mod that draws one row for the run started in the session, on the desktop app,
+  terminal, VS Code and mobile:
+
+  ```
+  ▶ /sdlc:start · feat/add-billing · development 2/5 · 12m 04s · ≈1.2M tok · ≈$3.41
+  ```
+
+  - Branch from `_run.json`; phase is the first unfinished one, with `⟳n` loop rounds and `a‖b`
+    parallel groups; time from `_started_at`, also across `--resume`.
+  - Tokens and cost: live sums of the phase checkpoints, marked `≈` (orchestration overhead is
+    priced only at the seal); once sealed, the `_telemetry.json` totals.
+  - States: running, paused (the turn ended before the seal), done, aborted. A finished band stays
+    until the next `/sdlc:start`, with a Hide button.
+  - It only reads the run directory (`docs/plans/*/`, `.worktrees/*/docs/plans/*/`); the pipeline is
+    unchanged. Install with `/plugin install sdlc-status@agentic-sdlc`.
+
 ## [4.7.0] — 2026-12-05
 
 `sdlc` `3.7.0` → `3.8.0` (minor: the `pr-docs-first` landing mode for `/sdlc:land`, from #319, and a config warning fix from #317.)
