@@ -302,13 +302,12 @@ Decided in [[decisions/ADR-0049-pr-docs-first-landing-mode]]: opt-in `landing.mo
 The docs PR merges first, then `land` pushes a `chore: pin docs submodule at <sha>` commit onto the
 existing code PR, which merges carrying it; no bump PR. Delivered by #319 (`sdlc` 3.8.0).
 
-Still owed:
-- One land on a real GitHub repository pair, as for K3-a.
-- Three replacement-lookup Minors from the last review round:
-  - require a followed or refusing replacement code PR to be newer than the recorded one and to
-    carry the branch head, so a reused branch name cannot pick up an old merged PR;
-  - in `status`, check for a replacement before "merged into another base";
-  - in `abandon`, check for a replacement merged into the base even when the recorded PR is open.
+The three replacement-lookup Minors from its last review round are fixed in a follow-up PR: a
+replacement code PR must be newer than the recorded one and, when merged, carry the branch tip;
+`status` names a replacement before a merge into another base; `abandon` looks for a merged
+replacement whenever the recorded PR is not open on the base branch.
+
+Still owed: one land on a real GitHub repository pair, as for K3-a.
 
 A declarative description of landing modes is not worth it at three
 modes; revisit if a fourth one is requested.

@@ -644,3 +644,48 @@ test("review: with merge_method merge a base gitlink in the docs PR's history pa
   assert.equal(r.code, 1, r.text);
   assert.equal(readState(common(), c).last_error.step, "pin");
 });
+
+test("review: an old merged PR from a reused branch name is never followed nor closes abandon", async () => {
+  const b = "reused";
+  await prepared(b);
+  const old = codePr(b);
+  Object.assign(old, { state: "MERGED", headOid: codeR("rev-parse", "main") });
+  const code = codePr(b);
+  await land([b]);
+  assert.equal(readState(common(), b).code_pr.number, code.number);
+  code.state = "CLOSED";
+  const r = await land([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.equal(readState(common(), b).code_pr.number, code.number);
+  assert.match(readState(common(), b).reason, /closed without merging/);
+  const quit = await abandon([b]);
+  assert.equal(quit.code, 0, quit.text);
+  assert.equal(stage(b), "abandoned");
+});
+
+test("review: status at code-merging points at land when a code PR merged elsewhere already has a replacement", async () => {
+  const b = "statusreplaced";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  gh.complete(docsPr().number);
+  assert.equal((await land([b])).code, 0);
+  Object.assign(code, { state: "MERGED", base: "dev", auto: false });
+  const next = codePr(b);
+  const row = (await statusRun([b], { cwd: fx.clone, exec: gh.exec })).result.rows[0];
+  assert.match(row.nextAction, new RegExp(`it follows code PR #${next.number}`));
+});
+
+test("review: abandon is refused when a replacement merged into the base while the recorded code PR is open on another base", async () => {
+  const b = "retargetedmerged";
+  await prepared(b);
+  const code = codePr(b);
+  await land([b]);
+  code.base = "dev";
+  const next = codePr(b);
+  next.auto = true;
+  gh.complete(next.number);
+  const r = await abandon([b]);
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.result.error, new RegExp(`code PR #${next.number} is already merged into main`));
+});
