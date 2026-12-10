@@ -36,16 +36,14 @@ The heartbeat: **a merged PR is the trigger to update the docs.**
   on every PR.
 - **Every content note must be listed in some `_moc-*` index** — its pillar's MOC, or `_moc-root.md`
   for `components/`. `check` fails on one that is not. A note nothing links *to* still resolves all
-  its own links and passes every other test, yet is unreachable by anyone browsing the vault: that
-  is how ADR-0014 and ADR-0015 both shipped unlisted while `check` reported "clean". Adding an ADR
-  therefore means adding its MOC row in the same commit.
+  its own links and passes every other test, yet is unreachable by anyone browsing the vault.
+  Adding an ADR therefore means adding its MOC row in the same commit.
 - **Never leave a brain-sync PR unmerged while you merge the next feature PR.** Merging to
   `develop` triggers the Action, which opens the next `brain-sync/pr-<n>` immediately — so an
   outstanding one becomes *two open at once*, and the conflict below is guaranteed. The order that
   avoids it: **merge the outstanding brain-sync PR first, then the feature PR.** The new stub then
   opens alone, against a `develop` that already carries the previous index row, and there is nothing
-  to collide with. (Confirmed 2026-08-04: #120 merged 14 s before #121; #122 opened clean, no
-  `reindex` needed.)
+  to collide with.
 - **Two brain-sync PRs open at once will conflict on `_moc-changes.md`** — both append a row, so
   merging `develop` into the second one collides every time. This is the *repair*; the bullet above
   is the *prevention*, and it is cheaper. Resolve it with `reindex`, never by
@@ -67,15 +65,13 @@ note(s) that implement it link the ADR; the ADR references implementing PRs as p
 - **Every prose section is enrichable, including the Summary.** Only the frontmatter and the
   index above are machine-owned. `render.mjs` seeds the Summary from `firstParagraph(pr.body)` —
   that is a *starting point*, not a reserved field, and the Summary is the part a reader hits
-  first, so it is usually the part most worth writing. (This bullet previously said to enrich
-  only below the Summary; the vault had never worked that way, and the rule lost.)
+  first, so it is usually the part most worth writing.
 - **Enrich AFTER the tool runs, never before.** `sync --pr <n>` regenerates the whole note back
   to the stub — Summary *and* every section below it. Nothing you write survives a re-run, so the
-  order is: run the tool, then enrich, then leave it alone. This is why "below the Summary" was
-  never a durability argument.
+  order is: run the tool, then enrich, then leave it alone.
 - **A wikilink in a PR description is vault content.** The Summary is copied verbatim from the PR
   body, so a shorthand `[[ADR-0013]]` there lands in the vault as a broken link and fails `check`,
-  blocking the follow-up PR's CI (#183 → #184, 2026-09-20). In a PR body write either plain text
+  blocking the follow-up PR's CI. In a PR body write either plain text
   or the full `[[decisions/ADR-NNNN-slug]]` form — and if one slips through, fix the PR
   description too, or `sync --pr` reintroduces it.
 - Keep `node tools/brain-sync/cli.mjs check --vault .brain` **clean** before merging vault changes.
