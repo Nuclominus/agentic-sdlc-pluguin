@@ -384,9 +384,8 @@ role_expertise:
       #
       # Name that act by its OUTCOME, not by a command. `gh pr create` is the documented FALLBACK —
       # the agent prefers `mcp__github__create_pull_request` — so a host with the GitHub MCP would
-      # fire none of it; and committing is something this role is told never to do
-      # (agents/document-writer.md, rules/git-operations.md), so a trigger naming it is unreachable
-      # by construction. Both would rebuild the very defect this replaces.
+      # fire none of it; and this role commits only in docs-repo mode (agents/document-writer.md),
+      # so a trigger naming a commit would miss most runs. Both would rebuild the very defect this replaces.
       - { skill: android-foundation:android-docs-vault, when: "before you open the PR in THIS dispatch — by any mechanism — and before your first vault-note write" }
 
   debugger:

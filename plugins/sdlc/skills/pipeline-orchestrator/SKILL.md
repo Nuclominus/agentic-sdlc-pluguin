@@ -70,7 +70,7 @@ When `plan.brief` is set, `CONTEXT.narrative_language = plan.brief.narrative_lan
 
 The detected language is delivered to each phase agent via the per-call CONTEXT trailer in Step 3b-1 (key: `narrative_language`), NOT as a free-form text suffix on each prompt. The contract text itself ("code English, narrative matches narrative_language") lives in the stable prefix so it is cacheable; only the value varies per call.
 
-This single rule replaces the per-agent bilingual trigger keywords that were used in earlier prototypes — the orchestrator's routing is deterministic (driven by `agents_per_phase` from the active stack profile), so trigger keywords add no value *inside* the run and only consume context. The bilingual list in this skill's own frontmatter is a different thing and stays: that one decides whether the skill is selected at all, which nothing downstream can make deterministic.
+Phase agents need no bilingual trigger keywords: routing inside the run is deterministic (`agents_per_phase` from the active stack profile). The bilingual list in this skill's own frontmatter is different — it decides whether the skill is selected at all, which nothing downstream can make deterministic.
 
 ---
 
@@ -108,10 +108,9 @@ condition false — preview announced, agents dispatched anyway. The natural-lan
 forms then resolve identically, down to the string the run is derived from.
 
 This matters more than it looks. A preview request that reaches `plan` without the flag does not
-produce a preview — it starts the pipeline. And a preview request that never reaches `plan` at all
-gets answered from the model's own reading of the recipe: the run that opened issue #165 replied
-with a confident eight-phase pipeline including a `test` phase, which `default.yaml` does not
-have. Plausible, wrong, and indistinguishable from a real preview to a reader who does not know the
+produce a preview — it starts the pipeline. A preview request that never reaches `plan` at all
+gets answered from your own reading of the recipe: a plausible phase list that can name phases the
+recipe does not have, indistinguishable from a real preview to a reader who does not know the
 recipe. The phase list, the estimate and the cap verdict are machine values (`MACHINE-VALUES.md`);
 recalling any of them — including from this document, which deliberately states none — is not an
 available option.
@@ -122,9 +121,8 @@ docs-only workflow", "run this as a hotfix", "як рецепт refactor" — th
 against a list of your own: tier 1b of `workflows/RESOLVER.md` does that inside the command,
 against the recipes it actually discovered, and it is the only thing that knows the set (a
 platform foundation ships its own). Your job is to not trim the name out while you shorten the
-request into a brief. Trimming it is issue #176: the run asked whether `docs-only` fits under its
-cap, `$ARGUMENTS` arrived as `"Document the growth log screen"`, and the answer came back with
-`default`'s six phases and its cap — both figures real, the substitution invisible. The command
+request into a brief: a trimmed name resolves silently to `default`'s phases and cap — real
+figures for the wrong recipe. The command
 announces what it resolved (`🧭 Recipe '<name>' named in the request …`) and says so when a name
 matches nothing installed; echoing that is item 1 below.
 
@@ -207,10 +205,8 @@ that is this command's known limit: read that one saved file once, in full, and 
 from it. Do not explore it piecemeal.
 
 **Why the command does this rather than you.** Without `--digest` a plan carrying a full stack
-profile (54,746 characters on the run measured) overflows the inline tool-output limit; the harness
-spills it to `tool-results/` and the run then pays a read call to get its own `CONTEXT` back. Run 4
-spent five calls discovering that file's shape; run 5, with a fixed projection to run, still spent
-one — the call that kept ADR-0019's start window at 4 API calls against a 2–3 target.
+profile overflows the inline tool-output limit; the harness spills it to `tool-results/` and the
+run then pays extra read calls to get its own `CONTEXT` back.
 
 The command reads the CONSUMER's project from the current working directory and loads only itself
 from the plugin root, per `plugins/sdlc/PLUGIN-PATHS.md`.
@@ -303,9 +299,7 @@ you arrived at yourself. The preview already carries every number it is allowed 
 each phase that may not run, and `Cap:` states the verdict. A second figure printed under the first
 does not add nuance: it contradicts a machine value (`MACHINE-VALUES.md`) with arithmetic the
 reader cannot check, and being the more precise-sounding one, it is the number they will quote
-back. Measured in `evals/02-nl-preview` (2026-09-20): a run echoed the preview verbatim, then
-closed with *"the real expected cost is likely closer to ~$4.21"* — a figure the resolver never
-produced. Explaining what the preview *means* is welcome and costs nothing — "remediation only
+back. Explaining what the preview *means* is welcome and costs nothing — "remediation only
 dispatches if security reports High/Critical" restates the list the user just read. Explaining it
 with a new number is the defect.
 
@@ -320,9 +314,8 @@ alone: halt (`in_main_checkout`, a `null` `branch`, `can_start_run.ok` false, a 
 
 #### 0-anchors. Where the old sub-step numbers went
 
-Steps 0a, 0b, 0c, 1, 1a, 1b, 1c and 1d used to be 926 lines of procedure. The procedure is now the
-command; what survives is the *contracts* those steps carried, and later steps still cite them by
-their historical numbers. Each one is a labelled row in the key map above — `0c` (skip rules), `1b`
+The resolve command carries the procedure of Steps 0a–1d; later steps still cite the *contracts*
+those steps carried by their sub-step numbers. Each one is a labelled row in the key map above — `0c` (skip rules), `1b`
 (project overrides), `1b-ext` (extension skills), `1d-0` (the cap) — or a heading here: `0a-1`
 (headless), `1d-2` / `1d-4` (dry run), `0-blocks` (formerly `0-large`). A citation of any other sub-step number is stale and refers
 to text that no longer exists; resolve it against `plan`, not against a memory of the prose.
@@ -1047,61 +1040,10 @@ since: 2026-09-29
 > calls as `in-scope / catalog calls`. Nothing is blocked: an off-role call is a finding for
 > `/sdlc:aar`, whose remedy is a tighter `when` or a re-triaged row, never a refusal mid-run.
 
-> **Delivering the block is half the contract; the other half is whether it was acted on.**
-> `3b-1a-expertise-block` asks whether each dispatch RECEIVED its block.
-> `3b-1a-mandatory-skill` asks whether the subagent then invoked what that block MANDATED of it —
-> pairing every `MANDATORY — invoke` row in a dispatch's prompt against the `Skill` calls in that
-> dispatch's own transcript, joined by tool_use id.
->
-> It counts mandates, not dispatches, because that is the number that decides anything: "9 of 12
-> mandates met" tells you how much is being lost, where "3 of 4 dispatches complied" hides whether
-> a dispatch missed one skill or all three. A dispatch whose transcript cannot be resolved is
-> counted neither way.
->
-> Three runs were audited by hand before this existed, one dispatch at a time — which is how a
-> review-loop round that made seven edits to production code while invoking none of its three
-> mandated skills went unnoticed by every gate in the suite.
->
-> **What a `partial` here does and does not prove.** The contract counts every `MANDATORY — invoke`
-> row in a dispatch's prompt as owed. A row's `when` clause is natural-language and the auditor
-> does not evaluate it, so a mandate whose trigger never fired is counted exactly like one that
-> fired and was ignored. `matched/expected` is therefore an **upper bound on obligation**: a
-> `partial` marks a run for adjudication, it does not by itself establish non-compliance. Read it
-> by opening the named dispatches, not by reading the ratio.
->
-> Run 4 (`child-profile-screen`) is the worked example. It scored 16/23 — and all seven gaps were
-> triggers that could not fire: a planning pass that writes no code (3), a review-loop round that
-> changed a view-model but no Compose UI (1), and a remediation pass that edited two XML files (3).
-> Its rate on applicable mandates was 16/16. The first of those three is now fixed upstream, where
-> such a fix belongs: 3b-special Pass 1 receives `skills_planning`, which owes nothing by this
-> pattern, so the denominator stops counting a dispatch that cannot implement.
->
-> The contract is also blind to ORDER. A `when` of "before your first Write/Edit" is met, as far as
-> this measurement goes, by a skill invoked after the last one — which run 4's review-loop round
-> did (two edits at 13:26:24/29, `test-driven-development` at 13:26:35). Presence is what is
-> gated here; sequence is not yet gated anywhere.
-
-> **Why this step is gated.** ADR-0021 moved platform expertise out of the agent bodies, where it
-> was structurally guaranteed — an agent's body *is* its system prompt, present on every turn — and
-> into a block this step pastes. That trade buys a platform-neutral roster and costs a guarantee:
-> the expertise now arrives only if this step runs. The first real run measured the difference. Of
-> the ten dispatches that went to agents the resolver had rendered a block for, **nine received it**;
-> the `documentation` phase did not, and the run completed green with nobody the wiser. The block it
-> lost carried the commit/PR conventions and a mandatory skill.
->
-> The denominator is the whole difficulty, and it is why this contract needed a new cardinality
-> rather than reusing `once-per-phase`. A review loop dispatches `development` three times, so
-> counting matches against the phase count reads 9 ≥ 7 and passes. `every-dispatch` scopes instead
-> to `telemetry.expertise_block_agents` — the agents **this run dispatches** that the resolver
-> rendered a block for — so nine of ten is nine of ten. A vanilla stack renders no blocks, declares
-> none, and is scored `n/a` rather than passed.
->
-> The scope is narrower than "every agent holding a block", deliberately. `prompt_blocks` also
-> covers the on-demand roster (debugger, devops, cicd, aar-analyst, project-researcher) so `expertise --role` can serve
-> them, but this step pastes nothing for those — they fetch their own. Counting them would make a
-> `/sdlc:aar` in the same session an expected dispatch that can never match, and report a compliant
-> run as short. The audit is bounded by the run's own `started_at`/`completed_at` for the same
-> reason: one session can host two runs.
+> **Why this step is gated.** Skipping this paste is silent: the phase still completes green without
+> its platform rules or mandated skills. The contracts `3b-1a-expertise-block` and
+> `3b-1a-mandatory-skill` audit both halves — whether each dispatch received its block, and whether
+> it invoked what the block mandated; how they count is recorded in ADR-0021.
 
 **3b-1b. Build the `sdlc_lessons_block`** (AAR lessons injection).
 
@@ -1150,9 +1092,7 @@ The development phase runs in TWO passes with a user approval gate between them.
 2. Paste `EFFECTIVE_PROFILE.prompt_blocks[agent].skills_planning` at the `skills_block` placeholder
    — **not** `.skills`. This pass writes a plan, not code, so none of the mandates' triggers can
    fire in it; the planning framing asks the plan to name them and the point each applies. Pass 2
-   and every other dispatch use `.skills`. (Run 4, `child-profile-screen`: the planning dispatch
-   received three live mandates it could not meet, correctly invoked none, and was scored 0/3 —
-   three of the seven apparent misses in a run whose rate on applicable mandates was 16/16.)
+   and every other dispatch use `.skills`.
 3. Spawn the agent. It reads the BA spec + codebase and writes an implementation plan to `docs/plans/{task_slug}/02-development-plan{-aspect_suffix}.md`.
 4. Agent returns a plan summary.
 
@@ -1169,10 +1109,9 @@ The development phase runs in TWO passes with a user approval gate between them.
    - If **request changes**: re-dispatch Pass 1 with user feedback appended to the prompt. Repeat until approved or aborted. Re-dispatch means a fresh `Agent` that reads the rejected plan file, never a `SendMessage` resume of the planner: a rejected plan voids the context it would replay (3c-crash).
    - If **abort**: mark this aspect (or entire development phase if aspect-agnostic) as skipped in telemetry. Continue to the next phase.
 4. **If `HEADLESS == true`** (Step 0a-1): there is no interactive user to answer step 3's prompt, so
-   this gate MUST NOT silently wait for one. (Observed defect this closes: a headless `claude -p` run
-   with no stdin can print the block above and stop having completed zero phases, while some
-   harnesses still report the run as a clean, successful exit — after real spend on the phases that
-   DID run.) Resolve deterministically as a **full-run abort** — never a silent wait, and never a
+   this gate must not silently wait for one: a headless `claude -p` run with no stdin can print the
+   block above and stop having completed zero phases, while some harnesses still report the run as
+   a clean, successful exit — after real spend on the phases that did run. Resolve deterministically as a **full-run abort** — never a silent wait, and never a
    successful no-op:
    - Record the blocker `"{phase_name} planning gate reached under HEADLESS — no interactive approver
      to answer approve/request-changes/abort; stopping"` in telemetry.
@@ -1189,17 +1128,11 @@ The development phase runs in TWO passes with a user approval gate between them.
    ```
    jq -e '.aborted_at_phase != null' docs/plans/{task_slug}/_telemetry.json
    ```
-   Not on `$?` (per 0a-1, this orchestrator cannot set the host process's exit status — verified:
-   a run that correctly aborted here still exited 0), and **not on any expected line of output.**
-   Earlier revisions of this rule required a verbatim `ERROR: …` marker line on stdout. It was
-   removed after three consecutive real headless runs aborted correctly — right blocker, right
-   `aborted_at_phase`, no phases dispatched — while the marker never appeared once, across three
-   different phrasings including this document's own 🚨 MUST PRINT VERBATIM idiom. The orchestrator
-   reliably announces the halt in its own words and reliably writes the telemetry; it does not
-   reliably reproduce a fixed string here, so no contract may depend on one. State-on-disk, not
-   prose, is what CI can trust.
+   Not on `$?` (per 0a-1, this orchestrator cannot set the host process's exit status), and **not
+   on any expected line of output**: the halt is announced in the orchestrator's own words, not a
+   fixed string, so no contract may depend on one. State on disk is what CI can trust.
 
-   Silent auto-approval was considered and rejected: letting an unattended run wave a generated
+   Never auto-approve here: letting an unattended run wave a generated
    implementation plan through with no human review is a bigger hazard than a loud, deterministic
    stop the user can inspect on disk and resume past with `--resume` once satisfied. `--dry-run` is
    unaffected by this rule — Step 1d-4 exits before Step 3 ever runs, so this gate is never reached
@@ -1340,8 +1273,7 @@ Runs immediately after 3d-1, before 3d-2/3d-cap, for every completed phase or as
 > priced, so `cost_usd` is `null` — and 3d-cap point 1 counts a `null`-priced phase as `$0`. With
 > every phase contributing `$0`, `CONTEXT.running_cost_usd` stays `0` for the whole run and the gate
 > **can never fire, at any cap value**. That is not an edge case: shape 2 is the ordinary envelope
-> here, so the cap was unenforceable on every run. Observed: a run under a `$0.75` cap spent `$3.37`
-> across two phases and still recorded `cap_status: "within"`. The phase's real price is already on
+> here, so without this step the cap is unenforceable on every run. The phase's real price is already on
 > disk when the agent returns — its own subagent transcript — which is the same source Step 5b reads.
 > This step reads it **between** phases instead of only after the last one.
 
@@ -1908,9 +1840,8 @@ hand-assemble.
 **Timing is not yours to write.** Do NOT put `started_at`, `completed_at` or `wall_clock_seconds`
 into `_telemetry.json` — omit the three keys entirely. Step 5b's `finish` derives all three from the
 machine anchor `.checkpoint/_started_at` written in Step 2, and is their only writer (ADR-0014). You
-have no way to read a clock more authoritative than the one already on disk, and an observed run
-proved the cost of trying: it stamped its **local** time with a `Z`, putting the run window 3h20m
-off the anchor while staying internally consistent and externally false.
+have no way to read a clock more authoritative than the one already on disk, and a hand-written
+timestamp fails in ways that still look consistent (local time stamped with a `Z`).
 
 **The cost and token totals are not yours to write either.** Set these keys to `null` and let Step
 5b's `finish` fill them from the subagent transcripts (ADR-0005, ADR-0015): `total_input_tokens`,
