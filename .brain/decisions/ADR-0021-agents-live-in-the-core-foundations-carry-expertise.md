@@ -126,6 +126,64 @@ per-role declaration the core consumes).**
   aspect model are unchanged. Old telemetry rows keep their `android-*` agent names; `/sdlc:report`
   groups by phase and model and is unaffected.
 
+### Measuring compliance (moved from the orchestrator, Step 3b-1a)
+
+**Delivering the block is half the contract; the other half is whether it was acted on.**
+`3b-1a-expertise-block` asks whether each dispatch RECEIVED its block.
+`3b-1a-mandatory-skill` asks whether the subagent then invoked what that block MANDATED of it —
+pairing every `MANDATORY — invoke` row in a dispatch's prompt against the `Skill` calls in that
+dispatch's own transcript, joined by tool_use id.
+
+It counts mandates, not dispatches, because that is the number that decides anything: "9 of 12
+mandates met" tells you how much is being lost, where "3 of 4 dispatches complied" hides whether
+a dispatch missed one skill or all three. A dispatch whose transcript cannot be resolved is
+counted neither way.
+
+Three runs were audited by hand before this existed, one dispatch at a time — which is how a
+review-loop round that made seven edits to production code while invoking none of its three
+mandated skills went unnoticed by every gate in the suite.
+
+**What a `partial` here does and does not prove.** The contract counts every `MANDATORY — invoke`
+row in a dispatch's prompt as owed. A row's `when` clause is natural-language and the auditor
+does not evaluate it, so a mandate whose trigger never fired is counted exactly like one that
+fired and was ignored. `matched/expected` is therefore an **upper bound on obligation**: a
+`partial` marks a run for adjudication, it does not by itself establish non-compliance. Read it
+by opening the named dispatches, not by reading the ratio.
+
+Run 4 (`child-profile-screen`) is the worked example. It scored 16/23 — and all seven gaps were
+triggers that could not fire: a planning pass that writes no code (3), a review-loop round that
+changed a view-model but no Compose UI (1), and a remediation pass that edited two XML files (3).
+Its rate on applicable mandates was 16/16. The first of those three is now fixed upstream, where
+such a fix belongs: the orchestrator's development planning pass (Step 3b-special, Pass 1) receives `skills_planning`, which owes nothing by this
+pattern, so the denominator stops counting a dispatch that cannot implement.
+
+The contract is also blind to ORDER. A `when` of "before your first Write/Edit" is met, as far as
+this measurement goes, by a skill invoked after the last one — which run 4's review-loop round
+did (two edits at 13:26:24/29, `test-driven-development` at 13:26:35). Presence is what is
+gated here; sequence is not yet gated anywhere.
+
+**Why the expertise paste (Step 3b-1a) is gated.** ADR-0021 moved platform expertise out of the agent bodies, where it
+was structurally guaranteed — an agent's body *is* its system prompt, present on every turn — and
+into a block Step 3b-1a pastes. That trade buys a platform-neutral roster and costs a guarantee:
+the expertise now arrives only if that step runs. The first real run measured the difference. Of
+the ten dispatches that went to agents the resolver had rendered a block for, **nine received it**;
+the `documentation` phase did not, and the run completed green with nobody the wiser. The block it
+lost carried the commit/PR conventions and a mandatory skill.
+
+The denominator is the whole difficulty, and it is why this contract needed a new cardinality
+rather than reusing `once-per-phase`. A review loop dispatches `development` three times, so
+counting matches against the phase count reads 9 ≥ 7 and passes. `every-dispatch` scopes instead
+to `telemetry.expertise_block_agents` — the agents **this run dispatches** that the resolver
+rendered a block for — so nine of ten is nine of ten. A vanilla stack renders no blocks, declares
+none, and is scored `n/a` rather than passed.
+
+The scope is narrower than "every agent holding a block", deliberately. `prompt_blocks` also
+covers the on-demand roster (debugger, devops, cicd, aar-analyst, project-researcher) so `expertise --role` can serve
+them, but Step 3b-1a pastes nothing for those — they fetch their own. Counting them would make a
+`/sdlc:aar` in the same session an expected dispatch that can never match, and report a compliant
+run as short. The audit is bounded by the run's own `started_at`/`completed_at` for the same
+reason: one session can host two runs.
+
 ## Related
 - Implemented by: #139 (PR-1), then PR-2 and PR-3 of [[planning/i1-agents-in-core]]
 - Amends: [[decisions/ADR-0001-stack-provider-pattern]]

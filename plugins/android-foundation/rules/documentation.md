@@ -38,8 +38,7 @@ no scattered READMEs. The vault is it.
 ### Reading map by role
 
 What each core role reads before its phase work, on top of `_moc-root.md` (always) and the typed
-edges of whatever note it lands on. These lists moved here from the per-agent "Knowledge sourcing"
-sections when the agents moved to the core (ADR-0021).
+edges of whatever note it lands on.
 
 | Role | Reads |
 |------|-------|

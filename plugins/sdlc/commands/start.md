@@ -41,9 +41,8 @@ remember `<slug>` as `resume_slug`; for bare `--resume` the slug is derived from
 exactly as in the skill's Step 2. Pass `resume` / `resume_slug` to the skill in Step 2, and — as
 with `--stack=NAME` above — **leave the flag in the description**: the resolve command parses it
 itself (`tools/resolve/plan.mjs`, `resolveResume`) to price a `--dry-run` preview against the
-checkpoints already on disk. Stripping it here silently restored the full-run preview, which is
-issue #168 arriving by a second route. Slug derivation ignores flags, exactly as it already must
-for `--stack=NAME` and `--dry-run`.
+checkpoints already on disk; stripping it here would price the preview as a full run. Slug
+derivation ignores flags, as it does for `--stack=NAME` and `--dry-run`.
 
 Print verbatim:
 ```
@@ -56,7 +55,7 @@ Print verbatim:
 
 Use the Skill tool to load and execute the `pipeline-orchestrator` skill. Pass `$ARGUMENTS` through **unchanged** — every flag included, for the reason Step 1 gives for `--stack=NAME` and `--resume`: the resolve command is the thing that parses them. **Do not improvise or inline the orchestration logic — delegate to the skill.**
 
-The skill enforces its own MUST-print protocol for stack detection (`🎯 Active stack profiles:`), phase boundaries (`▶ Phase N/M: ...`), and the final summary. If you find yourself not printing these — stop, re-read the skill, and start over.
+The skill enforces its own MUST-print protocol for stack detection (`🎯 Active stack profiles:`), phase boundaries (`▶ Phase N/M: ...`), and the final summary. If you find yourself not printing these, re-read the skill and resume printing from the next boundary — do not restart phases that already ran.
 
 ### Step 3 — Hard rules during orchestration
 

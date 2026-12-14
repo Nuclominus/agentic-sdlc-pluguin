@@ -93,7 +93,7 @@ device command.
 The Obsidian vault Definition of Done gates the PR: no `<!-- STUB -->` marker survives, typed edges
 resolve, `gen-mermaid.mjs` re-run, `validate-docs.mjs` clean or every finding escalated, the
 `ui-patterns.md` testTag index reconciled. Full checklist: `documentation.md` and the
-`android-docs-vault` skill. PR title format is `[task_id] title` (e.g. `[CRF-6] Search Filters`); no
+`android-docs-vault` skill. PR title format is `[task_id] title` (e.g. `[PROJ-6] Search Filters`); no
 AI mentions, no change statistics, no test checklists in the description.
 
 **Docs-repo mode** (`docs_repo` in `.sdlc/sdlc.local.yaml`). The run happens in a task worktree

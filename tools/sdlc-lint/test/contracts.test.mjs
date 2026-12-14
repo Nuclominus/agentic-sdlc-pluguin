@@ -326,7 +326,7 @@ test("agents report counts; the orchestrator owns thresholds and round limits (A
   assert.match(read("developer"), /WONT_FIX: <finding> — <reason>/);
   for (const a of ["tester", "qa-engineer"]) {
     const t = read(a);
-    assert.match(t, /3 ATTEMPTS to fix a failing test's own code/, `${a} keeps only the hygiene cap`);
+    assert.match(t, /at most 3 attempts to fix a failing test's own code/, `${a} keeps only the hygiene cap`);
     assert.doesNotMatch(t, /next pipeline run/, `${a} does not decide what happens next`);
     assert.match(t, /AC: total=N covered=N waived=N uncovered=N/, `${a} returns the AC count line`);
   }
