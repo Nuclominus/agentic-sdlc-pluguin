@@ -61,7 +61,7 @@ migrated vault keeps working. The decision is
 
   The four open Minors are listed in the PR description: an inline-code path with brackets, a fence in a
   deeply indented list item, a lazy list continuation read as code, and dead links inside the
-  folded journal text.
+  folded journal text. They are tracked as backlog K3-k in [[planning/backlog]].
 - **Validated** read-only on a real legacy vault of about 200 runs: 102 links in 49 files
   rewritten, 15 unresolved (almost all pointing at the old folder itself), and hints on exactly
   the run index and the SDLC MOC.
