@@ -1,7 +1,7 @@
 # Second Brain — `.brain/`
 
 The single source of truth for how the **SDLC Marketplace** works and how it evolves.
-Open this folder as an Obsidian vault. Pillars, one wiki-linked graph:
+Open this folder as an Obsidian vault. Its pillars form one wiki-linked graph:
 
 - **[[_moc-root]]** — start here (dashboard).
 - **architecture/** — how the system works ([[architecture/_moc-architecture]]).
