@@ -39,5 +39,11 @@ check_blocked "no-verify on the heredoc's own command line" "git commit --no-ver
 check_blocked "no-verify after the heredoc ends" "cat > m <<'EOF'${NL}text${NL}EOF${NL}git commit --no-verify -F m"
 check_blocked "heredoc fed to a shell still runs its body" "bash <<'EOF'${NL}git commit --no-verify -m x${NL}EOF"
 check_blocked "heredoc piped into a shell still runs its body" "cat <<'EOF' | sh${NL}git commit -n -m x${NL}EOF"
+check_blocked "heredoc inside a command substitution" "git commit -F - <<'M'\$(bash <<'EOF'${NL}git commit --no-verify -m x${NL}EOF${NL})${NL}M"
+check_blocked "unquoted heredoc body runs a substitution" "git commit -F - <<EOF${NL}\$(git commit --no-verify -m x)${NL}EOF"
+check_blocked "heredoc opener inside quotes is not a heredoc" "git commit -F - -m '<<X'${NL}git commit --no-verify -m y${NL}X"
+check_blocked "a shell heredoc ending first exposes the next lines" "bash <<'X'${NL}git commit -F - <<'Y'${NL}X${NL}git commit --no-verify -m z${NL}Y"
+check_blocked "an unterminated message heredoc is scanned" "git commit -F - <<'EOF'${NL}--no-verify"
+check_blocked "heredoc to cat is not a commit message" "cat > m <<'EOF'${NL}git commit --no-verify -m x${NL}EOF"
 
 [ "$fails" -eq 0 ] && { echo "ALL PASS"; exit 0; } || { echo "$fails FAILURE(S)"; exit 1; }

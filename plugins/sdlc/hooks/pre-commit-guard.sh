@@ -21,37 +21,45 @@ cmd=$(printf '%s' "$payload" | jq -r '.tool_input.command // empty' 2>/dev/null)
 
 # ── 1. --no-verify (and its `git commit` short alias -n) is always denied on commit/push,
 # independent of file contents ─────────────────────────────────────────────────────────────
-# Strip heredoc bodies and quoted substrings before flag-scanning, so --no-verify/-n mentioned
-# inside a commit message (`git commit -F - <<'EOF'`, `-m "..."`) isn't mistaken for the flag.
-# A heredoc whose opening line names a shell keeps its body: the shell runs it as commands.
+# Strip quoted substrings before flag-scanning, so --no-verify/-n mentioned inside a commit
+# message (`-m "..."`) isn't mistaken for the flag. A heredoc body is stripped only when it is
+# the message of `git commit -F -` and cannot run code: one opener on the line, outside quotes,
+# no `$(`/backtick on the line, and a quoted delimiter or a body free of `$(`/backticks. Any
+# other heredoc, or one that never terminates, stays in the scan (fails closed).
 strip_heredocs() {
   awk -v q="'" '
-    function is_shell(l) { return l ~ /(^|[[:space:];&|(])(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/ }
-    BEGIN { head = 1; tail = 0; opener = "<<-?[[:space:]]*[\"" q "]?[A-Za-z_][A-Za-z0-9_]*[\"" q "]?" }
-    head <= tail {
-      t = $0
-      if (tabs[head]) sub(/^\t+/, "", t)
-      if (t == delims[head]) { head++; print; next }
-      if (keep[head]) print
+    function openers(l,   n, r) { n = 0; r = l; while (match(r, opener)) { n++; first[n] = substr(r, RSTART, RLENGTH); r = substr(r, RSTART + RLENGTH) } return n }
+    function runs_code(t) { return t ~ /\$\(|`/ }
+    BEGIN { id = "[A-Za-z_][A-Za-z0-9_]*"; opener = "(^|[^<])<<-?[[:space:]]*(" q id q "|\"" id "\"|" id ")"; ph = "<<HEREDOC_OPENER"; np = 0; ip = 1 }
+    mode == "msg" {
+      t = $0; if (tabs) sub(/^\t+/, "", t)
+      if (t == delim) { if (!quoted && runs_code(buf)) printf "%s", buf; print; mode = ""; next }
+      buf = buf $0 "\n"; next
+    }
+    ip <= np {
+      print; t = $0; if (ptabs[ip]) sub(/^\t+/, "", t)
+      if (t == pdelim[ip]) ip++
       next
     }
     {
       print
-      rest = $0
-      while (match(rest, opener)) {
-        prev = RSTART > 1 ? substr(rest, RSTART - 1, 1) : ""
-        op = substr(rest, RSTART, RLENGTH)
-        rest = substr(rest, RSTART + RLENGTH)
-        if (prev == "<") continue
-        d = op
-        sub(/^<<-?[[:space:]]*/, "", d)
-        gsub("[\"" q "]", "", d)
-        tail++
-        delims[tail] = d
-        tabs[tail] = (op ~ /^<<-/)
-        keep[tail] = is_shell($0)
+      n = openers($0)
+      if (n == 0) next
+      for (i = 1; i <= n; i++) {
+        op = first[i]; sub(/^[^<]/, "", op)
+        d = op; sub(/^<<-?[[:space:]]*/, "", d); gsub("[\"" q "]", "", d)
+        np++; pdelim[np] = d; ptabs[np] = (op ~ /^<<-/); pquoted[np] = (op ~ "[\"" q "]")
       }
-    }'
+      if (n != 1 || runs_code($0)) next
+      s = $0; r = first[1]; sub(/^[^<]/, "", r)
+      k = index(s, r); s = substr(s, 1, k - 1) ph substr(s, k + length(r))
+      gsub(q "[^" q "]*" q, "", s); gsub(/"[^"]*"/, "", s)
+      if (index(s, ph) == 0) next
+      if (s !~ /(^|[[:space:];&|(])git([[:space:]]+-[^[:space:]]+)*[[:space:]]+commit([[:space:]]|$)/) next
+      if (s !~ /[[:space:]](-F|--file)([[:space:]]+|=)-([[:space:]]|$)/) next
+      mode = "msg"; delim = pdelim[np]; tabs = ptabs[np]; quoted = pquoted[np]; buf = ""; np--
+    }
+    END { if (mode == "msg") printf "%s", buf }'
 }
 scan_cmd=$(printf '%s\n' "$cmd" | strip_heredocs | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
 
