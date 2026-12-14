@@ -128,6 +128,9 @@ per-role declaration the core consumes).**
 
 ### Measuring compliance (moved from the orchestrator, Step 3b-1a)
 
+Moved here from `pipeline-orchestrator/SKILL.md` in #331; Step 3b-1a keeps a short pointer to this
+section.
+
 **Delivering the block is half the contract; the other half is whether it was acted on.**
 `3b-1a-expertise-block` asks whether each dispatch RECEIVED its block.
 `3b-1a-mandatory-skill` asks whether the subagent then invoked what that block MANDATED of it —
