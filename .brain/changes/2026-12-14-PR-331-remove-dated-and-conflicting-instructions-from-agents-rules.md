@@ -14,16 +14,57 @@ files_changed: 20
 
 ## Summary
 
-Removes instructions from the shipped prompt surface (agents, the orchestrator skill, `/sdlc:start`, Android foundation rules) that contradict each other, carry maintainer history the model never needs, or use pressure language current models over-apply.
+Cleans the shipped prompt surface — the core agents, the `pipeline-orchestrator` skill,
+`/sdlc:start` and the Android foundation's rules — after a prompt audit of the plugins. The audit
+looked for rules that contradict each other, maintainer history the model never needs, and
+pressure language that current models over-apply. It is the plugin-side follow-up to #328, which
+did the same for this repo's own `.claude/` files. Every constraint keeps its meaning; what goes is
+the repetition, the register and the archaeology.
+
+## What changed
+
+- **Android `git-operations.md`** no longer contradicts the document-writer it is pasted into. It
+  opens with a scope note: inside a pipeline phase `/sdlc:start` is the user's request and the run
+  already has its branch, so the branch-per-task, ask-before-commit and empty-PR-description rules
+  cover only on-demand roles and user-driven sessions. Inside a phase the document-writer fills its
+  own template under the same limits (no AI mentions, no change statistics, no test checklists).
+  Project-specific names (`CRF-*`, `Firebander`) became neutral examples.
+- **Document-writer PR footer** drops the line naming the pipeline as the PR's generator; the
+  telemetry pointer stays.
+- **tester / qa-engineer** state the 3-attempt cap once, with its reason, instead of four times
+  with escalating emphasis, and no longer carry it in the routing `description`.
+  `contracts.test.mjs` pins the new wording.
+- **Read-only agents** (reviewer, debugger, security-analyst, aar-analyst, project-researcher,
+  session-recorder) state their constraint plainly instead of under `CRITICAL:`.
+- **debugger / cicd / devops / aar-analyst descriptions** say when to use the agent instead of
+  listing ~30 English and ~30 Ukrainian trigger words. The orchestrator's own trigger list is
+  untouched: the dry-run evals cover it.
+- **Orchestrator, `start.md`, Android `INDEX.md` / `documentation.md`** lose issue numbers, run
+  anecdotes, timestamps and "used to" phrasing; each rule keeps a one-clause reason. The notes on
+  how the AAR auditor counts expertise blocks and mandated skills moved into ADR-0021. `start.md`
+  now resumes printing from the next phase boundary instead of telling the run to "start over".
+- **Checks**: `sdlc-lint` and `brain-sync` test suites and `brain-sync check` clean; the dry-run
+  eval suite scored 1.00 on all 13 cases, 3 runs each (with-plugin arm only, $55). An in-session
+  code review found four nits, fixed before merge. No real Android pipeline run was made, so the
+  agents' phase behaviour after the change is unmeasured.
 
 ## Changed areas
 
-- [[components/android-foundation]]
-- [[components/sdlc]]
+- [[components/sdlc]] — agents, the orchestrator skill, `/sdlc:start`, `contracts.test.mjs`.
+- [[components/android-foundation]] — `rules/git-operations.md`, `workflow.md`, `INDEX.md`,
+  `documentation.md`, a `manifest.yaml` comment.
 
 ## Decisions & rationale
 
-- _Enrich: record or link the decision behind this change, e.g. `decisions/ADR-XXXX`._
+- [[decisions/ADR-0021-agents-live-in-the-core-foundations-carry-expertise]]: its new "Measuring
+  compliance" subsection holds the auditor-scoring notes removed from Step 3b-1a; the orchestrator
+  keeps a four-line pointer.
+- [[decisions/ADR-0018-reviewers-do-not-write-code]]: the read-only lines this PR rewords state
+  that decision; the constraint is unchanged.
+- [[decisions/ADR-0045-orchestration-policies]]: agents report counts and the orchestrator owns
+  rounds, so the tester/qa cap stays a per-agent hygiene limit, stated once.
+- Prompt text states what to do and why; incident history belongs in change notes and ADRs, the
+  same rule #328 applied to the repo's own files.
 
 ## Planning
 
