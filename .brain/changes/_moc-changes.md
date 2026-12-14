@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-14 | #331 | `chore` | — | [[changes/2026-12-14-PR-331-remove-dated-and-conflicting-instructions-from-agents-rules]] |
 | 2026-12-10 | #328 | `chore` | — | [[changes/2026-12-10-PR-328-drop-stale-steps-and-history-notes-from-repo-commands-and-ru]] |
 | 2026-12-10 | #321 | `fix` | — | [[changes/2026-12-10-PR-321-follow-only-a-newer-replacement-code-pr-that-carries-the-bra]] |
 | 2026-12-06 | #326 | `fix` | — | [[changes/2026-12-06-PR-326-arm-the-band-for-skill-tool-runs-and-attach-mid-run]] |
