@@ -33,7 +33,8 @@ invokes.
 | `.claude/scripts/migrate-edges.mjs` | Backfill `depends_on:` from prose; drop legacy `links:` (`--dry-run`) | fill-vault, one-off migrations |
 
 These need **Node** on the machine and (for the Dataview MOCs to render) the **Dataview** Obsidian
-community plugin. They are non-blocking — unlike the `validate-kotlin.sh` PostToolUse hook. Full
+community plugin. They only report and never interrupt — unlike the `validate-kotlin.sh` PostToolUse hook, which
+surfaces a violation to the agent right after the write. Full
 rules: `documentation.md`.
 
 ## Conventions

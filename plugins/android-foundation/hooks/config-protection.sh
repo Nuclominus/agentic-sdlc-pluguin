@@ -122,7 +122,7 @@ fi
   echo "The active run's brief ($active_brief) does not mention detekt/ktlint/checkstyle/"
   echo "editorconfig, so this looks like an attempt to loosen the linter rather than fix the"
   echo "code it is flagging. Leave the config unchanged and fix the flagged code. If the task"
-  echo "genuinely needs a lint config change, name it under BLOCKERS in your hand-off: the run's"
-  echo "brief has to say so before this edit is allowed."
+  echo "genuinely needs a lint config change, name it under BLOCKERS in your hand-off (outside a"
+  echo "pipeline phase, tell the user): the run's brief has to say so before this edit is allowed."
 } >&2
 exit 2

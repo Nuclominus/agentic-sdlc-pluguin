@@ -12,14 +12,14 @@ guard messages, the resume-time SessionStart advisory, the BA verification skill
 
 - **Harness messages now match what the harness does** (audit against Claude Opus 5.5 / Sonnet 5.5,
   `docs/research/2026-12-14-harness-audit.md`). The compact-handoff check counted characters against
-  the agents' token budget and flagged summaries well inside it; it now uses 12000 chars (≈ 3K
-  tokens). The orchestrator's failure table no longer names a token budget that does not exist.
+  the agents' token budget and flagged summaries well inside it; it now allows ~4 chars per token of each agent's
+  budget (12000 chars for `developer` phases, 8000 for the rest). The orchestrator's failure table no longer names a token budget that does not exist.
   `validate-kotlin.sh` no longer says it blocked an edit that already landed, and names the
   project's logger instead of Kermit. The `--no-verify` and lint-config denials no longer send the
   agent to an operator who is absent in sub-agents and headless runs: it fixes the flagged code or
   reports a blocker. The guards themselves are unchanged. `android-cli-check.sh` no longer repeats
   its advisory when a session resumes, and the business analyst no longer has to run
-  `verification-before-completion` on a requirements document.
+  `verification-before-completion` on a requirements document (ADR-0052).
 - `land` follows a replacement code PR only when it is newer than the recorded one and, if it
   already merged, carries the branch tip, so a reused branch name never picks up an old merged PR.
   `abandon` applies the same rule. It also refuses when a replacement merged into the base while

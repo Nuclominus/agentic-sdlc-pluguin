@@ -53,7 +53,7 @@ if [ "$noverify_hit" -eq 1 ]; then
     echo "Pre-commit/pre-push hooks exist to catch problems before they leave your machine;"
     echo "skipping them is a decision for a human to make explicitly outside an agent session."
     echo "Re-run without --no-verify (or -n on git commit). If a hook then fails, fix what it"
-    echo "reports; if you cannot, leave the commit undone and report the failure as a blocker"
+    echo "reports; if you cannot, leave the commit or push undone and report the failure as a blocker"
     echo "(the BLOCKERS line of your hand-off, in a pipeline run)."
   } >&2
   exit 2

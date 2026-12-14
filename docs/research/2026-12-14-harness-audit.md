@@ -5,7 +5,10 @@
   re-checked against the current files before it entered this report; line numbers here are from
   `develop`, not from that report's checkout (it cited e.g. `SKILL.md:1323` for what is `:1256` here).
 - **Status:** the proposed diff below was applied on branch `fix/harness-audit-5-5`; every
-  `measure` and `flag` item is still open.
+  `measure` and `flag` item is still open. The PR review then refined M-1 to per-role limits
+  (8000 chars for ≤2K-token roles, 12000 for `developer`), bounded M-5's stdin read, extended
+  M-11 to `rules/enforcement.md`, `README.md` and `rules/INDEX.md`, and recorded M-12 as ADR-0052;
+  the diff below is the first version.
 
 ## Assumptions
 

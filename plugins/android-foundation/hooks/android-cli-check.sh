@@ -6,7 +6,7 @@
 # All Android-CLI knowledge stays inside android-foundation — the core never sees this script.
 set -uo pipefail
 payload=""
-[ -t 0 ] || payload=$(cat 2>/dev/null)
+[ -t 0 ] || IFS= read -r -t 2 -d '' payload || true
 # A resumed session already holds this advisory; repeating it only duplicates context.
 [[ $payload =~ \"source\"[[:space:]]*:[[:space:]]*\"resume\" ]] && exit 0
 root="${CLAUDE_PROJECT_DIR:-$(pwd)}"
