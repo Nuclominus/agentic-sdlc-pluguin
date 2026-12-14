@@ -23,43 +23,58 @@ cmd=$(printf '%s' "$payload" | jq -r '.tool_input.command // empty' 2>/dev/null)
 # independent of file contents ─────────────────────────────────────────────────────────────
 # Strip quoted substrings before flag-scanning, so --no-verify/-n mentioned inside a commit
 # message (`-m "..."`) isn't mistaken for the flag. A heredoc body is stripped only when it is
-# the message of `git commit -F -` and cannot run code: one opener on the line, outside quotes,
-# no `$(`/backtick on the line, and a quoted delimiter or a body free of `$(`/backticks. Any
-# other heredoc, or one that never terminates, stays in the scan (fails closed).
+# the message of a line that is nothing but `git ... commit ... -F - <<DELIM` and cannot run
+# code. Any `<<` the parser cannot read exactly as the shell does disables stripping for the
+# whole command, and a heredoc that never terminates stays in the scan (fails closed).
 strip_heredocs() {
   awk -v q="'" '
-    function openers(l,   n, r) { n = 0; r = l; while (match(r, opener)) { n++; first[n] = substr(r, RSTART, RLENGTH); r = substr(r, RSTART + RLENGTH) } return n }
     function runs_code(t) { return t ~ /\$\(|`/ }
-    BEGIN { id = "[A-Za-z_][A-Za-z0-9_]*"; opener = "(^|[^<])<<-?[[:space:]]*(" q id q "|\"" id "\"|" id ")"; ph = "<<HEREDOC_OPENER"; np = 0; ip = 1 }
-    mode == "msg" {
-      t = $0; if (tabs) sub(/^\t+/, "", t)
-      if (t == delim) { if (!quoted && runs_code(buf)) printf "%s", buf; print; mode = ""; next }
-      buf = buf $0 "\n"; next
-    }
-    ip <= np {
-      print; t = $0; if (ptabs[ip]) sub(/^\t+/, "", t)
-      if (t == pdelim[ip]) ip++
-      next
-    }
-    {
-      print
-      n = openers($0)
-      if (n == 0) next
-      for (i = 1; i <= n; i++) {
-        op = first[i]; sub(/^[^<]/, "", op)
-        d = op; sub(/^<<-?[[:space:]]*/, "", d); gsub("[\"" q "]", "", d)
-        np++; pdelim[np] = d; ptabs[np] = (op ~ /^<<-/); pquoted[np] = (op ~ "[\"" q "]")
+    function is_shell(l) { return l ~ /(^|[^A-Za-z0-9_.\/-])(bash|sh|zsh|dash|ksh|eval|source|exec)([^A-Za-z0-9_]|$)/ }
+    function scan(l, row,   n, r, k, rest, after) {
+      n = 0; r = l
+      while ((k = index(r, "<<")) > 0) {
+        rest = substr(r, k + 2)
+        if (substr(rest, 1, 1) == "<") { sub(/^<+/, "", rest); r = rest; continue }
+        if (!match(rest, word)) return -1
+        after = substr(rest, RLENGTH + 1, 1)
+        if (after != "" && after !~ /[[:space:]]/) return -1
+        n++; op[row, n] = substr(rest, 1, RLENGTH)
+        r = substr(rest, RLENGTH + 1)
       }
-      if (n != 1 || runs_code($0)) next
-      s = $0; r = first[1]; sub(/^[^<]/, "", r)
-      k = index(s, r); s = substr(s, 1, k - 1) ph substr(s, k + length(r))
-      gsub(q "[^" q "]*" q, "", s); gsub(/"[^"]*"/, "", s)
-      if (index(s, ph) == 0) next
-      if (s !~ /(^|[[:space:];&|(])git([[:space:]]+-[^[:space:]]+)*[[:space:]]+commit([[:space:]]|$)/) next
-      if (s !~ /[[:space:]](-F|--file)([[:space:]]+|=)-([[:space:]]|$)/) next
-      mode = "msg"; delim = pdelim[np]; tabs = ptabs[np]; quoted = pquoted[np]; buf = ""; np--
+      return n
     }
-    END { if (mode == "msg") printf "%s", buf }'
+    function commit_line(l, o,   s, k) {
+      if (l ~ /\\[[:space:]]*$/ || runs_code(l) || is_shell(l)) return 0
+      k = index(l, "<<" o); s = substr(l, 1, k - 1) " " substr(l, k + 2 + length(o))
+      gsub(q "[^" q "]*" q, "", s); gsub(/"[^"]*"/, "", s)
+      if (s ~ /[;&|(){}<>\\"]/ || index(s, q)) return 0
+      return s ~ /^[[:space:]]*git([[:space:]]+-[^[:space:]]+)*[[:space:]]+commit([[:space:]]|$)/ \
+        && s ~ /[[:space:]](-F|--file)([[:space:]]+|=)-([[:space:]]|$)/
+    }
+    BEGIN { id = "[A-Za-z_][A-Za-z0-9_]*"; word = "^-?[[:space:]]*(" q id q "|\"" id "\"|" id ")" }
+    { L[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++) { cnt[i] = scan(L[i], i); if (cnt[i] < 0) unsafe = 1 }
+      i = 1
+      while (i <= NR) {
+        print L[i]; row = i; n = cnt[i]; i++
+        if (n <= 0) continue
+        elig = !unsafe && n == 1 && commit_line(L[row], op[row, 1])
+        for (j = 1; j <= n; j++) {
+          o = op[row, j]; tb = (o ~ /^-/); quoted = (o ~ "[\"" q "]")
+          d = o; sub(/^-?[[:space:]]*/, "", d); gsub("[\"" q "]", "", d)
+          buf = ""; found = 0
+          while (i <= NR) {
+            t = L[i]; if (tb) sub(/^\t+/, "", t)
+            if (t == d) { found = 1; break }
+            buf = buf L[i] "\n"; i++
+          }
+          if (!found) { printf "%s", buf; break }
+          if (!(elig && (quoted || !runs_code(buf)))) printf "%s", buf
+          print L[i]; i++
+        }
+      }
+    }'
 }
 scan_cmd=$(printf '%s\n' "$cmd" | strip_heredocs | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
 

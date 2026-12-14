@@ -45,5 +45,11 @@ check_blocked "heredoc opener inside quotes is not a heredoc" "git commit -F - -
 check_blocked "a shell heredoc ending first exposes the next lines" "bash <<'X'${NL}git commit -F - <<'Y'${NL}X${NL}git commit --no-verify -m z${NL}Y"
 check_blocked "an unterminated message heredoc is scanned" "git commit -F - <<'EOF'${NL}--no-verify"
 check_blocked "heredoc to cat is not a commit message" "cat > m <<'EOF'${NL}git commit --no-verify -m x${NL}EOF"
+check_blocked "heredoc bound to a shell after a separator" "git commit -F - ; bash <<'EOF'${NL}git commit --no-verify -m x${NL}EOF"
+check_blocked "heredoc bound to a group with a shell" "{ git commit -F - -x; sh; } <<'EOF'${NL}git commit --no-verify -m x${NL}EOF"
+check_blocked "delimiter word longer than the identifier" "git commit -F - <<EOF'X'${NL}msg${NL}EOFX${NL}git commit --no-verify -m y${NL}EOF"
+check_blocked "backslash-quoted shell heredoc ending first" "bash <<\\X${NL}git commit -F - <<'Y'${NL}X${NL}git commit --no-verify -m z${NL}Y"
+check_blocked "line continuation after the opener" "git commit -F - <<'E' \\${NL}--no-verify${NL}E"
+check_allowed "commit message heredoc with -q before -F" "git commit -q -F - <<'EOF'${NL}fix: x${NL}${NL}do not use --no-verify${NL}EOF"
 
 [ "$fails" -eq 0 ] && { echo "ALL PASS"; exit 0; } || { echo "$fails FAILURE(S)"; exit 1; }
