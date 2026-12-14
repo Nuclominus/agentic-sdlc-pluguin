@@ -4,6 +4,7 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-14 | #337 | `fix` | — | [[changes/2026-12-14-PR-337-make-harness-messages-match-what-the-harness-does]] |
 | 2026-12-14 | #335 | `docs` | — | [[changes/2026-12-14-PR-335-backlog-k3-k-the-migrate-runs-link-rewrite-minors-left-open]] |
 | 2026-12-14 | #333 | `docs` | — | [[changes/2026-12-14-PR-333-keep-pr-313-s-review-rounds-in-a-reviews-folder]] |
 | 2026-12-14 | #331 | `chore` | — | [[changes/2026-12-14-PR-331-remove-dated-and-conflicting-instructions-from-agents-rules]] |

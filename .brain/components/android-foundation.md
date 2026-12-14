@@ -91,7 +91,9 @@ The lint-config guard (`hooks/config-protection.sh`,
 [[decisions/ADR-0033-lint-config-edits-are-gated-during-a-run]]) lets a run edit detekt, ktlint,
 checkstyle or `.editorconfig` only when the run's brief asks for it. With a structured `--brief`
 brief (frontmatter present), only the `title`, Goal and In-scope part count, so a Constraints line
-like "do not relax detekt rules" does not unlock the guard (#258).
+like "do not relax detekt rules" does not unlock the guard (#258). Its denial sends the agent to the
+BLOCKERS line of its hand-off, not to an operator who is absent in sub-agents and headless runs
+(#337).
 
 `role_expertise.project-researcher` (#260) points the on-demand researcher at `.obsidian-vault/`
 first, then at the `:feature:*` module map from `settings.gradle(.kts)`, `@Serializable` routes and
@@ -127,6 +129,9 @@ the resolver emits each `role_expertise.<role>.rules` path **absolute** instead.
 - [[decisions/ADR-0036-a-skill-catalog-is-a-runtime-dependency-a-skill-set-is-its-matrix]] — the
   Android CLI skill catalog is a `policy: warn` dependency, and its per-role matrix is a skill set
   with a category scope guard.
+- [[decisions/ADR-0052-a-mandatory-verification-skill-needs-a-check-to-run]] — the business
+  analyst no longer runs `verification-before-completion` as a mandatory skill; a role gets it
+  only when its deliverable has a runnable check.
 
 ## Change history
 _Backlinks from `changes/` accumulate here._

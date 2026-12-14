@@ -447,3 +447,40 @@ CI step once the runner has the `claude` CLI.
 The kit's `$.prompt.submit` takes a `command`, and #326 drives the hooks through it, `$.tool.call`,
 `$.session.start` and `$.turn.complete`: the typed and Skill-tool arming, attaching, and the
 turn-end pause are tested, not only the rendering and `run.ts`.
+
+## Track N — re-tune the harness for the 5.5 models (follow-ups to the #337 audit)
+
+The 2026-12-14 harness audit (`docs/research/2026-12-14-harness-audit.md`) fixed the message and
+mechanics findings in #337. What it could not fix are values tuned on Opus 5 / Sonnet 5 runs while
+the tiers now dispatch Opus 5.5 / Sonnet 5.5. Each needs a measurement, not a guess; finding IDs
+refer to the report.
+
+### N1-a — End-to-end eval *(enabler; blocks N1-b – N1-e)*
+The 13 cases in `plugins/sdlc/evals` are dry-run: they check routing and planning, not what a phase
+produces. Build an end-to-end eval (20–30 real tasks plus the hardest the pipeline fails today,
+several repeats per side). Six observed `android-feature` runs cost $3.02–9.67, so one A/B on one
+finding is about 120 runs, $400–1200. Needs the owner's approval before anything runs.
+
+### N1-b — Effort sweep per role *(H-1, H-2; needs N1-a)*
+BA and security-analyst run `effort: high` on Opus 5.5, whose default is `medium` and whose
+`medium` matches Opus 5 at `high`. Sonnet 5.5 recalibrated its levels; debugger at `high` is the
+outlier. Sweep `low`/`medium`/`high` per role on cost per completed phase plus phase quality (for
+security-analyst, recall of seeded findings: a safety reviewer is tuned, never removed).
+
+### N1-c — Cost caps and estimation baselines *(M-6, M-7)*
+Recipe caps and the registry baselines were sized on 5-generation runs; 5.5 is cheaper per task, so
+the caps are likely loose rather than harmful. Re-derive per-phase p90 from 10–20 normal 5.5 runs
+via `/sdlc:report` and mark the caps PROVISIONAL until then, as the registry already marks its
+baselines.
+
+### N1-d — Loop limits and the one-attempt compile rule *(M-8, M-9, M-10, M-13; needs N1-a)*
+The 3-attempt test-fix cap, `heal.max_attempts`, review `max_rounds` and the developer's "compile
+once, don't iterate" rule have no recorded measurement on 5.5. Measure attempts and rounds per run,
+the share of runs that hit a limit, red-compile hand-offs, and the cost of a tester → development
+round against a fix in the same dispatch.
+
+### N1-e — Role shape: tester + qa-engineer, session-recorder *(M-14, M-15; flags)*
+tester and qa-engineer run back to back with the same tools, model and cap; a merge is a candidate
+only if N1-a shows no loss. session-recorder spends a model on mostly deterministic steps; a
+`run/cli.mjs journal` subcommand with a one-sentence model note is the candidate, and needs a CLI
+design first.
