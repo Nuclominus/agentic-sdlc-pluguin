@@ -4,6 +4,8 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+## [4.7.4] — 2026-12-14
+
 `sdlc` `3.8.0` → `3.8.1` (patch: replacement code PR lookup in both PR landing modes; harness
 messages that disagreed with what the harness does), `android-foundation` `3.5.0` → `3.5.1` (patch:
 guard messages, the resume-time SessionStart advisory, the BA verification skill.)
