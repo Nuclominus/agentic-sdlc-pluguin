@@ -154,7 +154,7 @@ Run 4 (`child-profile-screen`) is the worked example. It scored 16/23 — and al
 triggers that could not fire: a planning pass that writes no code (3), a review-loop round that
 changed a view-model but no Compose UI (1), and a remediation pass that edited two XML files (3).
 Its rate on applicable mandates was 16/16. The first of those three is now fixed upstream, where
-such a fix belongs: 3b-special Pass 1 receives `skills_planning`, which owes nothing by this
+such a fix belongs: the orchestrator's development planning pass (Step 3b-special, Pass 1) receives `skills_planning`, which owes nothing by this
 pattern, so the denominator stops counting a dispatch that cannot implement.
 
 The contract is also blind to ORDER. A `when` of "before your first Write/Edit" is met, as far as
@@ -162,10 +162,10 @@ this measurement goes, by a skill invoked after the last one — which run 4's r
 did (two edits at 13:26:24/29, `test-driven-development` at 13:26:35). Presence is what is
 gated here; sequence is not yet gated anywhere.
 
-**Why this step is gated.** ADR-0021 moved platform expertise out of the agent bodies, where it
+**Why the expertise paste (Step 3b-1a) is gated.** ADR-0021 moved platform expertise out of the agent bodies, where it
 was structurally guaranteed — an agent's body *is* its system prompt, present on every turn — and
-into a block this step pastes. That trade buys a platform-neutral roster and costs a guarantee:
-the expertise now arrives only if this step runs. The first real run measured the difference. Of
+into a block Step 3b-1a pastes. That trade buys a platform-neutral roster and costs a guarantee:
+the expertise now arrives only if that step runs. The first real run measured the difference. Of
 the ten dispatches that went to agents the resolver had rendered a block for, **nine received it**;
 the `documentation` phase did not, and the run completed green with nobody the wiser. The block it
 lost carried the commit/PR conventions and a mandatory skill.
@@ -179,7 +179,7 @@ none, and is scored `n/a` rather than passed.
 
 The scope is narrower than "every agent holding a block", deliberately. `prompt_blocks` also
 covers the on-demand roster (debugger, devops, cicd, aar-analyst, project-researcher) so `expertise --role` can serve
-them, but this step pastes nothing for those — they fetch their own. Counting them would make a
+them, but Step 3b-1a pastes nothing for those — they fetch their own. Counting them would make a
 `/sdlc:aar` in the same session an expected dispatch that can never match, and report a compliant
 run as short. The audit is bounded by the run's own `started_at`/`completed_at` for the same
 reason: one session can host two runs.
