@@ -40,7 +40,8 @@ correctly, and bumps `sdlc` to 3.7.0 ahead of the release.
   `docs/CONFIGURATION.md` and `docs/WORKFLOW.md` (lifecycle diagram with the `pr:*` branch) follow.
 - **Release**: `sdlc` 3.6.0 → 3.7.0 with a CHANGELOG entry covering #311 and #313.
 - **Review**: four read-only rounds in a separate session (7 Important findings over rounds 1–3,
-  all fixed with mutation-checked tests; round 4 Minor-only). Full land suite 546/546.
+  all fixed with mutation-checked tests; round 4 Minor-only). Full land suite 546/546. The
+  round-by-round records are in [[reviews/_moc-reviews]].
 
 ## Changed areas
 

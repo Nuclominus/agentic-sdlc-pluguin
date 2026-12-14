@@ -14,6 +14,7 @@ conflate the two.
 - **changes/** — one note per merged PR (auto) + `_moc-changes.md` index.
 - **decisions/** — ADRs (the "why").
 - **planning/** — roadmap + backlog (absorbed from `CORE-TODO.md`, now a pointer stub).
+- **reviews/** — full PR review records, linked from the PR's change note.
 
 **Consult the vault before planning or answering architecture/roadmap/decision questions**, and
 keep it current as part of the work — don't let it drift. `ARCHITECTURE.md` and `CORE-TODO.md` are
