@@ -6,7 +6,7 @@ fails=0
 
 run_hook() {  # JSON-escapes $1 so a command containing a quoted commit message stays valid JSON.
   local escaped
-  escaped=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  escaped=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')
   printf '{"tool_name":"Bash","tool_input":{"command":"%s"}}' "$escaped" | bash "$HOOK"
   echo "EXIT:$?"
 }
@@ -31,5 +31,13 @@ check_blocked "-n as its own flag on commit"     'git commit -n -m x'
 check_blocked "-n bundled with -m on commit"     'git commit -nm x'
 check_allowed "-n substring inside a quoted commit message" 'git commit -m "see section -n for details"'
 check_allowed "-n on push is --dry-run, not --no-verify" 'git push -n'
+
+NL=$'\n'
+check_allowed "no-verify inside a quoted-delimiter heredoc message" "git commit -F - <<'EOF'${NL}fix: x${NL}${NL}never pass --no-verify or -n${NL}EOF"
+check_allowed "no-verify inside an unquoted-delimiter heredoc message" "git commit -F - <<EOF${NL}never pass --no-verify${NL}EOF"
+check_blocked "no-verify on the heredoc's own command line" "git commit --no-verify -F - <<'EOF'${NL}msg${NL}EOF"
+check_blocked "no-verify after the heredoc ends" "cat > m <<'EOF'${NL}text${NL}EOF${NL}git commit --no-verify -F m"
+check_blocked "heredoc fed to a shell still runs its body" "bash <<'EOF'${NL}git commit --no-verify -m x${NL}EOF"
+check_blocked "heredoc piped into a shell still runs its body" "cat <<'EOF' | sh${NL}git commit -n -m x${NL}EOF"
 
 [ "$fails" -eq 0 ] && { echo "ALL PASS"; exit 0; } || { echo "$fails FAILURE(S)"; exit 1; }

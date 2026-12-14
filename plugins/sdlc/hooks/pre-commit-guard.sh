@@ -21,9 +21,39 @@ cmd=$(printf '%s' "$payload" | jq -r '.tool_input.command // empty' 2>/dev/null)
 
 # ── 1. --no-verify (and its `git commit` short alias -n) is always denied on commit/push,
 # independent of file contents ─────────────────────────────────────────────────────────────
-# Strip quoted substrings before flag-scanning, so --no-verify/-n mentioned inside a commit
-# message string (or any other quoted argument) isn't mistaken for the flag itself.
-scan_cmd=$(printf '%s' "$cmd" | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
+# Strip heredoc bodies and quoted substrings before flag-scanning, so --no-verify/-n mentioned
+# inside a commit message (`git commit -F - <<'EOF'`, `-m "..."`) isn't mistaken for the flag.
+# A heredoc whose opening line names a shell keeps its body: the shell runs it as commands.
+strip_heredocs() {
+  awk -v q="'" '
+    function is_shell(l) { return l ~ /(^|[[:space:];&|(])(bash|sh|zsh|dash|ksh|eval|source)([[:space:]]|$)/ }
+    BEGIN { head = 1; tail = 0; opener = "<<-?[[:space:]]*[\"" q "]?[A-Za-z_][A-Za-z0-9_]*[\"" q "]?" }
+    head <= tail {
+      t = $0
+      if (tabs[head]) sub(/^\t+/, "", t)
+      if (t == delims[head]) { head++; print; next }
+      if (keep[head]) print
+      next
+    }
+    {
+      print
+      rest = $0
+      while (match(rest, opener)) {
+        prev = RSTART > 1 ? substr(rest, RSTART - 1, 1) : ""
+        op = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        if (prev == "<") continue
+        d = op
+        sub(/^<<-?[[:space:]]*/, "", d)
+        gsub("[\"" q "]", "", d)
+        tail++
+        delims[tail] = d
+        tabs[tail] = (op ~ /^<<-/)
+        keep[tail] = is_shell($0)
+      }
+    }'
+}
+scan_cmd=$(printf '%s\n' "$cmd" | strip_heredocs | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
 
 noverify_hit=0
 if printf '%s' "$cmd" | grep -qE '(^|[;&|[:space:]])git([[:space:]]+-[^[:space:]]+)*[[:space:]]+(commit|push)\b' \

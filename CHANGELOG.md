@@ -20,6 +20,10 @@ guard messages, the resume-time SessionStart advisory, the BA verification skill
   reports a blocker. The guards themselves are unchanged. `android-cli-check.sh` no longer repeats
   its advisory when a session resumes, and the business analyst no longer has to run
   `verification-before-completion` on a requirements document (ADR-0052).
+- `pre-commit-guard.sh` no longer blocks a commit whose message, passed in a heredoc
+  (`git commit -F - <<'EOF'`), mentions `--no-verify` or `-n`: heredoc bodies are skipped when
+  scanning for the flag, as quoted strings already were. A heredoc fed to a shell (`bash <<EOF`,
+  `cat <<EOF | sh`) is still scanned, because the shell runs its body.
 - `land` follows a replacement code PR only when it is newer than the recorded one and, if it
   already merged, carries the branch tip, so a reused branch name never picks up an old merged PR.
   `abandon` applies the same rule. It also refuses when a replacement merged into the base while
