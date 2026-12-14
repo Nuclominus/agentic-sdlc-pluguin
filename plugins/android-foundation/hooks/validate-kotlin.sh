@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PostToolUse hook — validates .kt files for forbidden patterns.
-# Exit 2 → Claude Code surfaces stderr to the agent.
+# Exit 2 → Claude Code surfaces stderr to the agent. PostToolUse runs after the write: it reports, it cannot block.
 # Exit 0 → clean.
 
 file="${1:-}"
@@ -23,15 +23,15 @@ if grep -qE '\brunBlocking\s*[({]' "$file" 2>/dev/null; then
 fi
 
 if grep -qE '\bprintln\s*\(' "$file" 2>/dev/null; then
-    violations+=("'println' forbidden — use Kermit Logger")
+    violations+=("'println' forbidden — use the project's logger (Kermit's Logger if present)")
 fi
 
 if grep -qE '^\s*Log\.[deiwv]\s*\(' "$file" 2>/dev/null; then
-    violations+=("'android.util.Log.*' forbidden — use Kermit Logger")
+    violations+=("'android.util.Log.*' forbidden — use the project's logger (Kermit's Logger if present)")
 fi
 
 if grep -qE '\.printStackTrace\s*\(' "$file" 2>/dev/null; then
-    violations+=("'printStackTrace' forbidden — use Logger.e(throwable) { … }")
+    violations+=("'printStackTrace' forbidden — log the throwable with the project's logger (Kermit: Logger.e(throwable) { … })")
 fi
 
 # Inline testTag string literal — must use a TestTag constant.
@@ -41,7 +41,7 @@ if grep -qE 'testTag\s*[(=]\s*"' "$file" 2>/dev/null; then
 fi
 
 if [[ ${#violations[@]} -gt 0 ]]; then
-    echo "HOOK BLOCKED: $file" >&2
+    echo "HOOK: the edit to $file was applied, but it breaks these rules — fix them before you hand back:" >&2
     printf '  ✗ %s\n' "${violations[@]}" >&2
     exit 2
 fi

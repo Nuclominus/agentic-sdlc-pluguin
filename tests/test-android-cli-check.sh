@@ -16,7 +16,10 @@ fake_bin() {  # a PATH dir holding an executable `android`
 BASE_PATH="/usr/bin:/bin"
 
 run() {  # $1 project  $2 extra PATH (may be empty)  $3 config dir  → output + EXIT:<code>
-  CLAUDE_PROJECT_DIR="$1" CLAUDE_CONFIG_DIR="$3" PATH="${2:+$2:}$BASE_PATH" bash "$HOOK"; echo "EXIT:$?"
+  CLAUDE_PROJECT_DIR="$1" CLAUDE_CONFIG_DIR="$3" PATH="${2:+$2:}$BASE_PATH" bash "$HOOK" </dev/null; echo "EXIT:$?"
+}
+run_source() {  # $1 SessionStart source  $2 config dir → output + EXIT:<code>, Android project, no CLI
+  printf '{"source":"%s"}' "$1" | CLAUDE_PROJECT_DIR="$(android_project)" CLAUDE_CONFIG_DIR="$2" PATH="$BASE_PATH" bash "$HOOK"; echo "EXIT:$?"
 }
 check() {  # $1 name  $2 output  $3 grep pattern ("" = expect silence)
   if ! printf '%s' "$2" | grep -q 'EXIT:0'; then echo "FAIL: $1 — did not exit 0"; fails=$((fails+1)); return; fi
@@ -31,6 +34,8 @@ check() {  # $1 name  $2 output  $3 grep pattern ("" = expect silence)
 cfg=$(tmp) || exit 1
 check "non-Android project is silent" "$(run "$(tmp)" "" "$cfg")" ""
 check "no binary → recommends the CLI, policy warn" "$(run "$(android_project)" "" "$cfg")" "policy \`warn\`"
+check "resume → silent (the session already holds the advisory)" "$(run_source resume "$cfg")" ""
+check "compact → advises again" "$(run_source compact "$cfg")" "policy \`warn\`"
 check "binary, no skills → recommends skills add" "$(run "$(android_project)" "$(fake_bin)" "$cfg")" "android skills add --all"
 # `android init` alone installs android-cli and nothing else — still not the catalog.
 mkdir -p "$cfg/skills/android-cli" && touch "$cfg/skills/android-cli/SKILL.md"

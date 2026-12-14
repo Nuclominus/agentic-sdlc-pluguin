@@ -252,7 +252,6 @@ role_expertise:
     skills:
       - { skill: android-foundation:android-requirements, when: "before any requirements analysis" }
       - { skill: superpowers:brainstorming, when: "before formulating requirements" }
-      - { skill: superpowers:verification-before-completion, when: "before the analysis handoff" }
 
   developer:
     invariants: |

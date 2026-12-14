@@ -22,8 +22,62 @@ cmd=$(printf '%s' "$payload" | jq -r '.tool_input.command // empty' 2>/dev/null)
 # ── 1. --no-verify (and its `git commit` short alias -n) is always denied on commit/push,
 # independent of file contents ─────────────────────────────────────────────────────────────
 # Strip quoted substrings before flag-scanning, so --no-verify/-n mentioned inside a commit
-# message string (or any other quoted argument) isn't mistaken for the flag itself.
-scan_cmd=$(printf '%s' "$cmd" | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
+# message (`-m "..."`) isn't mistaken for the flag. A heredoc body is stripped only when the
+# command's first line is nothing but `git ... commit ... -F - <<'DELIM'` with a quoted delimiter
+# (no expansion, no line joining in the body). Any `<<` the parser cannot read exactly as the
+# shell does, a line ending in a backslash, or a CR/VT/FF anywhere disables stripping for the
+# whole command, and a heredoc that never terminates stays in the scan (fails closed).
+strip_heredocs() {
+  awk -v q="'" '
+    function runs_code(t) { return t ~ /\$\(|`/ }
+    function is_shell(l) { return l ~ /(^|[^A-Za-z0-9_.\/-])(bash|sh|zsh|dash|ksh|eval|source|exec)([^A-Za-z0-9_]|$)/ }
+    function scan(l, row,   n, r, k, rest, after) {
+      n = 0; r = l
+      while ((k = index(r, "<<")) > 0) {
+        rest = substr(r, k + 2)
+        if (substr(rest, 1, 1) == "<") { sub(/^<+/, "", rest); r = rest; continue }
+        if (!match(rest, word)) return -1
+        after = substr(rest, RLENGTH + 1, 1)
+        if (after != "" && after != " " && after != "\t") return -1
+        n++; op[row, n] = substr(rest, 1, RLENGTH)
+        r = substr(rest, RLENGTH + 1)
+      }
+      return n
+    }
+    function commit_line(l, o,   s, k) {
+      if (l ~ /\\[[:space:]]*$/ || runs_code(l) || is_shell(l)) return 0
+      k = index(l, "<<" o); s = substr(l, 1, k - 1) " " substr(l, k + 2 + length(o))
+      gsub(q "[^" q "]*" q, "", s); gsub(/"[^"]*"/, "", s)
+      if (s ~ /[;&|(){}<>\\"]/ || index(s, q)) return 0
+      return s ~ /^[[:space:]]*git([[:space:]]+-[^[:space:]]+)*[[:space:]]+commit([[:space:]]|$)/ \
+        && s ~ /[[:space:]](-F|--file)([[:space:]]+|=)-([[:space:]]|$)/
+    }
+    BEGIN { id = "[A-Za-z_][A-Za-z0-9_]*"; word = "^-?[ \t]*(" q id q "|\"" id "\"|" id ")"; ctrl = "[" sprintf("%c%c%c", 11, 12, 13) "]" }
+    { L[NR] = $0; if ($0 ~ /\\$/ || $0 ~ ctrl) unsafe = 1 }
+    END {
+      for (i = 1; i <= NR; i++) { cnt[i] = scan(L[i], i); if (cnt[i] < 0) unsafe = 1 }
+      i = 1
+      while (i <= NR) {
+        print L[i]; row = i; n = cnt[i]; i++
+        if (n <= 0) continue
+        elig = !unsafe && row == 1 && n == 1 && op[row, 1] ~ "[\"" q "]" && commit_line(L[row], op[row, 1])
+        for (j = 1; j <= n; j++) {
+          o = op[row, j]; tb = (o ~ /^-/)
+          d = o; sub(/^-?[ \t]*/, "", d); gsub("[\"" q "]", "", d)
+          buf = ""; found = 0
+          while (i <= NR) {
+            t = L[i]; if (tb) sub(/^\t+/, "", t)
+            if (t == d) { found = 1; break }
+            buf = buf L[i] "\n"; i++
+          }
+          if (!found) { printf "%s", buf; break }
+          if (!elig) printf "%s", buf
+          print L[i]; i++
+        }
+      }
+    }'
+}
+scan_cmd=$(printf '%s\n' "$cmd" | strip_heredocs | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
 
 noverify_hit=0
 if printf '%s' "$cmd" | grep -qE '(^|[;&|[:space:]])git([[:space:]]+-[^[:space:]]+)*[[:space:]]+(commit|push)\b' \
@@ -52,8 +106,9 @@ if [ "$noverify_hit" -eq 1 ]; then
     echo "HOOK BLOCKED — --no-verify is not allowed."
     echo "Pre-commit/pre-push hooks exist to catch problems before they leave your machine;"
     echo "skipping them is a decision for a human to make explicitly outside an agent session."
-    echo "Re-run without --no-verify (or -n on git commit), or ask the operator to run this"
-    echo "command themselves."
+    echo "Re-run without --no-verify (or -n on git commit). If a hook then fails, fix what it"
+    echo "reports; if you cannot, leave the commit or push undone and report the failure as a blocker"
+    echo "(the BLOCKERS line of your hand-off, in a pipeline run)."
   } >&2
   exit 2
 fi

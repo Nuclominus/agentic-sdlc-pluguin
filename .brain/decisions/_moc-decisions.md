@@ -2,6 +2,7 @@
 
 > One note per architecture decision. Newest first.
 
+- [[decisions/ADR-0052-a-mandatory-verification-skill-needs-a-check-to-run]]
 - [[decisions/ADR-0051-keep-pr-review-records-in-the-vault]]
 - [[decisions/ADR-0050-sdlc-status-band-mod]]
 - [[decisions/ADR-0049-pr-docs-first-landing-mode]]

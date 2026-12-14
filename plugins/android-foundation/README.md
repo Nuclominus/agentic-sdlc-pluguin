@@ -168,7 +168,7 @@ Install with `android update` → `android init` → `android skills add --all -
 
 | Hook | Event | Effect |
 | ---- | ----- | ------ |
-| `kotlin-guard` → `validate-kotlin.sh` | PostToolUse (Edit/Write) | **Blocking** — enforces non-negotiable patterns (`!!`, `runBlocking`, `println`, `android.util.Log.*`) in production Kotlin |
+| `kotlin-guard` → `validate-kotlin.sh` | PostToolUse (Edit/Write) | **Reports after the write** (exit 2 surfaces it; the edit has landed) — non-negotiable patterns (`!!`, `runBlocking`, `println`, `android.util.Log.*`) in production Kotlin |
 | `format-on-stop` | Stop | ktlint/detekt formatting |
 | `guard-paths` | PreToolUse | block writes to `build/`, `.gradle/` |
 | `android-cli-check` | SessionStart | Android CLI / skill-catalog advisory (non-blocking) |
