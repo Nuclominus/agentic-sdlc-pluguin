@@ -21,11 +21,12 @@ guard messages, the resume-time SessionStart advisory, the BA verification skill
   its advisory when a session resumes, and the business analyst no longer has to run
   `verification-before-completion` on a requirements document (ADR-0052).
 - `pre-commit-guard.sh` no longer blocks a commit whose message, passed in a heredoc
-  (`git commit -F - <<'EOF'`), mentions `--no-verify` or `-n`. Only that form is exempt: the line
-  must be nothing but that `git commit` (no separator, group, shell, `$(` or backtick, no line
-  continuation), and the body must not run code (a quoted delimiter, or no `$(`/backtick in it).
-  A `<<` the guard cannot read exactly as the shell does disables the exemption for the whole
-  command, and a heredoc that never terminates is still scanned.
+  (`git commit -F - <<'EOF'`), mentions `--no-verify` or `-n`. Only that form is exempt: the
+  command's first line must be nothing but that `git commit` (no separator, group, shell, `$(` or
+  backtick) and the delimiter must be quoted, so the body is never expanded. A `<<` the guard
+  cannot read exactly as the shell does, a line ending in a backslash, or a CR/VT/FF anywhere
+  turns the exemption off for the whole command, and a heredoc that never terminates is still
+  scanned.
 - `land` follows a replacement code PR only when it is newer than the recorded one and, if it
   already merged, carries the branch tip, so a reused branch name never picks up an old merged PR.
   `abandon` applies the same rule. It also refuses when a replacement merged into the base while
