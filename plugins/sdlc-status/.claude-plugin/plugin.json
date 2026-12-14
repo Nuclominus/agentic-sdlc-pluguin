@@ -1,0 +1,21 @@
+{
+  "name": "sdlc-status",
+  "version": "0.1.2",
+  "description": "Opt-in status band above the prompt for the SDLC pipeline run of this session's folder (/sdlc:start typed or run through the Skill tool, or joined mid-run): command, branch, current phase, elapsed time, tokens and cost. Live figures come from the run's checkpoints (marked ≈); once sealed, from _telemetry.json. A Claude Code mod (function hooks); reads files only, changes nothing.",
+  "author": {
+    "name": "Nuclominus",
+    "url": "https://github.com/Nuclominus"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/Nuclominus/Agentic-SDLC-Pluguin",
+  "keywords": [
+    "sdlc",
+    "status",
+    "mod",
+    "telemetry"
+  ],
+  "dependencies": [
+    "sdlc"
+  ],
+  "types": "./types/index.d.ts"
+}

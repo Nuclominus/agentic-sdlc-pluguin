@@ -229,6 +229,9 @@ worktrees_dir: .worktrees  # default: .worktrees
 base_branch: develop       # default: the branch origin/HEAD points to, else main
 runs_archive: sdlc/runs    # default: sdlc/runs, inside the docs repo
 runs_archive_max_file_mb: 10  # default: 10; 0 means no limit
+landing:
+  mode: local              # default: local (merge and push locally); pr: land through pull requests
+  merge_method: merge      # default: merge; squash or rebase, for every landing PR
 ```
 
 The feature is active only when `docs_repo` is present and valid. Otherwise it is disabled and
@@ -244,7 +247,9 @@ Doctor finding ids: `git-version`, `worktrees-ignored`, `plans-not-ignored`, `gi
 `docs-plans-overlap`, `config-warnings`, `lock-held` (ok), `lock-unreadable`, `stale-lock`,
 `parked-live-lock` (error, manual fix only), `stale-leftovers`, `failed-branches`, `docs-without-code` (error: docs on main without code), `corrupt-state`,
 `archive-pending` (runs waiting to be archived), `archive-kept` (files kept out of the archive, for
-review) and `legacy-run-layout` (error: run records behind a committed `docs/plans` symlink). Its fix
+review), `legacy-run-layout` (error: run records behind a committed `docs/plans` symlink), and with
+`landing.mode: pr` or `pr-docs-first` `gh-auth` (error when gh is missing or not authenticated) and
+`landing-pr-closed` (a `pr:*` or `docs-first:*` branch whose waiting PR was closed without merging). Its fix
 commands use the absolute path of `cli.mjs`.
 
 Every verb takes `--json` and exits `0` ok, `1` refused or failed with a reason, `2` usage error.
@@ -266,9 +271,29 @@ The configuration rules:
   (add `.worktrees/` to `.gitignore`); `setup` refuses otherwise.
 - Commit and push both ignore lines (`/docs/plans/`, `/.worktrees/`) to the base branch before
   the first `setup`: task worktrees are created from `<remote>/<base_branch>`.
-- `land` and the run archive push straight to `<remote>/<base_branch>` and the docs main branch,
-  so both need direct push rights; a base branch that requires pull requests is not supported yet
-  (backlog K3-a).
+- With `landing.mode: local`, `land` and the run archive push straight to `<remote>/<base_branch>`
+  and the docs main branch, so both need direct push rights.
+- With `landing.mode: pr` (ADR-0048), `land` pushes feature branches only and lands through three
+  pull requests, code first: the code PR, then a docs PR into the docs main branch, then a bump PR
+  that points the gitlink at the docs main tip. It enables `gh pr merge --auto` (a direct merge
+  when the repository disallows auto-merge) and returns while a PR waits for review or checks; run
+  `land` again to continue. It needs `gh` installed and authenticated. The run archive still pushes
+  straight to the docs main branch.
+- With `landing.mode: pr-docs-first` (ADR-0049), `land` lands through two pull requests, docs
+  first: the docs PR merges into the docs main branch, then `land` pushes one commit
+  (`chore: pin docs submodule at <sha>`) onto the existing code PR's branch that points the gitlink
+  at the docs merge, and the code PR merges carrying both. No bump PR; the code base branch never
+  points at docs that do not describe it. The trade-off: between the two merges the docs main branch
+  describes code that is not on the base yet, and a code PR rejected after its docs merged leaves
+  them there (`abandon` warns and points at a revert). With `merge_method: squash` the pin is
+  squashed into the code commit. Same `gh` needs as `pr`.
+- An unknown `landing.mode` or `landing.merge_method` falls back to the default with a warning.
+- `landing`, `worktrees_dir`, `base_branch`, `runs_archive` and `runs_archive_max_file_mb` are
+  top-level keys, siblings of `docs_repo`. Nested under `docs_repo` they are ignored with a
+  warning, and so is any other key there except `path`, `main_branch` and `remote`. The handoff
+  (`status <branch> --handoff`) of a branch that can still land names the landing mode in effect
+  and lists these warnings, so a nested `landing:` that leaves `land` in local mode shows before
+  you confirm it.
 - `runs_archive` must be a relative, ref-safe path inside the docs repo (no `..`, no segment
   starting with `-`); otherwise docs_repo is disabled with a warning.
 - `runs_archive_max_file_mb` must be a number >= 0; anything else falls back to 10 with a warning
@@ -432,7 +457,7 @@ WARN: .sdlc/sdlc.local.yaml: unknown key 'skip_phase' — ignored. Supported: ac
 A typo used to be ignored in complete silence, which is how a dead `frameworks:` block read as
 honoured for seven releases. The supported set is exactly: `active_policy`, `active_workflow`,
 `base_branch`, `convention_skills_extra`, `cost_caps`, `default_variant`, `docs_repo`,
-`extensions`, `extra_phase_prompts`, `frameworks`, `heal_checks`, `phase_command_overrides`,
+`extensions`, `extra_phase_prompts`, `frameworks`, `heal_checks`, `landing`, `phase_command_overrides`,
 `post_pipeline_checks`, `runs_archive`, `runs_archive_max_file_mb`, `skip_phases`, `worktrees_dir`.
 
 [#197]: https://github.com/Nuclominus/agentic-sdlc-pluguin/issues/197

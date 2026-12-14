@@ -8,9 +8,11 @@
 - [[decisions/_moc-decisions]] — architecture decisions
 - [[planning/_moc-planning]] — roadmap & backlog
 - [[releases/_moc-releases]] — release list
+- [[reviews/_moc-reviews]] — full PR review records
 
 ## Components
 - [[components/sdlc]]
+- [[components/sdlc-status]]
 - [[components/android-foundation]]
 - [[components/retrofit-plugin]]
 - [[components/room-plugin]]

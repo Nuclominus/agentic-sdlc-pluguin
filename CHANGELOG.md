@@ -4,6 +4,172 @@ All notable changes to the Agentic SDLC Plugin (Android) marketplace.
 
 ## [Unreleased]
 
+`sdlc` `3.8.0` → `3.8.1` (patch: replacement code PR lookup in both PR landing modes.)
+
+### Fixed
+
+- `land` follows a replacement code PR only when it is newer than the recorded one and, if it
+  already merged, carries the branch tip, so a reused branch name never picks up an old merged PR.
+  `abandon` applies the same rule. It also refuses when a replacement merged into the base while
+  the recorded code PR is open on another branch. `status` points at `land` when a code PR merged
+  elsewhere already has a replacement, instead of asking for another new PR.
+
+## [4.7.3] — 2026-12-06
+
+`sdlc-status` `0.1.2`. No other plugin changed.
+
+### Fixed
+
+- **`sdlc-status` shows the band for every run, and joins a run already going** (`0.1.2`; #326). The
+  band armed only on a typed `/sdlc:start`, so a session started by an orchestrating session, whose
+  model ran the pipeline through the Skill tool, drew nothing. It now also arms on a Skill-tool
+  `sdlc:start` call (same `--dry-run` and `--resume[=slug]` handling); on session start or plugin
+  reload it attaches to an unsealed, non-aborted run of the session's own worktree that changed in
+  the last 15 minutes, labelled `/sdlc:start (attached)`; and, with no running band, an `sdlc:`
+  subagent call or a tool call on `docs/plans/<slug>/.checkpoint/` of such a live run attaches to
+  it. A first turn that ends before the run directory exists pauses the band instead of dropping it
+  (dropped after 10 minutes with no run), and a subagent's turn ending no longer pauses the band
+  mid-run. Upgrade a running session with `claude plugin update sdlc-status@agentic-sdlc`, then
+  `/reload-plugins`.
+
+## [4.7.2] — 2026-12-06
+
+`sdlc-status` `0.1.1`. No other plugin changed.
+
+### Fixed
+
+- **`sdlc-status` finds a run in a sibling worktree or above a subfolder** (`0.1.1`; #324). The
+  mod scanned only `docs/plans` and `.worktrees/*` of the session's own folder, so a session opened in
+  one docs-repo task worktree, or in a project subfolder, never found the run and drew no band. It
+  now walks up to the nearest `.git` (at most 32 levels) and, from a worktree, also scans the main
+  checkout its `gitdir:` names (absolute or relative); outside a repository it scans only the
+  session's folder. A run under the session's own folders wins over a sibling worktree's, and a bare
+  `--resume` never takes a stale run from another worktree (name it with `--resume=<slug>`). Control
+  and bidi characters in branch and phase names are stripped before drawing.
+
+## [4.7.1] — 2026-12-05
+
+New plugin `sdlc-status` `0.1.0` (opt-in). No other plugin changed.
+
+### Added
+
+- **`sdlc-status`: a status band above the prompt for the running `/sdlc:start`** (ADR-0050;
+  #322). An opt-in mod that draws one row for the run started in the session, on the desktop app,
+  terminal, VS Code and mobile:
+
+  ```
+  ▶ /sdlc:start · feat/add-billing · development 2/5 · 12m 04s · ≈1.2M tok · ≈$3.41
+  ```
+
+  - Branch from `_run.json`; phase is the first unfinished one, with `⟳n` loop rounds and `a‖b`
+    parallel groups; time from `_started_at`, also across `--resume`.
+  - Tokens and cost: live sums of the phase checkpoints, marked `≈` (orchestration overhead is
+    priced only at the seal); once sealed, the `_telemetry.json` totals.
+  - States: running, paused (the turn ended before the seal), done, aborted. A finished band stays
+    until the next `/sdlc:start`, with a Hide button.
+  - It only reads the run directory (`docs/plans/*/`, `.worktrees/*/docs/plans/*/`); the pipeline is
+    unchanged. Install with `/plugin install sdlc-status@agentic-sdlc`.
+
+## [4.7.0] — 2026-12-05
+
+`sdlc` `3.7.0` → `3.8.0` (minor: the `pr-docs-first` landing mode for `/sdlc:land`, from #319, and a config warning fix from #317.)
+
+### Added
+
+- **`pr-docs-first` landing mode for `/sdlc:land`** (sdlc, ADR-0049; #319). With
+  `landing.mode: pr-docs-first` in `.sdlc/sdlc.local.yaml`, `land` lands a branch through two pull
+  requests, docs first:
+  - the docs PR merges into the docs main branch;
+  - `land` then pushes one commit, `chore: pin docs submodule at <sha>`, onto the existing code PR;
+  - the code PR merges carrying the code and the pin. There is no bump PR.
+
+  The code base branch therefore never points at docs that do not describe it. As in `pr` mode,
+  each PR merges at once when GitHub allows it, otherwise through auto-merge, and `land` advances
+  one pass per call.
+- New stages `docs-first:docs-merging`, `docs-first:pin-pushed` and `docs-first:code-merging`.
+  - `land` requires an open code PR into the base branch before it pushes anything.
+  - Before the docs merge, `land` re-checks that the code PR is still open and that the base
+    gitlink still lets the pin follow; when either check fails it turns off the docs PR's
+    auto-merge.
+  - The pin is built only on the code PR's head, and the code PR merges with
+    `--match-head-commit` set to the commit `land` verified.
+  - A base that moved its gitlink gets a rebuilt pin, merging the base into the branch when it
+    must.
+- `abandon` works at every docs-first stage while the code PR is not merged. It closes the docs
+  PR, or points at a revert when the docs PR already merged.
+- `status`, the handoff and `/sdlc:doctor` cover the new mode: the stage chain, the PR each stage
+  waits on, and a closed or retargeted code PR.
+
+### Fixed
+
+- In both PR landing modes, a code PR merged into a branch other than the base branch no longer
+  marks the branch landed. `land` follows a newer code PR from the branch into the base branch
+  instead (#319).
+- A `landing:` block (or another top-level key) nested under `docs_repo` is no longer ignored
+  silently: `loadDocsRepoConfig()` warns on every misplaced or unknown key and names the landing
+  mode actually in effect. The land handoff and the land question show the mode and every config
+  warning before you confirm (sdlc; #317).
+
+## [4.6.1] — 2026-12-03
+
+`sdlc` `3.6.0` → `3.7.0` (minor: PR landing mode for `/sdlc:land`, from #311 and #313.)
+
+### Added
+
+- **PR landing mode for `/sdlc:land`** (sdlc, ADR-0048; #311, #313). With `landing.mode: pr` in
+  `.sdlc/sdlc.local.yaml`, `land` never pushes living docs or code to a main branch. It lands
+  through three pull requests, code first:
+  - the code PR, which the pipeline opened;
+  - a docs PR into the docs main branch;
+  - a small bump PR that points the docs submodule at the docs main tip.
+
+  Each PR merges at once when GitHub allows it, otherwise through auto-merge once the required
+  reviews and checks pass. Branch protection on both main branches is therefore respected. `land`
+  advances one pass per call and exits `0` naming the PR it waits on; run it again after that PR
+  merges. `landing.merge_method` (`merge`, `squash` or `rebase`) applies to every PR, so
+  squash-merged branches land and clean up. `local` stays the default. The run archive still
+  pushes straight to the docs main branch.
+- New stages `pr:code-merging`, `pr:docs-merging` and `pr:bump-merging`. `abandon` is allowed only
+  while neither the code PR nor the docs PR is merged.
+- `land <branch> --accept-docs-rewrite` adopts a docs branch rewritten after a closed docs PR, and
+  lists the docs commits that dropped.
+- `status` and the handoff name the PR each stage waits on, with review, checks and conflict state.
+- `/sdlc:doctor` gains `gh-auth` (gh installed and authenticated) and `landing-pr-closed`, and
+  reports a docs PR merged before its code PR as `docs-without-code`.
+
+## [4.6.0] — 2026-12-03
+
+`sdlc` `3.5.0` → `3.6.0` (minor: the run archive publishes the whole run directory, and
+`migrate-runs` empties the legacy directory and keeps its links working, from #307.)
+
+### Changed
+
+- **The run archive publishes the whole run directory** (sdlc, ADR-0047; #307). `land archive` now
+  copies every regular file of a run at any depth and of any type: HTML reports, screenshots and
+  test evidence, not only the top-level `*.md` and `*.json`.
+  - Dot paths (`.checkpoint/`, `.DS_Store`) stay out. Symlinks are never followed and each gets a
+    warning.
+  - A file over the new `runs_archive_max_file_mb` (default `10`, `0` = no limit) stays out with
+    a warning. `run.md` and `_telemetry.json` are never held back.
+  - An interim run keeps what the archive leaves out under `.git/sdlc/runs-kept/…` (oversized
+    files, dot paths, symlinks), so draining it deletes nothing.
+  - The archive never deletes a file, and a re-archive picks up files added later.
+  - The generated `run.md` lists the run's artifacts: top-level files as links, each
+    subdirectory as one line with its file count.
+- **`migrate-runs` leaves no legacy directory behind and keeps its links working** (sdlc,
+  ADR-0047; #307). The rest of the source directory (`_index.md`, `_briefs/`, logs, an unfolded
+  journal as `_journal-legacy.md`) moves beside the archive. In the same commit, links into the
+  source are rewritten in every tracked `.md` of the docs repo:
+  - wikilinks, vault-root and partial-path;
+  - markdown and reference links;
+  - HTML `src`/`href`;
+  - vault paths in inline code.
+
+  Tracked symlinks that move or point into the source are retargeted. Fenced code, basename
+  wikilinks and `docs/plans/…` paths are left alone. The dry run and `/sdlc:doctor` list the
+  rewrites per file, dead links as `unresolved`, a `hint` for each note that describes the legacy
+  layout, and code-repo files that still name it (never changed).
+
 ## [4.5.0] — 2026-12-02
 
 `sdlc` `3.4.1` → `3.5.0`, `android-foundation` `3.4.0` → `3.5.0` (minor: the `goal` orchestration

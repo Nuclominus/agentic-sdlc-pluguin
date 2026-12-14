@@ -178,7 +178,8 @@ nothing. Doctor finds those, shows them, and rewrites/moves them **only after yo
    `docs_repo`). The ids are `git-version`, `worktrees-ignored`, `plans-not-ignored`, `gitmodules-without-config`,
    `docs-plans-overlap`, `config-warnings`, `lock-held`, `lock-unreadable`, `stale-lock`,
    `parked-live-lock`, `stale-leftovers`, `failed-branches`, `docs-without-code`, `corrupt-state`,
-   `archive-pending`, `archive-kept` and `legacy-run-layout`; print each `fix` verbatim
+   `archive-pending`, `archive-kept`, `legacy-run-layout`, and in PR landing mode `gh-auth` and
+   `landing-pr-closed`; print each `fix` verbatim
    (`archive-kept` is informational: files kept out of the run archive, for the user to review).
 
    Three findings have a write-capable fix. In an interactive session, and only after an explicit

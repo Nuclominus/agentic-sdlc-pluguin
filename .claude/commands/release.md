@@ -103,8 +103,7 @@ stop and report — do not retry.
      than through a shell variable. `git push origin $SHA:release` is a trap under zsh (the
      operator's shell): `:r` is a parameter-expansion modifier that strips a file extension, so
      `$SHA:release` expands to the SHA followed by a bare `elease` and the push fails with
-     `src refspec … does not match any`. This has bitten a real release — v1.11.2 — where the
-     tag had already gone out, leaving the `release` branch behind until it was re-pushed.
+     `src refspec … does not match any`.
    - In the worktree: `git tag -a vX.Y.Z -m "Release vX.Y.Z" <sha>` then
      `git push origin vX.Y.Z`.
    - After both pushes, verify the branch actually moved:

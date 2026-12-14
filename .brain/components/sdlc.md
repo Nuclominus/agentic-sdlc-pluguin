@@ -178,6 +178,8 @@ knowing before reading any report:
 - [[decisions/ADR-0042-brief-intake-is-a-standalone-skill-not-an-agent]]
 - [[decisions/ADR-0043-project-qa-is-a-skill-fronting-a-read-only-researcher-agent]]
 - [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]
+- [[decisions/ADR-0048-pr-landing-mode]]
+- [[decisions/ADR-0049-pr-docs-first-landing-mode]]
 
 ## Change history
 _Backlinks from `changes/` accumulate here._

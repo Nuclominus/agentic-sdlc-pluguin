@@ -280,9 +280,37 @@ Deferred by [[decisions/ADR-0044-docs-repo-submodule-with-local-landing]]. Each 
 is complete without them. The `K3-` prefix only records where an item came from. Promote an item to
 its own roadmap row when it is scheduled.
 
-### K3-a — PR / hybrid landing mode *(standalone; follows K3, ADR-0044 D2)*
+### K3-a — PR / hybrid landing mode *(standalone; follows K3, ADR-0044 D2)* — done in #311, #313
 The shipped model is a local merge. A mode that merges through the hosting PR (or a hybrid: docs
 locally, code via PR) needs its own lock-free ordering story for the gitlink bump.
+Decided in [[decisions/ADR-0048-pr-landing-mode]]: opt-in `landing.mode: pr`, code PR first, then
+the docs PR, then a gitlink bump PR to the docs main tip; `land` enables auto-merge and advances one
+pass per call. #311 shipped the engine; #313 the surface (`status` next actions for the `pr:*`
+stages, `doctor` gh checks, the `/sdlc:land` command text, the orchestrator's land question).
+Still owed: one pr-mode land on a real GitHub repository pair with branch protection. Open Minors from the #311 review: no bump when docs reached docs main by hand before
+`land`; a closed code PR is never replaced; no rebase-merge test; a force-push onto an open docs PR
+is merged as GitHub holds it. Open Minors from the #313 review: the manual way out after an early
+docs merge skips what `abandon` does (keep run records, mark runs, delete the land ref), so a
+supported `abandon --docs-merged-early` is the candidate; `stateFileOf` duplicates the private
+`stateFile`; doctor's `gh auth status` is not scoped to the remote's host. Follow-ups: #317
+(issue #316) warns on keys nested under `docs_repo` and names the landing mode in every handoff
+that can still land; issue #315, a two-PR docs-first mode that pins the gitlink in the code PR
+instead of a bump PR, is open.
+
+### K3-j — Two-PR landing mode, docs first *(standalone; follows K3-a, issue #315, PR #319)*
+Decided in [[decisions/ADR-0049-pr-docs-first-landing-mode]]: opt-in `landing.mode: pr-docs-first`.
+The docs PR merges first, then `land` pushes a `chore: pin docs submodule at <sha>` commit onto the
+existing code PR, which merges carrying it; no bump PR. Delivered by #319 (`sdlc` 3.8.0).
+
+The three replacement-lookup Minors from its last review round are fixed in a follow-up PR: a
+replacement code PR must be newer than the recorded one and, when merged, carry the branch tip;
+`status` names a replacement before a merge into another base; `abandon` looks for a merged
+replacement whenever the recorded PR is not open on the base branch.
+
+Still owed: one land on a real GitHub repository pair, as for K3-a.
+
+A declarative description of landing modes is not worth it at three
+modes; revisit if a fourth one is requested.
 
 ### K3-b — Configurable Android vault path *(standalone, small; follows K3, ADR-0044 D15)*
 The Android vault path stays hard-coded (`.obsidian-vault`). Make it a config key so
@@ -310,7 +338,9 @@ externally by squash or rebase never satisfies that, so the D19 next action (`la
 cannot land the docs. The design needs a path for it, for example comparing trees or accepting the
 PR's merge commit from `gh`. Since #278, `status` offers `--docs-only` only when the branch tip is
 already in the remote base, so the handoff falls back to a plain `land` instead of a step that
-would be refused; the docs-only path itself is still missing.
+would be refused; the docs-only path itself is still missing. In pr mode
+([[decisions/ADR-0048-pr-landing-mode]], #311) the problem does not arise: a PR counts as merged when
+GitHub says so, so squash and rebase merges land; `--docs-only` is refused there.
 
 ### K3-g — `_model-enforcement.log` per run directory *(standalone, small; follows K3, ADR-0044 D34)*
 D34 moves `_model-enforcement.log` into each run directory, so it is archived with its run. Not
@@ -377,7 +407,7 @@ docs branch, kept the code branch, removed the worktree, left code main untouche
 `status: abandoned` on docs main). It showed the same empty interim-store key directory and the
 leftover remote code branch as the land path. Still to do: a PR on a real GitHub remote.
 
-### K3-j — Link-rewrite minor gaps in `migrate-runs` *(standalone, polish; follows ADR-0047)*
+### K3-k — Link-rewrite minor gaps in `migrate-runs` *(standalone, polish; follows ADR-0047)*
 Four Minors left open by the review rounds of #307 (its description lists them under "Known minor
 gaps"). Each one leaves a link unchanged rather than breaking it.
 - An inline-code path with brackets (`` `sdlc/plans/run-a/Screenshot (1).png` ``) is not
@@ -394,3 +424,25 @@ Found on the way, for whoever touches the archive's symlink handling: `fs.cpSync
 `stashRun` uses, rewrites relative symlinks as absolute ones. It also throws ENOENT on a dangling
 symlink source even with `verbatimSymlinks`, which is why `keepFiles` copies symlinks with
 `symlinkSync(readlinkSync())`.
+
+## Track M — run observability (follow-ups to ADR-0050)
+
+### M1-a — Active-run pointer file *(standalone; follows ADR-0050 D3)*
+The `sdlc-status` band finds its run by scanning `docs/plans/*/` and `.worktrees/*/docs/plans/*/`
+of the session's folders up to the nearest `.git`, plus the main checkout's worktrees (#324), for
+checkpoint activity since the command, preferring the session's own folders. Two runs started in one
+project within one polling window can still be confused, most of all when the run lands in a sibling
+worktree while the session's own folder has none yet. Since #326 the band also attaches mid-run to
+the newest live run of the session's own worktree, which a second session in that worktree can
+share. Have the orchestrator write a pointer at run start (for example
+`<git-common-dir>/sdlc/active/<session-id>.json` with the run directory) and remove it at the seal,
+and make the band read it first. This changes the pipeline's state contract: it needs its own ADR.
+
+### M1-b — Run mod validation and tests in CI *(standalone, small; follows ADR-0050)*
+`claude plugin validate` and `claude plugin test` for `plugins/sdlc-status` run only locally. Add a
+CI step once the runner has the `claude` CLI.
+
+### M1-c — Test the `/sdlc:start` → poll path in the kit *(standalone, small; follows ADR-0050)* — done in #326
+The kit's `$.prompt.submit` takes a `command`, and #326 drives the hooks through it, `$.tool.call`,
+`$.session.start` and `$.turn.complete`: the typed and Skill-tool arming, attaching, and the
+turn-end pause are tested, not only the rendering and `run.ts`.

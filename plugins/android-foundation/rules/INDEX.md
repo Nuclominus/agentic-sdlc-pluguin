@@ -21,8 +21,8 @@ declaration — keep the two in sync.
 | `snippets/proguard-keep.md` | security-analyst, devops | ProGuard/R8 review or rules edit |
 | `snippets/gradle-commands.md` | developer, qa-engineer, tester, devops, cicd | When running Gradle |
 
-Unit-test patterns are no longer a rules file: `rules/testing.md` was folded into the
-`android-foundation:android-testing` skill, which the `tester` role invokes (ADR-0021).
+Unit-test patterns live in the `android-foundation:android-testing` skill, which the `tester` role
+invokes.
 
 ## Documentation tooling (Node scripts, non-blocking)
 

@@ -62,8 +62,7 @@ an unfinished sync cannot merge.
    - `node tools/sdlc-lint/scripts/skill-sets.mjs render` (regenerates `android-skills.md` and the
      README block).
    - `node tools/sdlc-lint/cli.mjs all` — must be clean; a remaining TRIAGE fails here.
-   - `npm test --prefix tools/sdlc-lint`, `node tools/sdlc-lint/cli.mjs emit`,
-     `node tools/brain-sync/cli.mjs check --vault .brain`.
+   - `npm test --prefix tools/sdlc-lint`, `node tools/brain-sync/cli.mjs check --vault .brain`.
 
 6. **Version and changelog.** Bump `android-foundation` by a patch in
    `plugins/android-foundation/.claude-plugin/plugin.json` (marketplace entries carry no
@@ -76,7 +75,7 @@ an unfinished sync cannot merge.
    Ask first; it changes the user's skills directory.
 
 8. **Commit and PR.** Stage the specific paths (the YAML, `android-skills.md`, the README, the
-   version files, CHANGELOG, `dist/`), commit, push, `gh pr create --base develop`. In the PR body
+   version files, CHANGELOG), commit, push, `gh pr create --base develop`. In the PR body
    list every triage decision with its reason. Then offer the user a review (repo rule).
 
 ## Never

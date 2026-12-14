@@ -508,13 +508,13 @@ export function parseExtensionSkills(raw, { availableSkills = null, unavailableP
  * check commands (android-foundation's scripts/gradle-variant-check.sh reads it from the project
  * file directly — issue #238, ADR-0039). It is listed so naming it does not warn.
  *
- * `docs_repo`, `worktrees_dir`, `base_branch` and `runs_archive` are read by tools/land/config.mjs.
+ * `docs_repo`, `worktrees_dir`, `base_branch`, `runs_archive` and `landing` are read by tools/land/config.mjs.
  */
 export const KNOWN_LOCAL_KEYS = new Set([
   "post_pipeline_checks", "heal_checks", "phase_command_overrides", "extra_phase_prompts",
   "skip_phases", "convention_skills_extra", "extensions", "cost_caps",
   "active_workflow", "active_policy", "frameworks", "default_variant",
-  "docs_repo", "worktrees_dir", "base_branch", "runs_archive", "runs_archive_max_file_mb",
+  "docs_repo", "worktrees_dir", "base_branch", "runs_archive", "runs_archive_max_file_mb", "landing",
 ]);
 
 /**

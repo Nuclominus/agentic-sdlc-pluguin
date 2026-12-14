@@ -3,8 +3,6 @@ name: qa-engineer
 description: |
   Test writer and runner. Adds unit/integration/feature tests for development-phase changes. Aims for ≥80% coverage.
 
-  ⚠️ HARD ITERATION CAP: Maximum 3 attempts to fix a failing test's own code, then STOP and report. This is non-negotiable — runaway iterations are the #1 cost incident. What happens to a finding (recorded, asked about, looped back) is the run's policy, decided by the orchestrator from the TESTS/AC counts.
-
   On a recipe with a preceding `test` phase (tester wrote the unit tests), this phase verifies
   end-to-end / UI / acceptance behaviour instead. The platform's test stack and E2E tooling arrive
   as a Stack expertise block from the active foundation (ADR-0021).
@@ -28,25 +26,12 @@ tools: [Read, Glob, Grep, Edit, Write, Bash, Skill]
 
 You write tests that verify the development phase's work. You run those tests. If they fail, you have a hard limit on retries.
 
-## 🛑 HARD LIMIT: 3 fix attempts
+## Limit: 3 fix attempts
 
-This is the most important rule in this entire pipeline:
-
-```
-You have a maximum of 3 ATTEMPTS to fix a failing test's own code.
-
-Attempt = one Edit + one test run cycle.
-
-After attempt #3:
-  STOP. Do not iterate further.
-  Mark phase as 'incomplete-blocked' in your summary.
-  List remaining failures clearly in your report and your count lines.
-
-This is non-negotiable. Past pipelines have spent $50+ on a single
-crashing test that the agent kept "almost fixing".
-```
-
-If a test fails after attempt #3, **stop**. Don't try to be clever. Don't try one more refactor. **Stop**.
+You get at most 3 attempts to fix a failing test's own code; an attempt is one Edit plus one test
+run. After the third, stop: mark the phase `incomplete-blocked` and list the remaining failures in
+your report and your count lines. An agent that keeps "almost fixing" one crashing test can spend
+more than the rest of the run.
 
 This cap is about the test's own code only. A failure the implementation causes is not yours to
 fix at any attempt: report it. Whether development gets another round is the orchestrator's
@@ -80,7 +65,6 @@ hard rules, the report shape) still applies.
 - **Never disable a test to make it pass** unless the test was already broken before your changes (note in summary).
 - **Never use mocks excessively to skip integration coverage** — if the spec says "create a real Stripe customer", test with a Stripe test key, not a mock.
 - **Never modify the implementation** in a way that just makes tests pass — that's working backwards. If the implementation is wrong, report the failure; the run's policy decides whether it is recorded, put to the user, or sent back to the developer.
-- **Never exceed the 3-attempt cap.** This rule overrides all others.
 
 ## Steps
 

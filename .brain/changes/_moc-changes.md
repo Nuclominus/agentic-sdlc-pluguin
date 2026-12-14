@@ -4,6 +4,18 @@
 
 | Date | PR | Type | Roadmap | Note |
 |------|----|------|---------|------|
+| 2026-12-14 | #333 | `docs` | — | [[changes/2026-12-14-PR-333-keep-pr-313-s-review-rounds-in-a-reviews-folder]] |
+| 2026-12-14 | #331 | `chore` | — | [[changes/2026-12-14-PR-331-remove-dated-and-conflicting-instructions-from-agents-rules]] |
+| 2026-12-10 | #328 | `chore` | — | [[changes/2026-12-10-PR-328-drop-stale-steps-and-history-notes-from-repo-commands-and-ru]] |
+| 2026-12-10 | #321 | `fix` | — | [[changes/2026-12-10-PR-321-follow-only-a-newer-replacement-code-pr-that-carries-the-bra]] |
+| 2026-12-06 | #326 | `fix` | — | [[changes/2026-12-06-PR-326-arm-the-band-for-skill-tool-runs-and-attach-mid-run]] |
+| 2026-12-06 | #324 | `fix` | — | [[changes/2026-12-06-PR-324-find-a-run-in-a-sibling-worktree-or-above-a-subfolder]] |
+| 2026-12-05 | #322 | `feat` | — | [[changes/2026-12-05-PR-322-status-band-above-the-prompt-for-the-running-sdlc-start]] |
+| 2026-12-04 | #319 | `feat` | — | [[changes/2026-12-04-PR-319-pr-docs-first-landing-mode-docs-pr-first-then-the-docs-pin-r]] |
+| 2026-12-04 | #317 | `fix` | — | [[changes/2026-12-04-PR-317-warn-on-keys-nested-under-docs-repo-show-the-landing-mode-in]] |
+| 2026-12-03 | #313 | `feat` | — | [[changes/2026-12-03-PR-313-pr-landing-mode-surface-status-doctor-sdlc-land-text]] |
+| 2026-12-03 | #311 | `feat` | — | [[changes/2026-12-03-PR-311-pr-landing-mode-code-pr-docs-pr-gitlink-bump-pr]] |
+| 2026-12-03 | #309 | `chore` | — | [[changes/2026-12-03-PR-309-bump-sdlc-to-3-6-0]] |
 | 2026-12-03 | #307 | `feat` | — | [[changes/2026-12-03-PR-307-archive-the-whole-run-dir-migrate-runs-empties-the-legacy-di]] |
 | 2026-12-02 | #304 | `chore` | — | [[changes/2026-12-02-PR-304-bump-sdlc-and-android-foundation-to-3-5-0]] |
 | 2026-12-02 | #302 | `docs` | — | [[changes/2026-12-02-PR-302-record-the-live-abandon-run]] |

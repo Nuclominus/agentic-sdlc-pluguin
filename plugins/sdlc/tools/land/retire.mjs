@@ -3,12 +3,14 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runGit, projectContext } from "./git.mjs";
 import { loadDocsRepoConfig } from "./config.mjs";
-import { readState, writeState, transition, stateKey, IllegalTransition } from "./state.mjs";
+import { readState, writeState, transition, stateKey, IllegalTransition, DOCS_FIRST_LANDING } from "./state.mjs";
 import { acquireLock } from "./lock.mjs";
 import { Refusal, LockBusy, gitFail } from "./errors.mjs";
 import { stashRun, setRunStatus, archiveRun, hasInterimRuns } from "./archive.mjs";
+import { prView, prFor, prDisableAuto, prClose, defaultExec } from "./pr.mjs";
+import { headCarries } from "./landing-steps.mjs";
 import {
-  isRepo, docsLosses, unpushedDocsBranch, otherDocsRefs, codeLosses, docsRepoFor, refuseIfDocsOnMain,
+  isRepo, docsLosses, unpushedDocsBranch, otherDocsRefs, codeLosses, docsRepoFor, refuseIfDocsOnMain, earlyDocsWayOut,
 } from "./guards.mjs";
 
 export { Refusal, LockBusy, docsLosses, codeLosses };
@@ -160,7 +162,7 @@ function deleteLandRef(ctx, cfg, state, branch, warnings) {
   return integ;
 }
 
-function deleteRemoteDocsBranch(cfg, from, branch, warnings) {
+function deleteRemoteDocsBranch(cfg, from, branch, warnings, mergedHead = null) {
   const keep = (why) => {
     warnings.push(`remote docs branch ${cfg.remote}/${branch} kept: ${why}`);
     return false;
@@ -171,7 +173,7 @@ function deleteRemoteDocsBranch(cfg, from, branch, warnings) {
   if (tip.code !== 0) return false;
   const extra = runGit(["rev-list", tip.stdout, "--not", `${cfg.remote}/${cfg.mainBranch}`], { cwd: from });
   if (extra.code !== 0) return keep(extra.stderr || "rev-list failed");
-  if (extra.stdout) return keep(`it holds commits not on ${cfg.remote}/${cfg.mainBranch}:\n${extra.stdout}`);
+  if (extra.stdout && tip.stdout !== mergedHead) return keep(`it holds commits not on ${cfg.remote}/${cfg.mainBranch}:\n${extra.stdout}`);
   const r = runGit(["push", `--force-with-lease=refs/heads/${branch}:${tip.stdout}`, cfg.remote, `:refs/heads/${branch}`], { cwd: from });
   if (r.code === 0) return true;
   return keep(`delete failed: ${r.stderr || r.stdout}`);
@@ -181,14 +183,135 @@ function report(state, extra) {
   return { branch: state.branch, stage: state.stage, worktreeRemoved: false, branchDeleted: false, docsBranchPushed: state.docs_branch_pushed === true, remoteDocsBranchDeleted: false, warnings: [], ...extra };
 }
 
-export async function abandonBranch({ cwd, branch, keepWorktree = false, discardDocs = false, discardChanges = false }, { locked = false, report: out = {} } = {}) {
+function refuseEarlyDocs(ctx, cfg, state, exec) {
+  const d = state.docs_pr?.number;
+  if (!d) return;
+  const docs = docsRepoFor(ctx, cfg, state);
+  let v;
+  try {
+    v = docs ? prView(d, { cwd: docs, exec }) : null;
+  } catch (e) {
+    throw refuse(`cannot check docs PR #${d} before abandoning: ${e.message}; check gh access to the docs repository, then abandon again`);
+  }
+  if (!v) throw refuse(`cannot check docs PR #${d} before abandoning: no docs checkout to run gh from; run git submodule update --init ${state.docs_path ?? cfg.path} in the main checkout, then abandon again`);
+  if (v.state === "MERGED") throw refuse(`docs PR #${d} is already merged into ${cfg.mainBranch}; abandoning would leave those docs without their code. Land the code PR; ${earlyDocsWayOut(ctx.commonDir, state.branch)}`);
+}
+
+function refuseMergedReplacement(ctx, cfg, state, n, exec) {
+  let r;
+  try {
+    r = prFor(state.branch, cfg.baseBranch, { cwd: ctx.mainRoot, exec });
+  } catch (e) {
+    throw refuse(`cannot check the pull requests for ${state.branch} before abandoning: ${e.message}`);
+  }
+  const local = runGit(["rev-parse", "--verify", "-q", `refs/heads/${state.branch}`], { cwd: ctx.mainRoot });
+  const carries = local.code !== 0 || headCarries(ctx.mainRoot, cfg.remote, r.headOid, local.stdout);
+  if (r.state === "MERGED" && r.number > n && carries && !r.crossRepo && r.head === state.branch && r.base === cfg.baseBranch) {
+    throw refuse(`code PR #${r.number} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
+  }
+}
+
+function retractPrs(ctx, cfg, state, exec, warnings, { checkOnly = false } = {}) {
+  const n = state.code_pr?.number;
+  if (!n) return;
+  const look = () => {
+    try {
+      return prView(n, { cwd: ctx.mainRoot, exec });
+    } catch (e) {
+      throw refuse(`cannot check code PR #${n} before abandoning: ${e.message}`);
+    }
+  };
+  const merged = () => refuse(`code PR #${n} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
+  let v = look();
+  if (v.state === "MERGED" && v.base === cfg.baseBranch) throw merged();
+  if (v.state !== "OPEN" || v.base !== cfg.baseBranch) refuseMergedReplacement(ctx, cfg, state, n, exec);
+  refuseEarlyDocs(ctx, cfg, state, exec);
+  if (checkOnly) return;
+  if (v.state === "OPEN" && v.autoMerge) {
+    const r = prDisableAuto(n, { cwd: ctx.mainRoot, exec });
+    v = look();
+    if (v.state === "MERGED" && v.base === cfg.baseBranch) throw merged();
+    if (!r.ok || v.autoMerge) throw refuse(`could not turn off auto-merge on code PR #${n}: ${r.reason || "still on"}; turn it off on GitHub, then abandon again`);
+    warnings.push(`turned off auto-merge on code PR #${n}`);
+  }
+  if (v.state === "OPEN") warnings.push(`code PR #${n} stays open (${v.url ?? "no url"}); close it on GitHub unless you will land ${state.branch} again — merging it lands the code without the docs`);
+  const d = state.docs_pr?.number;
+  if (!d) return;
+  const docs = docsRepoFor(ctx, cfg, state);
+  if (!docs) {
+    warnings.push(`docs PR #${d} left open: no docs checkout to run gh from; close it on GitHub`);
+    return;
+  }
+  try {
+    if (prView(d, { cwd: docs, exec }).state === "OPEN") {
+      const r = prClose(d, { cwd: docs, exec, comment: `Closed: ${state.branch} was abandoned.` });
+      warnings.push(r.ok ? `closed docs PR #${d}` : `could not close docs PR #${d}: ${r.reason}`);
+    }
+  } catch (e) {
+    warnings.push(`could not close docs PR #${d}: ${e.message}`);
+  }
+}
+
+function retractDocsFirst(ctx, cfg, state, exec, warnings, { checkOnly = false } = {}) {
+  const n = state.code_pr?.number;
+  if (!n) return;
+  const look = () => {
+    try {
+      return prView(n, { cwd: ctx.mainRoot, exec });
+    } catch (e) {
+      throw refuse(`cannot check code PR #${n} before abandoning: ${e.message}`);
+    }
+  };
+  const merged = () => refuse(`code PR #${n} is already merged into ${cfg.baseBranch}; abandon is closed, run land ${state.branch}`);
+  let v = look();
+  if (v.state === "MERGED" && v.base === cfg.baseBranch) throw merged();
+  if (v.state !== "OPEN" || v.base !== cfg.baseBranch) refuseMergedReplacement(ctx, cfg, state, n, exec);
+  const d = state.docs_pr?.number;
+  const docs = d ? docsRepoFor(ctx, cfg, state) : null;
+  if (d && !docs) throw refuse(`cannot check docs PR #${d} before abandoning: no docs checkout to run gh from; run git submodule update --init ${state.docs_path ?? cfg.path} in the main checkout, then abandon again`);
+  let dv = null;
+  if (d) {
+    try {
+      dv = prView(d, { cwd: docs, exec });
+    } catch (e) {
+      throw refuse(`cannot check docs PR #${d} before abandoning: ${e.message}; check gh access to the docs repository, then abandon again`);
+    }
+  }
+  if (checkOnly) return;
+  if (v.state === "OPEN" && v.autoMerge) {
+    const r = prDisableAuto(n, { cwd: ctx.mainRoot, exec });
+    v = look();
+    if (v.state === "MERGED" && v.base === cfg.baseBranch) throw merged();
+    if (!r.ok || v.autoMerge) throw refuse(`could not turn off auto-merge on code PR #${n}: ${r.reason || "still on"}; turn it off on GitHub, then abandon again`);
+    warnings.push(`turned off auto-merge on code PR #${n}`);
+  }
+  if (v.state === "OPEN") warnings.push(`code PR #${n} stays open (${v.url ?? "no url"}); close it on GitHub unless you will land ${state.branch} again`);
+  if (dv?.state === "OPEN") {
+    const r = prClose(d, { cwd: docs, exec, comment: `Closed: ${state.branch} was abandoned.` });
+    if (!r.ok) throw refuse(`could not close docs PR #${d}: ${r.reason}; close it on GitHub, then abandon again`);
+    warnings.push(`closed docs PR #${d}`);
+  }
+  if (dv?.state === "MERGED") {
+    const sha = state.docs_merge_commit ?? dv.mergeCommit;
+    warnings.push(`docs PR #${d} is already merged into ${cfg.mainBranch} (pr-docs-first lands docs before code) and abandon cannot un-merge it: revert it on ${cfg.mainBranch} if the code will not land (GitHub's Revert button on docs PR #${d}${sha ? `, or a pull request reverting ${sha.slice(0, 12)}` : ""})`);
+  }
+}
+
+export async function abandonBranch({ cwd, branch, keepWorktree = false, discardDocs = false, discardChanges = false }, { locked = false, report: out = {}, exec = defaultExec } = {}) {
   const { ctx, cfg } = load(cwd);
   return withLock(ctx, branch, locked, (lock) => {
     let state = loadState(ctx, branch);
     const warnings = [...cfg.warnings];
     transition(state, "abandoned");
+    const at = state.stage === "failed" ? state.failed_at : state.stage;
+    const prLanding = at === "pr:code-merging";
+    const docsFirst = DOCS_FIRST_LANDING.includes(at);
+    if (prLanding) retractPrs(ctx, cfg, state, exec, warnings, { checkOnly: true });
+    if (docsFirst) retractDocsFirst(ctx, cfg, state, exec, warnings, { checkOnly: true });
     refuseIfDocsOnMain(cfg, state, docsRepoFor(ctx, cfg, state));
     if (!keepWorktree && !state.adopted && existsSync(state.worktree)) guardLoss(cfg, state, branch, { discardDocs, discardChanges }, warnings);
+    if (prLanding) retractPrs(ctx, cfg, state, exec, warnings);
+    if (docsFirst) retractDocsFirst(ctx, cfg, state, exec, warnings);
     if (pushUnpublishedDocs(cfg, state, branch, discardDocs, warnings) && !state.docs_branch_pushed) {
       state = writeState(ctx.commonDir, branch, { ...state, docs_branch_pushed: true });
     }
@@ -218,8 +341,10 @@ export async function cleanupBranch({ cwd, branch }, { locked = false, report: o
       if (fetch.code !== 0) throw gitFail(fetch);
       const base = `${cfg.remote}/${cfg.baseBranch}`;
       const anc = runGit(["merge-base", "--is-ancestor", branch, base], { cwd: ctx.mainRoot });
-      if (anc.code === 1) throw refuse(`${branch} is not merged into ${base}; nothing was removed`);
-      if (anc.code !== 0) throw gitFail(anc);
+      const tip = runGit(["rev-parse", `refs/heads/${branch}`], { cwd: ctx.mainRoot }).stdout;
+      const prMerged = headCarries(ctx.mainRoot, cfg.remote, state.code_merged_head, tip);
+      if (anc.code === 1 && !prMerged) throw refuse(`${branch} is not merged into ${base}; nothing was removed`);
+      if (anc.code !== 0 && anc.code !== 1) throw gitFail(anc);
     }
     if (!state.adopted && existsSync(state.worktree)) {
       const losses = postLandingLosses(cfg, state, branch);
@@ -243,7 +368,7 @@ export async function cleanupBranch({ cwd, branch }, { locked = false, report: o
       const main = join(ctx.mainRoot, state.docs_path);
       const from = isRepo(integ) ? integ : isRepo(main) ? main : null;
       if (!from) warnings.push(`no docs repo found to delete ${cfg.remote}/${branch}`);
-      else remoteDocsBranchDeleted = deleteRemoteDocsBranch(cfg, from, branch, warnings);
+      else remoteDocsBranchDeleted = deleteRemoteDocsBranch(cfg, from, branch, warnings, state.docs_merged_head ?? null);
     }
     state = writeState(ctx.commonDir, branch, transition(state, "cleaned"));
     Object.assign(out, report(state, { worktreeRemoved, branchDeleted, remoteDocsBranchDeleted, warnings }));
@@ -270,7 +395,7 @@ export async function run(args, ctx) {
   const out = {};
   try {
     if (abandonVerb) {
-      await abandonBranch({ cwd: ctx.cwd, branch, keepWorktree: parsed.values["keep-worktree"] === true, discardDocs: parsed.values["discard-docs"] === true, discardChanges: parsed.values["discard-changes"] === true }, { report: out });
+      await abandonBranch({ cwd: ctx.cwd, branch, keepWorktree: parsed.values["keep-worktree"] === true, discardDocs: parsed.values["discard-docs"] === true, discardChanges: parsed.values["discard-changes"] === true }, { report: out, ...(ctx.exec ? { exec: ctx.exec } : {}) });
     } else {
       await cleanupBranch({ cwd: ctx.cwd, branch }, { report: out });
     }

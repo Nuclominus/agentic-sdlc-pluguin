@@ -296,6 +296,102 @@ JSON result is `{branch, stage, pushed: {docs, code}, steps, warnings}`; a failu
 A PR `MERGED` outside `land` while the stage is below `landed` derives `pr-merged-externally`; the
 next action is `land --docs-only` (D19).
 
+## PR landing mode (ADR-0048)
+
+With `landing.mode: pr` (see [[decisions/ADR-0048-pr-landing-mode]]) `land` never pushes living
+docs or code to a main branch. Stages:
+
+```
+awaiting-decision -> pr:code-merging -> pr:docs-merging -> pr:bump-merging -> landed
+  pr:code-merging  -> landed           (no docs change)
+  pr:code-merging  -> pr:bump-merging  (docs PR already merged)
+  pr:docs-merging  -> landed           (base gitlink already covers the docs merge)
+```
+
+- **One pass per call** (`tools/land/land-pr.mjs`). The merge lock is held only for the pass; `land`
+  exits 0 naming the PR it waits for, and the next `land` continues. Up to 12 steps per pass, so a
+  repository that merges at once lands in one call.
+- **Code step.** Needs an open same-repository code PR from the branch to `base_branch`. A gitlink
+  move on the branch is undone with a commit restoring the fork point's value; the feature branch is
+  pushed (never the base); the docs branch is pushed and its PR opened for early review; then
+  `gh pr merge --auto --<merge_method>`, or a direct merge when auto-merge is disallowed.
+- **Merged** means `gh pr view` says `MERGED` and the merged head contains the local tip
+  (`headCarries`); `code_merge_commit`/`code_merged_head` and `docs_merge_commit`/`docs_merged_head`
+  are recorded. Cleanup and the docs-loss guard accept a squash-merged branch under the same rule.
+- **Docs step.** The docs PR's merge is enabled only after the code PR merged. A closed docs PR is
+  replaced by a newer same-repository PR for the docs branch, or accepted when the docs tip is on docs
+  main; a rewritten docs branch is refused until `land <branch> --accept-docs-rewrite`.
+- **Bump step.** A commit on `<remote>/<base_branch>` setting the gitlink to the current docs main
+  tip, pushed to `sdlc/bump-docs/<branch>`, with a PR merged by `merge_method`. Bumps are
+  monotonic: a bump PR whose base already covers the docs merge is closed as superseded; a
+  conflicting one is rebuilt on the moved base.
+- **abandon** at `pr:code-merging` asks gh first, refuses once the code PR merged or the docs PR
+  merged (`refuseEarlyDocs`; also when no docs checkout or gh cannot tell), and after the loss
+  guards turns off auto-merge and closes the docs PR. From `pr:docs-merging` on, only `land` may
+  continue. A docs PR merged by hand before its code PR has no supported exit except landing the
+  code: `earlyDocsWayOut` names the state file to set to `abandoned` by hand (a revert does not
+  help, GitHub keeps the PR merged).
+- **status** (#313) names the PR the stage waits on, read live from gh in the code checkout or the
+  first real docs repo of `_integration/<path>`, the task worktree and the main checkout. Next
+  steps: wait (auto-merge on, checks pending), `/sdlc:land` (merged, auto-merge off, a bump PR not
+  `MERGEABLE`, no docs checkout), fix checks / address changes / resolve conflicts, reopen a closed
+  PR, or check gh. A failed `pr:*` row follows the live PR only when that removes the failure's
+  premise. The handoff adds `Landing mode: pr` and a landing-PRs block.
+- **doctor** (#313), pr mode only: `gh-auth` and `landing-pr-closed`. `docs-without-code` skips
+  `pr:docs-merging`/`pr:bump-merging` (docs on main are expected there) but fires, once, for a docs
+  PR merged before its code PR.
+- `--docs-only` is refused in pr mode; `pr-merged-externally` belongs to the local mode. The run
+  archive still pushes straight to docs main (D30-D32).
+- gh goes through one seam (`tools/land/pr.mjs`, injectable `exec`); the tests drive a fake gh that
+  performs real merges into bare remotes whose pre-receive hook rejects any other push to `main`.
+
+## PR docs-first landing mode (ADR-0049)
+
+With `landing.mode: pr-docs-first` (see [[decisions/ADR-0049-pr-docs-first-landing-mode]]) the
+branch lands through two PRs, docs first, and the code PR carries the gitlink move. Stages:
+
+```
+awaiting-decision -> docs-first:docs-merging -> docs-first:pin-pushed -> docs-first:code-merging -> landed
+  awaiting-decision       -> docs-first:pin-pushed    (no docs change, base gitlink behind docs main)
+  awaiting-decision       -> docs-first:code-merging  (no docs change, base gitlink covers docs main)
+  docs-first:docs-merging -> docs-first:code-merging  (base gitlink already covers the docs merge,
+                                                       or the code PR was merged by hand)
+```
+
+- **Same engine as pr mode.** The flow lives in `landPrPass` (`tools/land/land-pr.mjs`), dispatched
+  by stage; `requestMerge`, `openDocs`, the closed-docs-PR replacement and `--accept-docs-rewrite`
+  are shared. `neutraliseGitlink` runs only on the pr path. The state records
+  `landing_mode: pr-docs-first` and `pin_target`.
+- **Code PR gate.** `findCodePr` refuses a missing, closed, retargeted or foreign code PR before
+  anything is pushed; every `docs-first:docs-merging` pass re-checks it (`codeView`) before enabling
+  the docs merge and turns the docs PR's auto-merge off when it fails. The same pass refuses
+  (`refuseUnpinnableDocs`, step `pin`) while the code PR is open and the base gitlink is neither on
+  the docs main branch nor, under `merge_method: merge`, in the docs PR head's history. `status`
+  shows a closed or retargeted code PR at this stage instead of the docs PR it would wait on.
+- **Pin** (`ensurePin`, idempotent, run on entering the pin and on every `docs-first:code-merging`
+  pass). Pin value: the base gitlink when it is at or past the target, the target when it descends
+  from the base gitlink, a `pin` failure when they diverged. If the 3-way result of merging the
+  branch (fork, base, branch gitlinks) is already that value, nothing is pushed; otherwise a
+  `chore: pin docs submodule at <sha>` commit, preceded by a merge of the base into the branch when
+  the base moved the gitlink since the fork and the pin differs from it. Pushed without force; the
+  local branch follows (fast-forward in the task worktree, else `update-ref`).
+- **A code PR merged before the pin** still lands; `land` warns that the base gitlink does not
+  include the docs merge. When the merge raced the pin push, the pin recorded in `pin_pushed` is
+  recognised as land's own commit and the local branch is moved back (`rewindLocalBranch`), so
+  cleanup still finds the branch merged.
+- **A code PR merged into another branch** fails (`codeProblem`); `followNewCode` follows a newer
+  code PR (open, or merged and carrying the branch tip) from the branch into `base_branch` instead
+  of failing when one exists, from
+  `codeView` and from `pr` mode's `advanceCode` alike. `abandon` refuses a merge into
+  `base_branch`, of the recorded PR or of a replacement (`refuseMergedReplacement`). `status`
+  (`heldCodePr`) names the merge, and points at `land` when a replacement exists.
+- **abandon** at any `docs-first:*` stage while the code PR is not merged (`retractDocsFirst`): turns
+  off auto-merge on the code PR, closes an open docs PR, and warns with a revert pointer when the docs
+  PR already merged.
+- **status/doctor.** Rows carry `landing` (`local | pr | pr-docs-first`); the handoff prints
+  `Landing mode: pr-docs-first (…)` and the docs-first stage chain; `gh-auth` and
+  `landing-pr-closed` cover both PR modes; `docs-without-code` never fires for a docs-first branch.
+
 ## Lock (D8)
 
 `<git-common-dir>/sdlc-merge.lock`, created atomically, holding `{pid, host, branch, started_at}`.
@@ -365,6 +461,11 @@ only the handoff markdown (`sdlc/land/<key>.md`).
   `landed`: `/sdlc:land cleanup <b>`. `cleaned` and `abandoned`: none. `failed`: its `next_action`.
   Land stores the CLI form (`land <b>`, or prose ending `then land <b>`); the render rewrites only
   that command (at the start or after `then `) to `/sdlc:land <b>`.
+- **Landing mode and config warnings** (#317). The handoff names the landing mode: the pr line in
+  pr mode, `Landing mode: local (merge and push here, …)` for a branch that can still land locally
+  (docs_repo enabled, not `abandoned` or `cleaned`). Every config warning follows as a
+  `Config warning:` line, so a nested `landing:` shows before the land question; the land question
+  names each one and steers away from landing only for `docs_repo.landing`.
 - **Open runs.** An unsealed run (`docs/plans/*/.checkpoint` without `_sealed`) in an existing
   worktree, before `code-pushed`, overrides the next action with `finish or seal run(s) <slugs> in
   <worktree>`. Land refuses it, so the command offers no landing and never runs `mark`.
@@ -634,7 +735,15 @@ docs_repo:
 worktrees_dir: .worktrees   # must be git-ignored
 base_branch: develop        # default: origin/HEAD
 runs_archive: sdlc/runs     # inside the docs repo; relative, ref-safe, no '..'
+landing:
+  mode: local               # local (default, local merge) | pr (ADR-0048) | pr-docs-first (ADR-0049)
+  merge_method: merge       # merge | squash | rebase; used for every PR in the pr modes
 ```
+
+Only `path`, `main_branch` and `remote` belong under `docs_repo`; the other keys are top-level
+siblings. A key nested under `docs_repo` is ignored with a warning (#317): the five top-level keys
+are told to move out, anything else is reported as unknown, and a nested `landing` also names the
+mode in effect, because a silent fallback to local would push straight to the base branches.
 
 The feature is active only when `docs_repo` is present. When `base_branch` is unset and
 `refs/remotes/<remote>/HEAD` is missing, it defaults to `main` with a warning. The old worktree
