@@ -1,7 +1,7 @@
 # Second Brain — `.brain/`
 
 The single source of truth for how the **SDLC Marketplace** works and how it evolves.
-Open this folder as an Obsidian vault. Four pillars, one wiki-linked graph:
+Open this folder as an Obsidian vault. Its pillars form one wiki-linked graph:
 
 - **[[_moc-root]]** — start here (dashboard).
 - **architecture/** — how the system works ([[architecture/_moc-architecture]]).
@@ -10,6 +10,7 @@ Open this folder as an Obsidian vault. Four pillars, one wiki-linked graph:
 - **decisions/** — ADRs, the "why" ([[decisions/_moc-decisions]]).
 - **planning/** — roadmap + backlog ([[planning/_moc-planning]]).
 - **releases/** — thin release list mirroring `../CHANGELOG.md`.
+- **reviews/** — full PR review records, when a change note's summary is not enough ([[reviews/_moc-reviews]]).
 
 ## Maintenance contract (the heartbeat)
 
