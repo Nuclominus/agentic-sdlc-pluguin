@@ -409,7 +409,8 @@ leftover remote code branch as the land path. Still to do: a PR on a real GitHub
 
 ### K3-k — Link-rewrite minor gaps in `migrate-runs` *(standalone, polish; follows ADR-0047)*
 Four Minors left open by the review rounds of #307 (its description lists them under "Known minor
-gaps"). Each one leaves a link unchanged rather than breaking it.
+gaps"). None of them breaks a link: three leave one unchanged, and one rewrites code it should
+skip.
 - An inline-code path with brackets (`` `sdlc/plans/run-a/Screenshot (1).png` ``) is not
   rewritten. It is reported as unresolved with a truncated target, though the file exists.
 - A fence inside a list item indented 4+ spaces is not recognised, so the code inside it is
@@ -422,8 +423,8 @@ gaps"). Each one leaves a link unchanged rather than breaking it.
 
 Found on the way, for whoever touches the archive's symlink handling: `fs.cpSync`, which
 `stashRun` uses, rewrites relative symlinks as absolute ones. It also throws ENOENT on a dangling
-symlink source even with `verbatimSymlinks`, which is why `keepFiles` copies symlinks with
-`symlinkSync(readlinkSync())`.
+symlink source even with `verbatimSymlinks`, which is why `keepFiles` recreates a symlink with
+`symlinkSync` through `keptLink()`, which retargets it, instead of copying it.
 
 ## Track M — run observability (follow-ups to ADR-0050)
 
