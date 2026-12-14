@@ -130,10 +130,10 @@ that reads `model:` from the agent frontmatter and rewrites the Agent call).
 | Hook | Plugin | Event | Purpose |
 |---|---|---|---|
 | `enforce-agent-model.sh` | sdlc | PreToolUse(Agent) | Pin each agent to its declared model tier. |
-| `kotlin-guard` → `validate-kotlin.sh` | android-foundation | PostToolUse(Edit\|Write) | Block non-negotiable patterns (`!!`, `runBlocking`, `println`, `Log.*`) in production Kotlin. |
+| `kotlin-guard` → `validate-kotlin.sh` | android-foundation | PostToolUse(Edit\|Write) | Report non-negotiable patterns (`!!`, `runBlocking`, `println`, `Log.*`) in production Kotlin right after the write (exit 2 surfaces it; the edit has landed). |
 | `format-on-stop.sh` | android-foundation | Stop | ktlint/detekt format. Fails open. |
 | `guard-paths.sh` | android-foundation | PreToolUse(Edit\|Write) | Deny edits to `build/`, `.gradle/`. |
-| `android-cli-check.sh` | android-foundation | SessionStart | Android CLI / skill-catalog advisory (a `warn` dependency, ADR-0036; non-blocking). |
+| `android-cli-check.sh` | android-foundation | SessionStart | Android CLI / skill-catalog advisory (a `warn` dependency, ADR-0036; non-blocking; silent on `resume`). |
 
 ---
 
