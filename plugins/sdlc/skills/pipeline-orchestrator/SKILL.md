@@ -1253,7 +1253,7 @@ Then record:
 - `subagent_tokens` — when the envelope carries an aggregate (`<usage>subagent_tokens: N, tool_uses, duration_ms</usage>`, the ordinary shape on this harness), write `N` **verbatim** and set `usage_source: "subagent_aggregate"`. When the envelope carries no usage at all, omit the key and set `usage_source: "pending"`. Never split an aggregate into `input_tokens` / `output_tokens` / `cached_input_tokens`, and never estimate any of them from text length: those three come from the transcript in 3d-1b, and a fabricated number would be indistinguishable from a measured one.
 - `cost_usd: null` — always, here. Pricing is 3d-1b's job, from the transcript and the registry. A `null` reaching the cost cap is counted as `$0` and flagged `cap_gate_blind` (3d-1b point 3), which is the honest signal; a guessed price would silence it.
 - `model` — the full model ID, derived from the agent's declared `model:` tier by resolving it against the model registry loaded in 3d-0 (`MODELS.models[].model_id` where `tag` == the tier). The tier is the authoritative value because the PreToolUse hook enforces it at dispatch time; this mapping exists solely so telemetry/cost records the concrete model. **Do not** read this from the Agent result envelope (it is not exposed there).
-- `compact_summary_chars` — `len(CONTEXT.{phase}_output)`. If > 3000 chars (≈ 3K-token target), record `compact_handoff_violation: true` and emit a one-line warning to stderr: `WARN: {phase} compact summary exceeded budget ({chars} chars > 3000)`. Do not abort — the violation is recorded for post-run analysis.
+- `compact_summary_chars` — `len(CONTEXT.{phase}_output)`. If > 12000 chars (the agents' ≤3K-token target at ~4 chars/token; the check counts chars, the agents are told tokens), record `compact_handoff_violation: true` and emit a one-line warning to stderr: `WARN: {phase} compact summary exceeded budget ({chars} chars > 12000)`. Do not abort — the violation is recorded for post-run analysis.
 - For aspect-aware phase fan-out, push one entry **per aspect** into `phases[]` with `phase: "{phase_name}"` and `aspect: "{aspect}"` set; aspect-agnostic phases omit `aspect`.
 
 ```sdlc-contract
@@ -2511,4 +2511,4 @@ Hard rules:
 | Agent fails (exception in subagent) | Mark phase as failed in telemetry. Ask user: retry / skip / abort. |
 | Post-pipeline check fails | Report; do not retry. The user decides next steps. |
 | `mcp__skills__list_skills` unavailable | Use FS fallback: check `{PLUGIN_CACHE_ROOT}/**/{plugin}/**/skills/{skill}/SKILL.md` exists. |
-| Token budget exceeded | Halt at next phase boundary. Report partial telemetry. |
+| Cost cap exceeded (`CONTEXT.cost_cap`) | Step 3d-cap decides: an interactive run asks, a headless run aborts with partial telemetry, and a heal attempt stops healing and continues. |

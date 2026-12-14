@@ -5,6 +5,10 @@
 # catches the two cheap, common cases at session start: no `android` binary, or no catalog skills.
 # All Android-CLI knowledge stays inside android-foundation — the core never sees this script.
 set -uo pipefail
+payload=""
+[ -t 0 ] || payload=$(cat 2>/dev/null)
+# A resumed session already holds this advisory; repeating it only duplicates context.
+[[ $payload =~ \"source\"[[:space:]]*:[[:space:]]*\"resume\" ]] && exit 0
 root="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 # Only advise for Android projects (mirror stack.md detection — cheap check). Either settings file
 # qualifies: `ls a b` exits non-zero when ANY operand is missing, which silenced this hook on every

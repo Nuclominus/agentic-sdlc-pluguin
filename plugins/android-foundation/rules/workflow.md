@@ -44,7 +44,7 @@ Detect the project's state-management pattern and DI framework before implementi
 impose one. Compile check is the variant task (`./gradlew :app:compile<Flavor>DebugKotlin`; a bare
 `compileDebugKotlin` silently skips a flavored `:app`), one attempt; the test phase iterates.
 The `check-docs-sync.sh` PostToolUse hook auto-creates vault stubs for new modules and screens — do
-not delete them; flag them in the handoff. `validate-kotlin.sh` blocks the forbidden patterns in
+not delete them; flag them in the handoff. `validate-kotlin.sh` flags the forbidden patterns in
 `snippets/non-negotiable.md` at write time. Convention skills for Compose UI, architecture, data and
 navigation are declared in `manifest.yaml` `convention_skills`; framework plugins (Hilt, Retrofit,
 Room, …) add their own `phase_injections` on top.
